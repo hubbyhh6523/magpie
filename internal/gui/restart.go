@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"sync/atomic"
 
 	"github.com/yetone/magpie/internal/sysutil"
 )
@@ -29,6 +30,11 @@ var (
 
 // canElevate is sysutil.CanElevate; tests stand in for it.
 var canElevate = sysutil.CanElevate
+
+// restartArranged is set once a replacement process is arranged, so the
+// quit into it leaves the connected agents on magpie (#7069): Put agents
+// back when quitting is for a quit that leaves no gateway.
+var restartArranged atomic.Bool
 
 // restartSelfNow arranges for this magpie to start again once it is gone;
 // the caller then quits (leave). magpie web runs again in its own place
@@ -69,6 +75,7 @@ func restartSelfNow(web, window bool, view string) bool {
 		log.Println("restart:", err)
 		return false
 	}
+	restartArranged.Store(true)
 	return true
 }
 

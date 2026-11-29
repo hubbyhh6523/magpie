@@ -157,7 +157,8 @@ type Model struct {
 	// including models whose ids don't name Jev.
 	Decides bool `json:",omitempty"`
 	// Free is set on a model a subscription serves at no cost to its
-	// allowance: WorkBuddy's "credits": "x0.00".
+	// allowance: WorkBuddy's "credits": "x0.00", OpenCode Go's
+	// "monthly_usage": null.
 	Free bool `json:",omitempty"`
 	// Rate is what a request costs of a subscription's credits, as a
 	// multiple, when its vendor lists it: Qoder's price_factor (0.5),
@@ -173,6 +174,12 @@ type Model struct {
 	// with no way to turn it off: Kimi Code's supports_thinking_type
 	// "only" (reasoning.type). Kimi Code is told always_thinking for it.
 	AlwaysThinks bool `json:",omitempty"`
+	// AsksAdaptively is set on a routing group dsh asks on Messages whose
+	// every member is asked adaptively there (gateway.AsksAdaptively,
+	// which a group's own id doesn't answer): dsh gives it pi-ai's
+	// forceAdaptiveThinking, as it does such a member alone, so its xhigh
+	// and max aren't clamped to a high budget (#6778).
+	AsksAdaptively bool `json:",omitempty"`
 	// DynamicTools is set on a model its vendor's list says loads tools
 	// mid-conversation: Kimi Code's supports_dynamic_tools
 	// (tools.dynamic_load). Kimi Code is told dynamically_loaded_tools.
@@ -620,6 +627,9 @@ var (
 	// names are the models' names, by bare id, as most of the providers
 	// serving them give it
 	names map[string]string
+	// dates are the models' release dates (YYYY-MM-DD), by bare id, as
+	// most of the providers serving them give it (ReleasedOf)
+	dates map[string]string
 	// listed are the bare ids of every model models.dev lists, whatever it
 	// says of them: an id listed is never taken for another (renamed)
 	listed map[string]bool
@@ -689,10 +699,14 @@ func loadGen() (map[string]mdProvider, int) {
 				}
 				var m map[string]mdProvider
 				if json.Unmarshal(b, &m) == nil && len(m) > 0 {
+					// and the embedding models v1 leaves out, which
+					// models.dev's v2 lists and prices (embeddings.go)
+					addEmbeddings(m, readEmbeddings())
 					shareCatalog(m)
 					mdev = m
 					votes, reasons := map[string]int{}, map[string]int{}
 					named := map[string]map[string]int{}
+					dated := map[string]map[string]int{}
 					sizes, outs := map[string]map[int]int{}, map[string]map[int]int{}
 					whole := map[string]map[int]map[int]int{}
 					levels := map[string]map[string]int{}
@@ -718,6 +732,12 @@ func loadGen() (map[string]mdProvider, int) {
 								named[who] = map[string]int{}
 							}
 							named[who][x.Name]++
+						}
+						if x.ReleaseDate != "" {
+							if dated[who] == nil {
+								dated[who] = map[string]int{}
+							}
+							dated[who][x.ReleaseDate]++
 						}
 						// This vote answers what the catalog lists for the
 						// model across providers. A verified provider's toggle
@@ -862,6 +882,10 @@ func loadGen() (map[string]mdProvider, int) {
 					for id, by := range named {
 						names[id] = mostNamed(by)
 					}
+					dates = map[string]string{}
+					for id, by := range dated {
+						dates[id] = mostDated(by)
+					}
 					thinks = map[string]bool{}
 					for id, v := range reasons {
 						if v > 0 {
@@ -894,7 +918,7 @@ func Reset() {
 	gen++
 	resets.Add(1)
 	mdev, images, inputs, windows, outputs, efforts, thinks, names, listed, canonical, labs, normal = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-	wholes = nil
+	wholes, dates = nil, nil
 	loadMu.Unlock()
 	if Forget != nil {
 		Forget()
@@ -966,7 +990,9 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 	// the lab catalog beside it is best effort: without it the provider
 	// catalog answers alone, and one kept before is kept
 	labsChanged, _ := syncLabs(ctx)
-	if changed || labsChanged {
+	// and v2's embedding models likewise (embeddings.go)
+	embeddingsChanged, _ := syncEmbeddings(ctx)
+	if changed || labsChanged || embeddingsChanged {
 		Reset()
 		Touched() // names, reasoning levels and context windows may be others
 	}
@@ -974,10 +1000,11 @@ func syncLock(ctx context.Context, onlyIfMissing bool) error {
 }
 
 // Stale reports whether no catalog exists or the cache is older than a day
-// (fresh.go), or magpie's has no lab catalog beside it yet (labs.go).
+// (fresh.go), or magpie's has no lab catalog or v2 embedding models
+// beside it yet (labs.go, embeddings.go).
 func Stale() bool {
 	src := Source()
-	if src == "" || labsMissing() {
+	if src == "" || labsMissing() || embeddingsMissing() {
 		return true
 	}
 	st, err := os.Stat(src)
@@ -1166,6 +1193,11 @@ func pricedBy(all map[string]mdProvider, at int, providers []string, id string) 
 	// and a relay's rename of a model none of them lists as given
 	// (claude-deepseek-v4.1-flash[1M] is deepseek-v4.1-flash, #1383)
 	if r, _, ok := renamed(b); ok {
+		return PricedBy(providers, r)
+	}
+	// A dotted version can be known only after the window mark comes off,
+	// too. A listed window variant still stands as its own model.
+	if r, _ := unmarked(b); r != b && !knownModel(b) {
 		return PricedBy(providers, r)
 	}
 	return Price{}, false
@@ -1659,6 +1691,17 @@ func Lists(id string) bool {
 func SeesImages(id string) bool {
 	load()
 	v, _ := lookup(id, images)
+	return v
+}
+
+// ReleasedOf is the day models.dev says a model of this id came out
+// (YYYY-MM-DD), as most of the providers it lists serving it give it,
+// found as SeesImages finds it: a relay's or a plugin's model that its
+// own list gives no date is dated as models.dev dates it. "" when it
+// doesn't know the model or gives no date.
+func ReleasedOf(id string) string {
+	load()
+	v, _ := lookup(id, dates)
 	return v
 }
 
@@ -2364,6 +2407,18 @@ func mostNamed(by map[string]int) string {
 	for s, c := range by {
 		if c > n || c == n && (len(s) < len(best) || len(s) == len(best) && s < best) {
 			best, n = s, c
+		}
+	}
+	return best
+}
+
+// mostDated is the release date most providers give; a tie goes to the
+// earlier, the day the first of them served it.
+func mostDated(by map[string]int) string {
+	best, n := "", 0
+	for d, c := range by {
+		if c > n || c == n && d < best {
+			best, n = d, c
 		}
 	}
 	return best

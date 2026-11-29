@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/netip"
 	"net/url"
 	"os"
 	"reflect"
@@ -61,6 +62,12 @@ var CodexClients = []string{"", "desktop"}
 // Codex asks) first.
 var CodexServiceTiers = []string{"", CodexTierStandard, "priority", "ultrafast"}
 
+// Contrast's values beside "", which follows the system.
+const (
+	ContrastMore   = "more"
+	ContrastNormal = "normal"
+)
+
 // Settings is what the user chose. "" and "system" both mean "follow the OS".
 type Settings struct {
 	Theme string `json:"theme,omitempty"` // system | light | dark
@@ -76,6 +83,11 @@ type Settings struct {
 	// Plugins page's README, for a small server where its watch for them
 	// is work enough to matter (Yayoi_no_yume on X). Off means shown.
 	NoBird bool `json:"noBird,omitempty"`
+	// Contrast is Increase contrast, as the system's: darker text, edges
+	// that read at 3:1 and plainer selection, for low vision
+	// (usrname1833 on Discord). "" follows the system's
+	// prefers-contrast, ContrastMore turns it on, ContrastNormal off.
+	Contrast string `json:"contrast,omitempty"`
 	// Accent is the colour picked for magpie's buttons, links and
 	// selection, as #rrggbb; "" keeps magpie's own (CHENGJIAHEGOXIS on
 	// X). Each theme draws it as dark or light as its text needs.
@@ -124,11 +136,21 @@ type Settings struct {
 	// westernUnits, which asked for K/M/B: what that chose is now the
 	// default, so an old file's is left unread.
 	ChineseUnits bool `json:"chineseUnits,omitempty"`
+	// InUncached keeps the Requests list's In at the vendor's own input,
+	// what the prompt cache neither read nor wrote, also where a narrow
+	// window leaves the cache columns out and In otherwise says the whole
+	// prompt (01e13f0e0; JonahFu on X, who wanted In as it was).
+	InUncached bool `json:"inUncached,omitempty"`
 	// DayStart is the hour a day starts at in usage: 0 is midnight, and 1 to
 	// 6 count the small hours before it with the day before (ssharpcc on X,
 	// who codes past 1am). The Usage page, its daily cards and the gateway
 	// keys' daily and calendar caps cut their days there.
 	DayStart int `json:"dayStart,omitempty"`
+	// TimeZone is the IANA zone ("Asia/Shanghai") this magpie's days and
+	// times are in, in place of the system's (JackyFill on X: a magpie on a
+	// server and one on the desk, read on one scale). Empty follows the
+	// system. See Location.
+	TimeZone string `json:"timeZone,omitempty"`
 	// Dock keeps magpie in the Mac's Dock as well as the menu bar, for a
 	// menu bar too full to show its icon.
 	Dock bool `json:"dock,omitempty"`
@@ -342,6 +364,11 @@ type Settings struct {
 	Port int `json:"port,omitempty"`
 	// LANKeyID remembers the default named key created when sharing is enabled.
 	LANKeyID string `json:"lanKeyId,omitempty"`
+	// HideRequestText is Settings › Privacy's Show request content turned
+	// off (llxth1 on X): the gateway keeps no request's text or bodies in
+	// memory, and the Routing and Gateway pages show none
+	// (gateway/request_text.go). The request archive is apart from it.
+	HideRequestText bool `json:"hideRequestText,omitempty"`
 	// RequestArchive keeps each call the gateway serves — its headers and
 	// bodies both ways, secrets taken out — in the S3 bucket sync keeps
 	// its backup in (gateway/archive.go), for looking into a request later.
@@ -382,6 +409,10 @@ type Settings struct {
 	// ClaudeWarmup is CodexWarmup for the Claude accounts, the request
 	// sent through Claude Code.
 	ClaudeWarmup string `json:"claudeWarmup,omitempty"`
+	// There is no AgyWarmup: magpie sends the agy CLI (Antigravity) no
+	// request only to start a window (xuanwo on X), and a saved
+	// "agyWarmup" is left unread and dropped at the next save.
+
 	// CodexWarmAt starts each ChatGPT account's 5-hour window at a time of
 	// day of the user's choosing, local "15:04", with the same tiny
 	// request: an account whose 5-hour window isn't running then gets one,
@@ -427,6 +458,28 @@ type Settings struct {
 	// say, how early is the same trade for each. Read through
 	// ResetLead, which takes a value out of range for the default.
 	CodexResetLead int `json:"codexResetLead,omitempty"`
+	// CodexResetDaysLeast and CodexResetDaysMost are the days a Codex
+	// reset may have left before it runs out for it to be used by itself,
+	// at either time (shangyuan0818 on X: 0 to 7, only the cards about to
+	// go spent when the week runs out): at least the first, at most the
+	// second, 0 for no bound. Days are 24 hours from now on the wall
+	// clock, not calendar days, so the zone the computer is in changes
+	// nothing. A reset that never runs out has no days left to count and
+	// is in range only with no most. Used by hand, any reset goes. Read
+	// through ResetDays.
+	CodexResetDaysLeast int `json:"codexResetDaysLeast,omitempty"`
+	CodexResetDaysMost  int `json:"codexResetDaysMost,omitempty"`
+	// CodexResetWait is how many hours before a used-up week renews by
+	// itself no reset is spent for it (Steve055s on X: 重置前24h阻止自动使用
+	// 重置卡): the week comes back soon anyway, and a reset spent then is
+	// mostly wasted. Unless the reset that would be spent runs out by the
+	// renewal too, which costs nothing to spend now. It holds every route
+	// of the week's case (AutoUseCodexReset), never the one about to run
+	// out, nor one used by hand. 0, the default, is never: holding one
+	// back leaves the requests refused, or on the account's credits, until
+	// the week renews, which nobody who turned the week's case on asked
+	// for. From 1 to CodexResetWaitMost; read through ResetWait.
+	CodexResetWait int `json:"codexResetWait,omitempty"`
 	// CodexNoCredits are the ChatGPT accounts (lower-case) that don't
 	// spend their credits: once a usage window is used up, routing holds
 	// the account as used up and goes on to the user's other accounts,
@@ -529,6 +582,13 @@ type Settings struct {
 	// (the lookup failed) holds nothing. Off, as by default, magpie only
 	// warns.
 	ClaudeRegionHold bool `json:"claudeRegionHold,omitempty"`
+	// ClaudeWaysOut are the ways out to the internet the user lets Claude
+	// subscription requests take: regions by ISO 3166-1 code (US), and
+	// addresses, an IP or a CIDR range (mamba on Discord). A way out in
+	// none of them is judged as one outside Anthropic's list: warned of,
+	// and held while ClaudeRegionHold is on. Empty, as by default,
+	// Anthropic's Supported Regions Policy decides (egress.Supported).
+	ClaudeWaysOut []string `json:"claudeWaysOut,omitempty"`
 	// ClaudePrintMode runs a Claude subscription's Claude Code as `claude
 	// -p` always. Off, as by default, a model request runs in Claude
 	// Code's interactive mode, as a person runs it, and never as -p: the
@@ -766,6 +826,13 @@ type Settings struct {
 	// opening was too slow to have by default (the owner, 10-21: "太卡");
 	// one who turned it on keeps it on (LightweightOn).
 	Lightweight *bool `json:"lightweight,omitempty"`
+	// GPURendering is Linux's Settings › General › Advanced › GPU
+	// rendering: whether WebKitGTK composites the pages on the GPU, read
+	// at the app's start (gui's webkit_linux.go). Nil is magpie's pick for
+	// this computer: off without a GPU and under Wayland unless the
+	// NVIDIA driver is loaded (ZDegress on X, #5176, #6184). This
+	// computer's own (KeepOwn).
+	GPURendering *bool `json:"gpuRendering,omitempty"`
 	// QuitNoAsk lets a Quit the user chooses quit at once while agents go
 	// through magpie, without the question that names them (gui's
 	// quitask.go). Off by default, it asks; the question's "Don't ask
@@ -843,6 +910,16 @@ type Settings struct {
 	BarkServer string `json:"barkServer,omitempty"`
 	BarkKey    string `json:"barkKey,omitempty"`
 	BarkDaily  string `json:"barkDaily,omitempty"`
+	// TelegramToken and TelegramChat are a Telegram bot's token and the
+	// chat it writes to (a numeric id or a public @name), and
+	// DiscordWebhook a Discord channel's webhook address: where every
+	// alert and the daily summary also go, as Bark's do (gandli on X). The
+	// token and the webhook are secrets, kept as BarkKey is: the Settings
+	// page is told only that one is set, and a backup or sync without keys
+	// leaves them out, the chat with its token.
+	TelegramToken  string `json:"telegramToken,omitempty"`
+	TelegramChat   string `json:"telegramChat,omitempty"`
+	DiscordWebhook string `json:"discordWebhook,omitempty"`
 	// PlainNames has the model lists magpie gives agents name each model
 	// by its name alone, without its provider's or "routing group" after it
 	// (#335) — but for two in one list that would read the same, which keep
@@ -1027,6 +1104,14 @@ type Settings struct {
 	// (molianyin4227 on Discord: models differ, so one size for every
 	// agent fits none). An agent with none follows those two (ForAgent).
 	AgentCompacts map[string]AgentCompact `json:"agentCompacts,omitempty"`
+	// AgentCompactPcts is where in its window an agent compacts, as a
+	// percent, by its kind (CompactPctAgents; moooyo on Discord: compact
+	// once 65% of the context is used). The window is the one Long
+	// conversations gives the agent (the working window, a size typed, a
+	// model's own Compact at, or the whole window under Full window), so
+	// 65 under Full window is 65% of the model's whole context. An agent
+	// with none compacts where it does by default. See CompactPercent.
+	AgentCompactPcts map[string]int `json:"agentCompactPcts,omitempty"`
 	// AgentContexts is the context window an agent is told for a model, when
 	// it is not the one every agent is told (ul3140773077392 on X: dsh
 	// compacts earlier than Codex does at the same window, so its window
@@ -1154,6 +1239,12 @@ type Settings struct {
 	// or an old one, is not shown until it is ticked. HiddenModels is not
 	// read for such an agent. An agent named with no entries is shown none.
 	PickedModels map[string][]string `json:"pickedModels,omitempty"`
+	// PicksJoin are the agents, by id, shown only the models picked for
+	// them (PickedModels) that take in the models picked for a provider as
+	// well (eiyuuzaki2333 on X): a model ticked in a provider's editor, as
+	// it is added or later, is ticked for them too, so it isn't ticked
+	// twice. Another model that comes later still waits to be ticked.
+	PicksJoin []string `json:"picksJoin,omitempty"`
 	// OwnModelsHidden are the agents, by id, whose pickers leave out the
 	// models the agent reaches on its own, not through magpie (DeepSeek
 	// Harness's own DeepSeek models, #1642): only magpie's are offered, and
@@ -1533,6 +1624,42 @@ func (s Settings) ResetLead() time.Duration {
 	return time.Duration(m) * time.Minute
 }
 
+// CodexResetDaysLimit is the most either of CodexResetDaysLeast and
+// CodexResetDaysMost can be set to: a year, past any reset ChatGPT grants.
+const CodexResetDaysLimit = 365
+
+// ResetDays is how long a Codex reset may have left before it runs out
+// for it to be used by itself: at least least, at most most, most 0 for
+// no bound. A value written by hand below 0 counts as 0, and one past
+// CodexResetDaysLimit as it; least past most is taken as written, so no
+// reset is used by itself, never as no range at all.
+func (s Settings) ResetDays() (least, most time.Duration) {
+	day := func(n int) time.Duration { return time.Duration(min(max(n, 0), CodexResetDaysLimit)) * 24 * time.Hour }
+	return day(s.CodexResetDaysLeast), day(s.CodexResetDaysMost)
+}
+
+// CodexResetWaitMost is the most hours CodexResetWait can be set to: a
+// week, the longest a used-up week can still have to run.
+const CodexResetWaitMost = 7 * 24
+
+// ResetWait is how long before a used-up week renews no Codex reset is
+// spent by itself for it (CodexResetWait): 0, none, when it is unset; one
+// written by hand below 0 counts as 0, and past CodexResetWaitMost as it.
+func (s Settings) ResetWait() time.Duration {
+	return time.Duration(min(max(s.CodexResetWait, 0), CodexResetWaitMost)) * time.Hour
+}
+
+// ResetInDays says whether a Codex reset that runs out at until (nil:
+// never) is in ResetDays' range at now, by the wall clock.
+func (s Settings) ResetInDays(until *time.Time, now time.Time) bool {
+	least, most := s.ResetDays()
+	if until == nil {
+		return most == 0
+	}
+	left := until.Round(0).Sub(now.Round(0))
+	return left >= least && (most == 0 || left <= most)
+}
+
 // SearchCountDefault is the pages a search is answered with when
 // SearchCount is 0, and SearchCountMost the most it can be set to: Brave
 // and Tavily return no more than 20.
@@ -1627,7 +1754,8 @@ var (
 	Currencies = []string{"usd", "cny", CurrencyByProvider}
 	// TotalCurrencies are TotalCurrency's values, "" being usd.
 	TotalCurrencies = []string{"usd", "cny"}
-	// Warmups are CodexWarmup's and ClaudeWarmup's values, off as "".
+	// Warmups are CodexWarmup's and ClaudeWarmup's values,
+	// off as "".
 	Warmups = []string{"", "week", "all"}
 	// TrayEvery are TrayUsageEvery's values, in minutes.
 	TrayEvery = []int{1, 3, 5, 10, 30}
@@ -1793,6 +1921,34 @@ type AgentCompact struct {
 // Only these take an AgentCompact.
 var CompactAgents = []string{"codex", "claude", "grok"}
 
+// CompactPctAgents are the agents that take a percent of their window to
+// compact at (AgentCompactPcts), each by a knob of its own read from its
+// source: Claude Code's CLAUDE_AUTOCOMPACT_PCT_OVERRIDE (a percent of its
+// auto-compact window, never past the window less 13K), Codex's
+// auto_compact_token_limit (tokens, so the percent of the window it is
+// given), Grok Build's auto_compact_threshold_percent and Qwen Code's
+// context.autoCompactThreshold (a fraction of the window).
+var CompactPctAgents = []string{"codex", "claude", "grok", "qwen"}
+
+// CompactPercent is the percent of its window the agent of that kind
+// compacts at (AgentCompactPcts), 0 for its own default.
+func (s Settings) CompactPercent(kind string) int {
+	if p := s.AgentCompactPcts[kind]; p > 0 && p <= 100 {
+		return p
+	}
+	return 0
+}
+
+// AtPercent is n tokens at p percent, rounded down so the agent never
+// compacts later than p, and n as it is for p of 0 (the agent's default)
+// or 100.
+func AtPercent(n, p int) int {
+	if p <= 0 || p >= 100 || n <= 0 {
+		return n
+	}
+	return max(1, n*p/100)
+}
+
 // ForAgent is s as the agent of that kind reads Long conversations: its
 // own AgentCompact in CompactAt and FullContext, when it has one.
 //
@@ -1839,7 +1995,8 @@ func (s Settings) Compact() int {
 // KeepOwn puts back cur's settings that are this computer's own, which a
 // sync or a restored backup never brings from another: the window's size,
 // place and whether it was maximised, the proxy (and plugin downloads'), the gateway's port, whether it
-// is shared on the local network and the addresses let in to it, the
+// is shared on the local network and the addresses let in to it, whether
+// the pages are drawn on the GPU (GPURendering), the
 // address Claude Desktop is pointed at (DesktopGateway), what
 // its MCP router says of itself, what this magpie is called (Name), the Dock, gateway mode, whether WSL is
 // looked in, whether agents' sign-ins are read, when allowances are read, the terminal app a session resumes
@@ -1854,6 +2011,7 @@ func (s *Settings) KeepOwn(cur Settings) {
 	s.SessionReads = cur.SessionReads
 	s.UIFont, s.CodeFont = cur.UIFont, cur.CodeFont
 	s.Window, s.Proxy, s.Port, s.Dock, s.DockWindow, s.Lightweight = cur.Window, cur.Proxy, cur.Port, cur.Dock, cur.DockWindow, cur.Lightweight
+	s.GPURendering = cur.GPURendering
 	s.DockNever, s.DockSettled = cur.DockNever, cur.DockSettled
 	s.ProxyCustom, s.Proxies, s.ProxyNames = cur.ProxyCustom, cur.Proxies, cur.ProxyNames
 	s.PluginProxy, s.PluginProxyCustom = cur.PluginProxy, cur.PluginProxyCustom
@@ -2682,6 +2840,11 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if !slices.Contains(Langs, s.Lang) {
 		return fmt.Errorf("language must be one of %v, not %q", Langs, s.Lang)
 	}
+	for _, w := range s.ClaudeWaysOut {
+		if !WayOut(w) {
+			return fmt.Errorf("a way out for Claude must be a region code (US), an IP or a CIDR range, not %q", w)
+		}
+	}
 	if !slices.Contains(Trays, s.Tray) {
 		return fmt.Errorf("tray must be one of %v, not %q", Trays, s.Tray)
 	}
@@ -2761,6 +2924,9 @@ func saveOwn(s Settings, recording, reads bool) error {
 	if s.DayStart < 0 || s.DayStart > 6 {
 		return fmt.Errorf("a day starts at an hour from 0 to 6, not %d", s.DayStart)
 	}
+	if s.TimeZone != "" && !ValidTimeZone(s.TimeZone) {
+		return fmt.Errorf("a time zone is an IANA name such as Asia/Shanghai, or empty to follow the system, not %q", s.TimeZone)
+	}
 	if s.UsageAlert < 0 || s.UsageAlert > 100 {
 		return fmt.Errorf("a usage alert is at a percentage from 1 to 100, or 0 for off, not %d", s.UsageAlert)
 	}
@@ -2771,6 +2937,12 @@ func saveOwn(s Settings, recording, reads bool) error {
 		return fmt.Errorf("a turn is said done after 1 to 86400 seconds, or 0 for off, not %d", s.TurnDoneAlert)
 	}
 	if err := CheckBark(s.BarkServer, s.BarkKey, s.BarkDaily); err != nil {
+		return err
+	}
+	if err := CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
+		return err
+	}
+	if err := CheckDiscord(s.DiscordWebhook); err != nil {
 		return err
 	}
 	if math.IsNaN(s.BalanceAlert) || math.IsInf(s.BalanceAlert, 0) || s.BalanceAlert < 0 {
@@ -2994,7 +3166,13 @@ func saveOwn(s Settings, recording, reads bool) error {
 	}
 	// the file there now is kept first, before anything below can make
 	// one: as the last good generation, or aside when it doesn't read
-	if err := lastgood.Keep(Path(), validSettings, 0o600); err != nil {
+	// one edited by hand that doesn't parse is the user's, left as it is:
+	// Load gave its last good generation, and saving that over it lost the
+	// edit (sarosaka1023 on X)
+	if err := lastgood.KeepEdited(Path(), validSettings, 0o600); err != nil {
+		if e := (*lastgood.EditedError)(nil); errors.As(err, &e) {
+			return fmt.Errorf("could not read settings at %s (%s); magpie left it unchanged and runs on its last good copy: repair or move that file aside before saving", Path(), e.Why)
+		}
 		return err
 	}
 	if err := os.MkdirAll(Dir(), 0o755); err != nil {
@@ -3031,6 +3209,7 @@ func saveOwn(s Settings, recording, reads bool) error {
 
 func (s Settings) normal() Settings {
 	s.Name = CleanName(s.Name)
+	s.ClaudeWaysOut = cleanWaysOut(s.ClaudeWaysOut)
 	if s.Theme == "" {
 		s.Theme = "system"
 	}
@@ -3086,6 +3265,8 @@ func (s Settings) normal() Settings {
 		s.CheckinAt = fmt.Sprintf("%02d:%02d", h, m)
 	}
 	s.BarkServer, s.BarkKey, s.BarkDaily = normalBark(s.BarkServer, s.BarkKey, s.BarkDaily)
+	s.TelegramToken, s.TelegramChat = strings.TrimSpace(s.TelegramToken), strings.TrimSpace(s.TelegramChat)
+	s.DiscordWebhook = strings.TrimSpace(s.DiscordWebhook)
 	// a reply's model name: memberModel, as a magpie before replyModel
 	// kept it, when replyModel isn't set, and kept beside it for that
 	// magpie
@@ -3319,4 +3500,32 @@ func ClientAgentsNow() map[string]string {
 		return clientAgents(load().ClientAgents)
 	}
 	return m
+}
+
+// WayOut says whether w is a way out ClaudeWaysOut can hold: a region's
+// two-letter code, an IP, or a CIDR range.
+func WayOut(w string) bool {
+	if len(w) == 2 && w[0] >= 'A' && w[0] <= 'Z' && w[1] >= 'A' && w[1] <= 'Z' {
+		return true
+	}
+	if _, err := netip.ParseAddr(w); err == nil {
+		return true
+	}
+	_, err := netip.ParsePrefix(w)
+	return err == nil
+}
+
+// cleanWaysOut trims each way out, writes a region's code in capitals,
+// and drops blanks and repeats; nil when none is left.
+func cleanWaysOut(ws []string) []string {
+	var out []string
+	for _, w := range ws {
+		if w = strings.TrimSpace(w); len(w) == 2 {
+			w = strings.ToUpper(w)
+		}
+		if w != "" && !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }

@@ -37,7 +37,10 @@ type pluginSubJSON struct {
 	Methods  []plugin.Method `json:"methods"`
 	SignedIn bool            `json:"signedIn"`
 	Single   bool            `json:"single,omitempty"`
-	Models   int             `json:"models"`
+	// Keys says every saved account is an API key (#7819), so the editor
+	// names them Keys; OAuth, mixed and no accounts keep Accounts.
+	Keys   bool `json:"keys,omitempty"`
+	Models int  `json:"models"`
 	// Importable says its accounts can be brought in from a file
 	// (auth.import); ImportFrom(s) is which file, as the plugin says it
 	Importable  bool              `json:"importable,omitempty"`
@@ -92,7 +95,7 @@ func pluginSubs() []pluginSubJSON {
 		}
 		out = append(out, pluginSubJSON{
 			ID: provider.PluginID(pp.ID), PID: pp.ID, Name: pp.Name, Icon: pluginIcon(pp), Spec: pp.Spec,
-			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Models: len(pp.Models), Options: opts,
+			Methods: pp.Methods, SignedIn: pp.SignedIn, Single: pp.Single, Keys: len(pp.Accounts) > 0 && !slices.ContainsFunc(pp.Accounts, func(a plugin.Account) bool { return a.Type != "api" }), Models: len(pp.Models), Options: opts,
 			Importable: pp.Importable, ImportFrom: pp.ImportFrom, ImportFroms: pp.ImportFroms,
 		})
 	}
@@ -195,6 +198,8 @@ type pluginPageInfoJSON struct {
 	Title    string   `json:"title,omitempty"`
 	Replaces string   `json:"replaces,omitempty"` // the built-in page it takes the place of
 	Reads    []string `json:"reads"`
+	Hooks    bool     `json:"hooks,omitempty"`
+	Service  bool     `json:"service,omitempty"`
 }
 
 // pluginPanelInfoJSON is a panel a plugin adds, as its row says it.
@@ -240,6 +245,10 @@ type pluginsJSON struct {
 	// failed install's, from before magpie took them out), each with a
 	// Remove: Bun installs every one again at every install
 	Leftovers []plugin.Leftover `json:"leftovers"`
+	// JSRoutings: the routings JS gateway plugins serve now, as in the
+	// state, so one a plugin installed or switched on here serves is in
+	// every routing picker at once
+	JSRoutings []middleware.Routing `json:"jsRoutings"`
 }
 
 // registryJSON is plugin.Registry with its file's path as the page shows it.
@@ -252,7 +261,7 @@ func registryJSON() plugin.RegistryInUse {
 }
 
 func pluginsState(ctx context.Context, w Windows) pluginsJSON {
-	s := pluginsJSON{Plugins: []pluginEntryJSON{}, Bun: plugin.HasBun(), BunVer: plugin.BunInUse(), Movable: provider.MoveCandidates(), Picker: w != nil && !isWeb(w), Mirror: settings.Shared().ChinaMirror, Registry: registryJSON(), Leftovers: plugin.Leftovers()}
+	s := pluginsJSON{Plugins: []pluginEntryJSON{}, Bun: plugin.HasBun(), BunVer: plugin.BunInUse(), Movable: provider.MoveCandidates(), Picker: w != nil && !isWeb(w), Mirror: settings.Shared().ChinaMirror, Registry: registryJSON(), Leftovers: plugin.Leftovers(), JSRoutings: middleware.Routings()}
 	if s.Leftovers == nil {
 		s.Leftovers = []plugin.Leftover{}
 	}
@@ -358,6 +367,15 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 		// one whose providers are known, as those are named in the
 		// background and the button would come and go with them
 		j.OptionsExample = plugin.OptionsExample(plugin.Target(e.Spec))
+		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
+			j.InMagpieOnly = plugin.InMagpieOnly(plugin.Target(e.Spec))
+			if j.InMagpieOnly {
+				j.Named = false
+			}
+			if j.OptionsExample == nil {
+				j.OptionsExample = map[string]any{"models": []any{}}
+			}
+		}
 		if file, _ := plugin.Agent(plugin.Target(e.Spec)); file != "" {
 			j.IsAgent = true
 			j.InMagpieOnly = plugin.InMagpieOnly(plugin.Target(e.Spec))
@@ -371,7 +389,7 @@ func pluginsState(ctx context.Context, w Windows) pluginsJSON {
 				reads = []string{}
 			}
 			if w.Page != nil {
-				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads}
+				j.Page = &pluginPageInfoJSON{Title: w.Page.Title, Replaces: w.Page.Replaces, Reads: reads, Hooks: w.Hooks, Service: w.Page.Service != nil}
 			}
 			for _, p := range w.Panels {
 				j.Panels = append(j.Panels, pluginPanelInfoJSON{Slot: p.Slot, Title: p.Title})
@@ -627,7 +645,21 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		if r.URL.Query().Get("again") != "" {
 			plugin.TaggedAskAgain()
 		}
-		got, err := plugin.TaggedRepos(r.Context())
+		// what was had before, at once, when it is older than its ten
+		// minutes: the page then asks again with wait, and redraws with
+		// what GitHub says (a first ask goes through the 7.7MB list and
+		// every repository's icon)
+		var got []plugin.Tagged
+		var err error
+		stale := false
+		if r.URL.Query().Get("again") == "" && r.URL.Query().Get("wait") == "" {
+			if l, fresh, why := plugin.TaggedStanding(); l != nil && !fresh {
+				got, err, stale = l, why, true
+			}
+		}
+		if !stale {
+			got, err = plugin.TaggedRepos(r.Context())
+		}
 		// each one's own picture as the page can show it, kept here as an
 		// installed plugin's is (a data URI isn't sent on to the page)
 		repos := append([]plugin.Tagged(nil), got...)
@@ -635,10 +667,19 @@ func pluginRoutes(mux *http.ServeMux, w Windows) {
 		for i := range repos {
 			said[i] = repos[i].Icon
 		}
-		for i, ic := range provider.RepoIcons(said, 3*time.Second) {
+		// a list given at once doesn't wait for pictures either: the ask
+		// with wait that follows has them
+		wait := 3 * time.Second
+		if stale {
+			wait = 0
+		}
+		for i, ic := range provider.RepoIcons(said, wait) {
 			repos[i].Icon = ic
 		}
 		out := map[string]any{"repos": repos, "topic": plugin.Topic}
+		if stale {
+			out["stale"] = true
+		}
 		// why the list isn't GitHub's whole answer: the page says so with
 		// Try again, rather than the section reading as there being none
 		if err != nil {

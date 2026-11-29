@@ -196,11 +196,6 @@ func codexNoAccount() bool {
 var others = []*Agent{
 	{ID: "magpie", Name: "magpie", Icon: "magpie", UA: []string{"magpie"}},
 	{ID: "curl", Name: "curl", Icon: "curl", UA: []string{"curl"}},
-	// PI-Desktop (vastsa/PI-Desktop) runs Pi's own library, which says
-	// "pi (…)"; given a User-Agent of its own in its provider's settings
-	// ("pi-desktop/0.1.0"), it is told apart from Pi by that name, which
-	// Pi's "pi-" would take otherwise (#1966, dgmico)
-	{ID: "pi-desktop", Name: "PI-Desktop", Icon: "pi", UA: []string{"pi-desktop"}},
 	// FlowDown (wiki.qaq.flow) and Bob (com.hezongyidev.Bob) set no
 	// User-Agent of their own: FlowDown's sources have none, and Bob's
 	// requests go out through the system's networking, which names the
@@ -224,6 +219,11 @@ var others = []*Agent{
 	// Sessions lists those as Raft's (internal/sessions/raft.go), while
 	// their requests say "pi (…)" and are Pi's
 	{ID: "raft", Name: "Raft", Icon: "generic"},
+	// CatPaw (Meituan's CatPaw IDE) runs its agent on its own models;
+	// Sessions lists its conversations (internal/sessions/catpaw.go). Its
+	// icon is the app's own, CatPawAI.icns of catpawai.dmg, cut to its tile
+	// (KenyonCode on X)
+	{ID: "catpaw", Name: "CatPaw", Icon: "catpaw"},
 	// Magpie Memory reading conversations into memories: its requests are
 	// made as memdistill.Agent, by its token and never a User-Agent, and
 	// drawn with the brain the Library's Memory tab has (the owner, 11-12)
@@ -375,6 +375,7 @@ func onMachineAll(home, cfg string) []*Agent {
 		openClaw(home),
 		jcode(home),
 		vibe(home),
+		bub(home),
 		miniMax(home),
 		droid(home),
 		cline(home),
@@ -395,10 +396,12 @@ func onMachineAll(home, cfg string) []*Agent {
 		obsidian(home, cfg),
 		tuanjieCowork(home),
 		newMax(home),
+		piDesktop(home),
 		liveAgent(home),
 		raycast(home),
 		kiroCrew(home),
 		t3code(home),
+		orca(home, cfg),
 		openMausBot(home),
 		avibe(home),
 		kun(home),
@@ -453,6 +456,7 @@ func openCodeSpelled(path string, v1 func() string) func(string) bool {
 		if prefixed(v) {
 			return true
 		}
+		v, _ = openCodeCut(v)
 		p, ref, ok := strings.Cut(v, "/")
 		if !ok || p == "" {
 			return false
@@ -978,6 +982,11 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 			e["compat"] = map[string]any{"forceAdaptiveThinking": true}
 		}
 	case !native:
+	case slices.Contains(m.APIs, string(provider.Gemini)):
+		// first, as a Gemini model a relay also serves on Messages is
+		// listed there too (provider.AgentGemini); Pi's own folder has
+		// it taken out (piAsked)
+		e["api"], e["baseUrl"] = "google-generative-ai", gw+"/v1beta"
 	case slices.Contains(m.APIs, string(provider.Responses)):
 		// strict left out of a tool of a turn asked there is taken as a
 		// strict-mode schema, every property required, optional ones
@@ -990,8 +999,6 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		if gateway.AsksAdaptively(m.ID) {
 			e["compat"] = map[string]any{"forceAdaptiveThinking": true}
 		}
-	case slices.Contains(m.APIs, string(provider.Gemini)):
-		e["api"], e["baseUrl"] = "google-generative-ai", gw+"/v1beta"
 	}
 	if m.Images {
 		e["input"] = []string{"text", "image"}
@@ -1030,6 +1037,13 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 	if m.Price != nil {
 		e["cost"] = map[string]any{"input": m.Price.Input, "output": m.Price.Output, "cacheRead": m.Price.CacheRead, "cacheWrite": m.Price.CacheWrite}
 	}
+	// agy-cli keeps a live ACP/MCP turn: Pi's stateless warm replay can
+	// abandon it while its tools are running (#7164, iamhucong). The plugin's
+	// identity survives a renamed provider, and any such group member can
+	// receive the replay, whatever API Pi asks on.
+	if piStatefulRoute(m.ID) {
+		return e
+	}
 	if c := piPromptCache(api, m.ID); c != nil {
 		e["promptCache"] = c
 	} else if native && (api == nil || api == "openai-completions") {
@@ -1046,6 +1060,16 @@ func piModelOn(m catalog.Model, gw string, native bool, on string) map[string]an
 		}
 	}
 	return e
+}
+
+// piStatefulRoute is a model, or a group with a member, served by agy-cli,
+// whose turns hold a live session that a warm replay can abandon.
+func piStatefulRoute(id string) bool {
+	if provider.IsGroupRef(id) {
+		return provider.GroupHasPlugin(id, agyCLI)
+	}
+	p, _, ok := provider.Resolve(id)
+	return ok && p.PluginProvider() == agyCLI
 }
 
 // piPromptCache is how long, in seconds, the vendor keeps a model's prompt
@@ -1264,7 +1288,7 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			break
 		}
 	}
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	// the file as the agent reads it: in OpenCode 2's words for an
 	// OpenCode 2, asked each time, as an update may have come since
 	file := func() ocFile { return openCodeFileAt(at, path, id, block) }
@@ -1310,10 +1334,36 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			return put(v)
 		}
 	}
+	// the model's default variant (opencode_effort.go), OpenCode's own
+	// alone: MiMo Code's and DevEco Code's reading of one isn't known
+	effort := ocEffort{path: path, file: file, offered: func(m string) []string {
+		return openCodeOffered(id, path, at.v1(), m, false)
+	}}
+	fields := []Field{
+		{Key: "model", Label: "model", Get: effort.model, Set: set("model"), Options: opts("model")},
+		{Key: "small", Label: "small", Get: func() string { return file().small() }, Set: set("small_model"), Options: opts("small")},
+	}
+	if id == "opencode" {
+		model := set("model")
+		fields[0].Set = func(v string) error { return effort.moved(v, model) }
+		fields = append(fields, Field{
+			Key: "effort", Label: "effort", Get: effort.get, Set: effort.set,
+			// the variants OpenCode has for one of magpie's models, its
+			// levels: none for any other, whose variants are OpenCode's
+			Options: func(cur map[string]string) []Option {
+				return static(openCodeOffered(id, path, at.v1(), cur["model"], true)...)
+			},
+		})
+	}
+	var readDirs []string
+	if id == "opencode" {
+		readDirs = []string{"browser"}
+	}
 	return &Agent{
 		ID: id, Name: name, Icon: icon, Aliases: aliases, Spelled: openCodeSpelled(path, at.v1),
 		UA:  ua,
 		Bin: bin, Dir: dir, Path: path,
+		readDirs: readDirs,
 		Check: func() string {
 			if !usesMagpie(get("model"), file().small()) {
 				return ""
@@ -1326,10 +1376,7 @@ func openCodeLike(at place, id, name, icon, bin, dir, auth string, ua []string, 
 			// file: put it back, or the agent has nothing to send it to
 			return file().sync(onMagpie())
 		},
-		Fields: []Field{
-			{Key: "model", Label: "model", Get: jsonGet(path, "model"), Set: set("model"), Options: opts("model")},
-			{Key: "small", Label: "small", Get: func() string { return file().small() }, Set: set("small_model"), Options: opts("small")},
-		},
+		Fields: fields,
 	}
 }
 
@@ -1356,14 +1403,18 @@ func openCodeRef(path, id, v string) (string, error) {
 // openCodeRefAt is openCodeRef for the agent at a place, which reaches the
 // gateway at its own address.
 func openCodeRefAt(at place, path, id, v string) (string, error) {
+	// OpenCode 2's default variant after the model (opencode_effort.go)
+	// stays with it
+	v, variant := openCodeCut(v)
 	ref, ok := strings.CutPrefix(v, magpieID+"/")
 	if !ok || !isMagpie(ref) {
-		return v, nil
+		return openCodeJoin(v, variant), nil
 	}
 	if own := ownGatewayProvider(path, ref, at.v1()); own != "" {
-		return own + "/" + ref, nil
+		return openCodeJoin(own+"/"+ref, variant), nil
 	}
-	block := func() any { return magpieProviderJSONAt("opencode", id, at.gw()) }
+	v = openCodeJoin(v, variant)
+	block := func() any { return magpieProviderJSONAt("opencode", at.list(id), at.gw()) }
 	return v, openCodeFileAt(at, path, id, block).sync(true)
 }
 
@@ -1512,6 +1563,12 @@ func pi(home string) *Agent { return piIn(here(home)) }
 func piIn(at place) *Agent {
 	a := piLike(at, "pi", "Pi", piDir(at))
 	a.UA = []string{"pi-"}
+	// Cindy's Pi reads Pi's instructions here, the first of these there is
+	// (readPiGlobalContext in Cindy's maker-core), and the Library writes
+	// AGENTS.md for Cindy with no Pi here: a folder holding only them is
+	// Cindy's, while Pi's own run leaves settings.json, auth.json or
+	// sessions beside them (T_t__biu on X, #7872)
+	a.readHere = []string{"AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"}
 	return a
 }
 
@@ -1527,6 +1584,10 @@ func piDir(at place) string {
 	}
 	return at.join(".pi", "agent")
 }
+
+// PiDir is Pi's agent folder on this machine under home, as piDir finds
+// it: PI_CODING_AGENT_DIR's when set, else ~/.pi/agent.
+func PiDir(home string) string { return piDir(here(home)) }
 
 // homeDir is the folder an agent's variable names, "~" and "~/…" expanded
 // to home as Pi does; "" when it is empty or relative.
@@ -1923,6 +1984,7 @@ func cursor(home string) *Agent {
 		// of the CLI: cli-config.json or the cursor-agent command does
 		// (@G_Z_Y on X saw a Cursor row that wasn't the CLI)
 		dirShared: true,
+		synced:    cursorSynced,
 		Fields: []Field{{
 			Key: "model", Label: "model",
 			Get: jsonGet(path, "model.modelId"),
@@ -1969,7 +2031,10 @@ func copilot(home, cfg string) *Agent {
 		}
 		return out
 	}
-	return &Agent{
+	get := jsonGet(path, "model")
+	joined := func() bool { return len(copilotProvider(provs)) != 0 }
+	drop := func() error { return copilotUnwrite(provs) }
+	return atomic(&Agent{
 		ID: "copilot", Name: "Copilot CLI", Icon: "githubcopilot", Aliases: []string{"gh-copilot"},
 		UA:  []string{"copilot", "github-copilot"},
 		Bin: "copilot", Dir: dir, Path: path,
@@ -1983,6 +2048,7 @@ func copilot(home, cfg string) *Agent {
 		// plugin's getCopilotCliHomePath): the Library's row is GitHub
 		// Copilot's, kept with VS Code or the plugin alone here
 		shared: "GitHub Copilot",
+		synced: copilotSynced,
 		sharedApp: func() bool {
 			return copilotJBInstalled(home) || vscode(home, cfg).Detected() || vscodeInsidersAgent(home, cfg).Detected()
 		},
@@ -1994,8 +2060,15 @@ func copilot(home, cfg string) *Agent {
 		// magpie/<model> is a model of the provider named magpie in providers.json
 		Spelled:  prefixed,
 		ListOnly: true,
+		Joined:   joined,
+		Unwire: func() error {
+			if !joined() || prefixed(get()) {
+				return nil
+			}
+			return drop()
+		},
 		Check: func() string {
-			if v, _ := edit.GetJSON(path, "model"); !prefixed(v) {
+			if !prefixed(get()) {
 				return ""
 			}
 			p := copilotProvider(provs)
@@ -2005,7 +2078,7 @@ func copilot(home, cfg string) *Agent {
 		Sync: func() error { return copilotSync(provs, gateway.URL()+"/v1", agentKey("copilot")) },
 		Fields: []Field{{
 			Key: "model", Label: "model",
-			Get: jsonGet(path, "model"),
+			Get: get,
 			Set: func(v string) error {
 				if ref, ok := strings.CutPrefix(v, magpieID+"/"); ok && isMagpie(ref) {
 					if err := copilotWrite(provs, gateway.URL()+"/v1", agentKey("copilot")); err != nil {
@@ -2013,10 +2086,12 @@ func copilot(home, cfg string) *Agent {
 					}
 				}
 				if v == "" {
-					if err := edit.DelJSON(path, "model"); err != nil {
-						return err
+					if prefixed(get()) {
+						if err := edit.DelJSON(path, "model"); err != nil {
+							return err
+						}
 					}
-					return copilotUnwrite(provs)
+					return drop()
 				}
 				return edit.SetJSON(path, edit.KV{Path: "model", Value: v})
 			},
@@ -2039,7 +2114,7 @@ func copilot(home, cfg string) *Agent {
 				return static("low", "medium", "high", "xhigh")
 			},
 		}},
-	}
+	}, path, provs)
 }
 
 // editorLauncher reports whether bin is a launcher an editor ships beside

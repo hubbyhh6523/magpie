@@ -35,15 +35,33 @@ func (k *keyed) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func fresh(t *testing.T) {
 	t.Helper()
+	// an image description an earlier test began, its request canceled,
+	// records its call when it stops, under whatever HOME is set then: a
+	// call to "eye" in this test's usage.jsonl (#6487)
+	if !describedAll(describedWithin) {
+		t.Error("an image description an earlier test began was still being made 10s later")
+	}
 	home := t.TempDir() // no agent signed in
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home) // Windows finds the home there
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	// after the test's own cleanups have let its vendors answer, and
+	// before HOME is given back
+	t.Cleanup(func() {
+		if !describedAll(describedWithin) {
+			t.Error("an image description this test began was still being made 10s after it ended")
+		}
+	})
 	// a rest recorded here is let go when the test ends too: the next test
 	// in the process may not come through fresh (#6717)
 	noRests()
 	t.Cleanup(noRests)
+	// the accounts and their cards read under another test's home (a
+	// Claude card a bridge test read) are not this one's: kept, a held
+	// key told none of this home's cards is answered as held (#8130)
+	provider.ForgetAccounts()
+	t.Cleanup(provider.ForgetAccounts)
 	sticks.Lock()
 	sticks.m = map[string]stick{}
 	sticks.Unlock()
@@ -73,6 +91,27 @@ func fresh(t *testing.T) {
 	remoteRefreshes.Unlock()
 	resetAuthThrottle()
 	forgetRouting()
+}
+
+// describedWithin is how long fresh waits for the image descriptions still
+// being made.
+const describedWithin = 10 * time.Second
+
+// describedAll waits for every image description still being made, by any
+// Server, to end; false when one hasn't within d.
+func describedAll(d time.Duration) bool {
+	descriptionsOut.Lock()
+	idle := descriptionsOut.idle
+	descriptionsOut.Unlock()
+	if idle == nil {
+		return true
+	}
+	select {
+	case <-idle:
+		return true
+	case <-time.After(d):
+		return false
+	}
 }
 
 // forgetRouting clears what routing keeps for the gateway's life — each

@@ -107,7 +107,12 @@ var builtOptions stampedLists[Option]
 // buildVia is viaMagpie built afresh.
 func buildVia(agent, prefix string) []Option {
 	var out, groups []Option
-	shown, _ := provider.CatalogFor(agent)
+	agent, shown := catalogShown(agent)
+	// each provider's models the newest release first, unless the user put
+	// the agent's models in an order of their own (elis_pina on X: a model
+	// added late listed before the newer ones). CatalogFor itself stays in
+	// the catalog's order: what fits an agent's own menu cap comes from it
+	shown = provider.PickOrder(agent, shown)
 	// own: whether a provider is the account the agent is signed in to,
 	// asked once a provider (OwnPaused reads the saved logins); a plugin's
 	// for the agent's own vendor (Grok moved onto its plugin) is when it
@@ -186,7 +191,7 @@ func buildVia(agent, prefix string) []Option {
 // by, by id: provider.Labels, which follows the Provider in model names
 // setting, where an Option's Label is the name alone for magpie's picker.
 func listLabels(agent string) map[string]string {
-	shown, _ := provider.CatalogFor(agent)
+	agent, shown := catalogShown(agent)
 	labels := provider.LabelsFor(agent, shown)
 	out := make(map[string]string, len(shown))
 	for i, e := range shown {
@@ -366,7 +371,7 @@ func buildModels(agent string) []catalog.Model {
 	// dsh's round at every start built them for each of hundreds
 	defer provider.Hold()()
 	var out []catalog.Model
-	shown, _ := provider.CatalogFor(agent)
+	agent, shown := catalogShown(agent)
 	labels := provider.LabelsFor(agent, shown)
 	// a model magpie describes images to takes them (provider.Described)
 	seen := describedNow()
@@ -412,21 +417,14 @@ func buildModels(agent string) []catalog.Model {
 		// GPT group's tool-call arguments stream as the member sends them
 		// instead of being held for a Chat answer
 		if e.Group == "" {
-			if n := e.Provider.Native(e.Model); n != "" {
-				m.APIs = []string{string(n)}
-			} else {
-				// Gemini clients also reach Code Assist and Google plugins
-				// through the gateway's Gemini API, with translation as needed.
-				apis := e.Provider.APIs(e.Model)
-				for _, pr := range e.Provider.Speaks() {
-					if (pr == provider.Gemini || pr == provider.CodeAssist) && (apis == nil || slices.Contains(apis, pr)) {
-						m.APIs = []string{string(provider.Gemini)}
-						break
-					}
-				}
-			}
+			m.APIs = modelAPIs(e.Provider, e.Model)
 		} else if api := provider.GroupAPI(members(e.ID)); api != "" {
 			m.APIs = []string{string(api)}
+		} else if agent == "dsh" || agent == dsbotID {
+			// dsh has a route per API, so a group every member of which
+			// is best on Messages or Gemini's goes on that route, as
+			// each member alone would (01huadalang on Discord)
+			m.APIs, m.AsksAdaptively = dshGroupAPIs(members(e.ID))
 		}
 		// the service tiers Codex is offered on it, as the gateway's own
 		// lists offer them: Fast in the Codex CLI magpie writes
@@ -461,6 +459,36 @@ func buildModels(agent string) []catalog.Model {
 		out = append(out, m)
 	}
 	return out
+}
+
+// modelAPIs are a model's APIs in an agent's list (catalog.Model.APIs):
+// the one its provider serves it on best (Provider.Native), after
+// Gemini's where that is served too; none when every request to it is
+// translated anyway.
+func modelAPIs(p *provider.Provider, model string) []string {
+	if p.AgentGemini(model) {
+		// a Gemini model its provider serves on Gemini's API: there for
+		// omp and OmO, which take it first, not translated from
+		// Anthropic's (provider.AgentGemini); an agent with no Gemini API
+		// of its own (Pi, droid, dsh) keeps the one Native names
+		apis := []string{string(provider.Gemini)}
+		if n := p.Native(model); n != "" {
+			apis = append(apis, string(n))
+		}
+		return apis
+	}
+	if n := p.Native(model); n != "" {
+		return []string{string(n)}
+	}
+	// Gemini clients also reach Code Assist and Google plugins through the
+	// gateway's Gemini API, with translation as needed.
+	apis := p.APIs(model)
+	for _, pr := range p.Speaks() {
+		if (pr == provider.Gemini || pr == provider.CodeAssist) && (apis == nil || slices.Contains(apis, pr)) {
+			return []string{string(provider.Gemini)}
+		}
+	}
+	return nil
 }
 
 // describedNow is provider.Described, asked once for every agent's list

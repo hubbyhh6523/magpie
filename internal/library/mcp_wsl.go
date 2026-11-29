@@ -13,6 +13,15 @@ func isSelf(s *Server) bool {
 	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "image"
 }
 
+// isBuiltinWSL is whether s is one of magpie's own `magpie mcp <name>`
+// servers (image, search, artifacts, browser, vision, memory, sessions,
+// api, and any added later). Upstream starts them in WSL through interop;
+// this fork has no WSL interop (side refuses them), but reaches still
+// counts them as the shape's own servers, as it did isSelf before #7696.
+func isBuiltinWSL(s *Server) bool {
+	return isSelf(s) || ownServer(s) && len(s.Args) >= 2
+}
+
 // side is s as the file's agent is given it: an error says why the agent
 // can't start s.
 func (f *mcpFile) side(s *Server) (*Server, error) {

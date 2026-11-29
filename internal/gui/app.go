@@ -104,6 +104,12 @@ type host struct {
 	// windows made again whose page hasn't come yet, shown by whenLoaded's
 	// fn; on the main thread
 	loading map[*application.WebviewWindow]bool
+	// in-flight window creation guards against Windows WebView2 Embed's
+	// nested message pump re-entering openMain / panelWin / OpenRemote; on
+	// the main thread
+	mainMake    pendingMain
+	makingPanel bool
+	remoteMake  pendingRemote
 	// the main window placed as it was last left (placeMain), and so shown
 	placed atomic.Pointer[application.WebviewWindow]
 
@@ -138,6 +144,16 @@ func (h *host) MainShown() bool { return application.InvokeSyncWithResult(h.main
 
 // Import opens the window on an import link, for the user to confirm.
 func (h *host) Import(link string) {
+	view, ok := groupView(link, time.Now())
+	if !ok {
+		view, ok = pluginView(link, time.Now())
+	}
+	if ok {
+		if view != "" {
+			h.whenReady(func() { h.ShowMain(view) })
+		}
+		return
+	}
 	id := stash(link)
 	h.whenReady(func() {
 		application.InvokeSync(func() { h.openMain("/?view=providers&import=" + id + h.query) })
@@ -420,6 +436,7 @@ func Run(version string, showMain bool, link string) error {
 		// so do the threads.
 		OnShutdown: func() {
 			unhookNoActivate()
+			stopEfficiencyMode()
 			stopServing()
 			proc.EndProbes()
 			if handedOver.Load() {
@@ -670,6 +687,7 @@ func Run(version string, showMain bool, link string) error {
 	if runtime.GOOS == "windows" {
 		h.main.OnWindowEvent(events.Windows.WebViewNavigationCompleted, func(*application.WindowEvent) { markReady() })
 		h.mendOnWake()
+		h.startEfficiencyMode()
 	} else {
 		h.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 			if runtime.GOOS != "darwin" {
@@ -729,6 +747,7 @@ func Run(version string, showMain bool, link string) error {
 		startAppPage(h, gw)
 	}
 	defer unhookNoActivate()
+	defer stopEfficiencyMode()
 	return h.app.Run()
 }
 
@@ -934,8 +953,8 @@ func (h *host) setTrayInBar(inBar bool) {
 func (h *host) togglePanel() { application.InvokeSync(h.togglePanelNow) }
 
 func (h *host) togglePanelNow() {
-	if h.loading[h.panel] {
-		return // made again, it is shown once its page has come
+	if h.makingPanel || h.loading[h.panel] {
+		return // being made or loaded, it is shown once its page has come
 	}
 	if _, again := h.panelWin(); again {
 		// made again, with its page to come: shown once it can be

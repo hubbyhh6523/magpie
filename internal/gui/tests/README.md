@@ -1,5 +1,12 @@
 # Dropdown browser regression
 
+`plugin-page-disclosure.test.cjs` checks a page's same-line disclosure of
+hooks and local services alongside API reads, before enabling and after
+the real switch request, in all five languages at 980px and 420px on
+Chromium and WebKit. It covers hooks, service, both and pure pages, with
+and without reads, in the sidebar and replacing a built-in page. All APIs
+are fixtures; no plugin host or local service runs.
+
 `agent-details-ready.test.cjs` holds the first settings read and the lazy
 Long conversations module on the main window's Agents → Details path. It
 checks a complete first and warm opening without a final height jump in all
@@ -35,6 +42,13 @@ password, escaped and non-UTF-8 credentials, a login saved in the address
 before loading into the fields, masked addresses/status, clearing
 authentication, Tab and Escape, mode switches, and narrow windows in all
 five languages on Chromium and WebKit.
+
+`agy-usage-reason.test.cjs` checks that agy-cli's own reasons for no quota
+reading this time (sign-in due to be renewed, still reading, too slow, no
+agy, too old) are said in the user's words on the account's row, the Usage
+card and the tray card, and beside a kept reading's "As of" line, in all five
+languages on Chromium and WebKit. The API is faked.
+
 ## Installed desktop fonts
 
 `fonts.test.cjs` exercises the interface/code font controls with installed
@@ -160,6 +174,30 @@ node --test --test-concurrency=1 internal/gui/tests/gateway-caller-keys.test.cjs
 ```
 
 ## Other Browser Regressions
+
+`artifacts-page.test.cjs` checks Work › Artifacts (docs/subsystems/artifacts.md):
+its button after Library's and gone with the Library off, a row per
+artifact newest first naming the agent and, with more than one, its
+versions; a click opens the newest, the menu copies its link, opens an
+earlier version from the app's menu (none with one version) and deletes it
+after asking, with no click opening the row twice. None says so, and a
+find field shows from 8. Every language, both engines, a window at 1000
+and 560 and a browser at 420, with no sideways scroll and the API faked.
+
+`artifact-runtime.test.cjs` checks the page runtime (internal/artifact/runtime.js)
+as a page written for claude.ai's meets it: window.claude before the page's
+scripts, db and user resolved and the rest null, a bad path a TypeError at
+once, refused calls rejected with their code, every call text/plain from
+Origin null with the page's token, onSnapshot following the page's writes
+and the agent's, a page that declares artifact publishing itself (the
+whole page reloads every open view, files keep the saving view running and
+build on its version, a conflict sends the loser to the winner, ifMatch's
+answer brings another's save), publish: false refusing with nothing sent,
+a page that declares assets uploading a file as its bytes (options.type
+over the blob's), showing it in an <img> from /_blob/, listing and
+deleting it, with its own mistakes refused before any request, and a
+shared copy resolving every capability null, assets too. Both engines, under the
+sandbox CSP, the store faked.
 
 `mask-alert.test.cjs` checks Insights › Masking's Masking alert (Must2333 on
 X): after the page's list and not in Settings › Usage (nb5p on Discord), Off
@@ -948,6 +986,18 @@ leaves no `.view-room` and no blank under the page, nor scrolls it beyond
 the browser's own fit (#911). English and Chinese, light and dark;
 ARTIFACT_DIR gets screenshots at 100% and 150%.
 
+`web-text-size.test.cjs` checks the same row in a browser tab (`magpie
+web`, WeltAn_X on X), where the size is the browser's own: shown in all five
+languages with its tooltip, at 100% though the app's is 150%; a pick zooms
+the root (webzoom.js), is kept in localStorage and applied again before
+app.js on a reload, never posts to /api/settings/text-size, and Ctrl/Cmd
++ − 0 are left to the browser. At 150% the language menu opens at its
+anchor and inside a 1200px and a 420px tab, and a point read on the page
+finds what is drawn there; at 125% a 1200px tab loses the sidebar (960 CSS
+pixels, under 1024) and gets it back at 100%; at 150% no view runs off to
+the side at 840px or 420px. English and Chinese for those, light and dark;
+`MAGPIE_ASSETS` selects older assets, ARTIFACT_DIR gets screenshots.
+
 `settings-groups.test.cjs` puts the Settings page's warm-ups and check-in
 under a tab per service (#124): Codex, Claude Code and WorkBuddy tabs where a
 heading would be, in the Usage part after its list, Codex's picked to
@@ -1527,6 +1577,25 @@ the click scrolls nothing; no coloured stripe down the card or the row. A
 found skill with a byte copy in another agent shows both agents' icons and
 no "differs in"; one that really differs still says so. Chromium and
 WebKit, in English and Chinese, with `/api/plugins` faked.
+
+`own-skill-all.test.cjs` lists four agents' own skills by the library's
+names (zysicyj on X: ten agents, a click each): the warning's heading has
+one "All agents" menu, whose "Use the library's" and "Keep each agent's
+own" post `skills/use-library-all` and `skills/keep-own-all` with every
+agent's names; Claude Desktop's still stand after "use", with no menu.
+One agent's own Keep says what it did, not the other agents' own skills
+still listed. One agent alone, or a write that failed beside them, gets
+no menu. All five languages, Chromium and WebKit, at 980px and 360px; the API is faked.
+
+`library-sections.test.cjs` hides the Library's tabs from Plugins ›
+Built-in (lantian_x on X): the Library row's Sections link opens a menu of
+the tabs, each ticked; unticking Hooks and Environment variables posts the
+plugin's `hide` setting at once and the link says two are hidden; the
+Library page's tabs and, from 1024 points, the sidebar's list leave them
+out, and Hooks, open last, gives way to Instructions. The last tab shown
+can't be hidden and nothing is posted then; nothing but the setting is
+posted at all. Every language, Chromium and WebKit, at 1100, 800 and 420
+points, with the API faked.
 
 `library-problems-hide.test.cjs` opens the Library with Grok Build's
 AGENTS.md failing to stat at every sync (Zachary-wW, #3745), the API
@@ -2165,6 +2234,12 @@ line, the 2 days / Cycle control turning every card without moving the page,
 no curve without readings, the theme's chart colours in light and dark, and
 the tray card's thin current-cycle line, in Chinese and English.
 
+`quota-window-segments.test.cjs` checks that a quota window's figure keeps
+every " · " piece (#7396): a plugin's display with four, a text row, a
+metered window whose display has one of its own, one and two pieces as
+before, no readings, and a narrow window wrapping at a · rather than cut
+short. English and Chinese, Chromium and WebKit, the API faked.
+
 `balance-curve.test.cjs` checks a key's balance over time on the Usage page:
 its readings as a line, the least-squares line since the last top-up dashed
 on to zero, "Runs out in 3d at this pace" and the spend a day, a click (or
@@ -2587,6 +2662,19 @@ every string has zh, ja and de. English and Chinese, Chromium and WebKit.
 node --test internal/gui/tests/ledger-protocol.test.cjs
 ```
 
+`ledger-badge-narrow.test.cjs` checks the badges under Usage › Requests'
+provider and account at 1400, 900, 700 and 420 wide (@moonnoon94237 on X,
+magpie web in Firefox): a long one too wide for the capped cell ends in an
+ellipsis inside it, with a letter left, and its tooltip starts with it
+whole; a short one stays whole; every badge keeps its height and nothing
+runs past the cell. magpie web and the app, every language, Chromium and
+WebKit, and Firefox with `BROWSER=firefox`. `MAGPIE_ASSETS` points it at
+older assets; `ARTIFACT_DIR` keeps a screenshot of each.
+
+```sh
+node --test internal/gui/tests/ledger-badge-narrow.test.cjs
+```
+
 `library-rtk-nohook.test.cjs` checks that an agent RTK has no hook for
 (DeepSeek Harness) is listed in Library › RTK with a No RTK hook tag saying
 why, and that its switch can't be turned on, while Pi's can. Grok Build's
@@ -2792,8 +2880,99 @@ text colour, and that it shows in both themes, all five languages, at 980px
 and 420px, in Chromium and WebKit (chen2652). `ARTIFACT_DIR` keeps the row's
 screenshots.
 
-`plugin-badge-align.test.cjs` checks that the magpie community badge's
-shield, on a card and on Today's pick, and the card's downloads arrow are
-centred on their words: the icon's ink against the words' ink, read from a
-4x screenshot, within 1px. All five languages, 1180px and 420px, Chromium
-and WebKit. `BADGE_LOG` prints each offset.
+The community badge's shield and the card's counts (star, person, heart,
+downloads) are held level by `icon-text-align.test.cjs`, with every other
+glyph beside words. `plugin-badge-align.test.cjs` is gone (11-23): it
+measured the icon against the words' whole ink, descenders and "/week"
+included, so it asked for a .1em nudge down that sat the person 1.5 device
+px below its count in the real app. Against the digits, headless Chromium
+and WebKit read the same row 0.4 to 1.3px apart by language (each picks
+its own font for the digits), so a screenshot bound of 1px held either way.
+
+`icon-text-top.test.cjs` holds the rule beside it (the owner, 11-28): an
+icon beside words of two or more lines, taller than the icon, meets the
+top of the first line's capitals, and beside one line it stays centred. It
+finds the pairs by geometry on eleven pages (Agents, Providers, the Add
+sheet, the three Plugins tabs, Library, Sessions, Usage, Settings and the
+tray panel), in Chromium and WebKit, all five languages, at 1180px and
+420px, with the Installed list the owner showed: a five-line Providers Hub
+among two- and three-line rows. It reads the capitals' top off an H put
+before the first line's words, at 4x, and allows 0.75px, as a row at a
+fractional height has its text and its picture snapped to device pixels
+apart. Its `ALLOW` leaves the Add sheet's partner tiles and the Usage rows
+to partner-tile-top and usage-row-logo-top, which hold a logo to its
+name's own letters. `SHOW=1` prints every pair; `PAGES`, `LANGS`, `WIDTHS` and
+`BROWSER` narrow a run.
+
+## Requests' In without the cache
+
+`ledger-in-uncached.test.cjs` checks Settings › Usage › Advanced › In
+without cache (JonahFu on X): folded and Off at first, in the app and in a
+page served to a browser; On saves `inUncached`, another save keeps it, Off
+saves false, and no click moves the page. With it on, the Requests list's In
+is the vendor's in beside the cache columns and with them left out
+(`.led.tight`), and the header says so; with it off, the whole prompt as
+`ledger-in-whole` has it. Every language, 1100 and 390 wide, Chromium and
+WebKit; the API is faked.
+
+## A page whose frames are slow still scrolls
+
+`view-slow-frames.test.cjs` makes every frame take 400ms, the one right
+after a wheel or a lift too, as WebKitGTK drawing the Library's long MCP
+list on a slow Linux machine did (aublurer on X, Omarchy). The wheel still
+moves the Library's MCP list and the Agents page as far as it asks, the
+scrollbar's drag follows the pointer (lifted at once, as WebKit sends its
+scrolls only after the lift), the wheel goes back up once frames are
+fast again, a scroll by code at rest is still put back, and Page Down whose
+own frame takes 600ms (past the 400ms a key's window lasts) still scrolls
+the page, all of WebKit's animated scroll. Every language,
+Chromium and WebKit; the API is faked. `MAGPIE_SLOW_ASSETS` points it at an
+older assets folder, where the wheel leaves the page at 0.
+
+```sh
+node --test internal/gui/tests/view-slow-frames.test.cjs
+```
+
+## Controls laid out whole
+
+`button-text-center.test.cjs` walks Plugins, Library, Usage (its cards
+both ways and Requests' speed table by provider), Providers and Settings in
+all five languages, Chromium and WebKit, and holds every control's one line
+of words within 0.5px of its box's middle, against the same words centred
+in a box of that height in the same font (`btn-align.cjs`). Its third test
+reads app.css: no rule for a class given beside `text` comes before
+`.text`'s own, which would win over it. `control-overlap.test.cjs` walks
+the same pages (`app-pages.cjs`) at 1180px and 420px and fails when two
+controls a pointer can reach cross, opacity 0 included, or when a control's
+middle is under something else (`control-room.cjs`). `MAGPIE_ASSETS`
+selects older assets for the failing comparison; `BTN_LOG=1` prints every
+measurement. The API is faked.
+
+`panel-balance-user.test.cjs` puts two balances under one provider
+(sub2api's accounts WaWa and YunDou, broven/magpie-sub2api#4) and DeepSeek's
+in the menu bar panel's Usage tab: each sub2api card names its account under
+the provider's logo and name, uncut, by the name the user gave it before the
+account itself, as an account's card does; the balance without a user is its
+provider's name alone. With Hide accounts on, account names and tooltips
+are masked, while the user's own named label keeps its words even when
+one is also another account's name. Alias-only cards and cards without
+accounts are covered. Every language, Chromium and WebKit.
+
+```sh
+node --test internal/gui/tests/panel-balance-user.test.cjs
+```
+
+`routing-balances.test.cjs` covers #7466: live Routing accounts and keys
+show the already-read API balance beside their success and failure tallies,
+match the exact provider and unique key name, and keep zero, stale amounts,
+reading times, expired-window warnings and part/read errors visible.
+Names containing punctuation are literal, case-distinct names stay distinct,
+duplicates never pick an arbitrary card, and a provider's sole unnamed card
+can serve its key row. Remote/plan/empty cards are not balances for that row.
+Manual refresh reuses the allowance query and historical dates show none of
+today's balances. Chromium and WebKit, five languages, plus 420px identity
+boundaries, with every API served by the local fixture.
+
+```sh
+node --test internal/gui/tests/routing-balances.test.cjs
+```

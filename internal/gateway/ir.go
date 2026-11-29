@@ -53,6 +53,12 @@ type Part struct {
 	Name string
 	Args json.RawMessage // a JSON object
 
+	// opens is on the first part of a user message of its own that
+	// mergeTurns joined after tool results (a Responses client's next
+	// message after a turn's function_call_output items), so turnIn reads
+	// it as the message it was
+	opens bool
+
 	// tool_result
 	CallID     string
 	IsError    bool
@@ -270,6 +276,12 @@ type Request struct {
 	// video (videoInput): a video of an earlier turn is told of in words
 	// (attachmentText) where it would go as a video block (video_input.go)
 	videoOff bool
+	// audioOn is set on a request built for a plugin's model known to
+	// take audio (takesAudio): a sound given inline goes to it as an audio
+	// block on Messages. Anthropic's own API has none, and a vendor or
+	// relay speaking Messages may turn one away, so to any other it is
+	// told of in words.
+	audioOn bool
 	// signer, on a request built for chat completions, is the provider
 	// it goes to: a tool call's Gemini signature that provider gave goes
 	// back to it in extra_content, whatever its host (buildChat)
@@ -277,6 +289,11 @@ type Request struct {
 	// draws asks the model for images beside text: a drawing asked on
 	// Gemini's API of a model not named for images (drawCodeAssist).
 	draws bool
+	// hideThoughts marks a Gemini client that didn't ask includeThoughts:
+	// its whole reply goes without thought parts, as Google's does
+	// (render). A stream still carries them: the loop guard reads a
+	// stream as the client is sent it, and would miss a loop it isn't sent.
+	hideThoughts bool
 
 	// strictSaid has a Chat request's tools say strict as each is set,
 	// false included, as OpenCode's own do: Zen's free tier
@@ -506,6 +523,10 @@ type Event struct {
 	MsgID  string
 	Model  string
 	Stop   string // stop | length | tool | filter
+	// AnthropicStop is the Messages stop_reason before normalization, for
+	// reasons with no distinct Stop value; StopSequence is its stop word.
+	AnthropicStop string
+	StopSequence  *string
 	// Code: for KError, the source error or safety-filter code (rate_limit,
 	// server_error, bio_policy, content_filter…); RequestID: the vendor's id for the
 	// request the event is of, when it is known by then
@@ -525,6 +546,10 @@ type Event struct {
 	// Wait: for KError, how long the vendor said to wait before asking
 	// again, when it said; sent on as Retry-After
 	Wait time.Duration
+	// Resets: for KError, when the limit that refused the request renews,
+	// as Anthropic told Claude Code (its rate_limit_event's resetsAt);
+	// the account rests till then (resetsHeader)
+	Resets time.Time
 	// Said: for KError, the vendor's own error as {"error":{…}}, when it
 	// said the request itself is at fault; its code and param go to a
 	// client answered whole (writeVendorError)
@@ -653,6 +678,35 @@ func (u Usage) prompt() int {
 	return u.Input + u.CacheRead + u.CacheWrite
 }
 
+// promptCount is a stream's prompt as one count, for a wire whose prompt
+// count takes in what was read from the cache and written to it (Chat's
+// prompt_tokens, Gemini's promptTokenCount), when its chunks count it
+// more than once. A chunk naming the prompt but not its cache, after one
+// that named both, left Input the whole prompt beside the cache read
+// still held from before: the whole reply's usage (Usage.add keeps each
+// field's last non-zero) told the cache twice, and a Responses client's
+// input_tokens was the prompt and the cache together, its hit rate under
+// half (cyberestro on X). So the prompt, the cache read and the cache
+// write are each the last the reply named, and Input is what they leave.
+type promptCount struct{ prompt, read, write int }
+
+// fit is u, a chunk's usage whose whole prompt is prompt (0 if the chunk
+// didn't count it), with its prompt counts as the reply's so far.
+func (p *promptCount) fit(u Usage, prompt int) Usage {
+	if prompt > 0 {
+		p.prompt = prompt
+	}
+	if u.CacheRead > 0 {
+		p.read = u.CacheRead
+	}
+	if u.CacheWrite > 0 {
+		p.write = u.CacheWrite
+	}
+	u.Input = max(p.prompt-p.read-p.write, 0)
+	u.CacheRead, u.CacheWrite = p.read, p.write
+	return u
+}
+
 func (u *Usage) add(v Usage) {
 	if v.restart {
 		u.Input, u.CacheRead, u.CacheWrite, u.CacheWrite1h = v.Input, v.CacheRead, v.CacheWrite, v.CacheWrite1h
@@ -718,6 +772,8 @@ type Result struct {
 	Model            string
 	Parts            []Part
 	Stop             string
+	AnthropicStop    string
+	StopSequence     *string
 	Usage            Usage
 	SafeguardResults json.RawMessage
 	StopDetails      json.RawMessage
@@ -740,6 +796,7 @@ type collector struct {
 	errStatus int
 	errCode   string
 	errSaid   json.RawMessage
+	errResets time.Time
 }
 
 func (c *collector) last(k Kind) *Part {
@@ -855,6 +912,7 @@ func (c *collector) add(ev Event) {
 	case KStop:
 		c.closeTool()
 		c.res.Stop = ev.Stop
+		c.res.AnthropicStop, c.res.StopSequence = ev.AnthropicStop, ev.StopSequence
 	case KUsage:
 		c.res.Usage.add(ev.Usage)
 		c.res.Usage.add(Usage{RequestID: ev.RequestID})
@@ -862,7 +920,7 @@ func (c *collector) add(ev Event) {
 			c.res.Model = ev.Model // another model went on with the reply
 		}
 	case KError:
-		c.err, c.errStatus, c.errCode, c.errSaid = ev.Text, ev.Status, ev.Code, ev.Said
+		c.err, c.errStatus, c.errCode, c.errSaid, c.errResets = ev.Text, ev.Status, ev.Code, ev.Said, ev.Resets
 	case KSearch:
 		c.closeTool()
 		c.res.Parts = append(c.res.Parts, Part{Kind: Search, Text: ev.Text, Hits: ev.Hits})

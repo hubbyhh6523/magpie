@@ -3,10 +3,11 @@
 // A subscription's warm-up, daily check-in and Codex's auto-use resets are
 // in its provider's editor (PROV_PREFS), not in Settings › Allowances:
 // Codex's has its resets and warm-up, Claude's its warm-up and short
-// system prompt, WorkBuddy's its
-// check-in, a plugin's that checks in itself its own row; Settings' search
-// still finds them, each a row that opens the editor. Chromium and WebKit,
-// at 1100 and 420, in every language; the API is faked here.
+// system prompt, WorkBuddy's its check-in, a plugin's that checks in itself
+// its own row; Settings' search still finds them, each a row that opens the
+// editor. The agy CLI's has none: magpie sends agy no request only to start
+// a window (xuanwo on X). Chromium and WebKit, at 1100 and 420, in every
+// language; the API is faked here.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -22,7 +23,7 @@ function serve(lang, posted) {
     workbuddy: true, workbuddyCheckin: true,
     checkinAccounts: [{ key: "workbuddy|u1", by: "", user: "Ann", on: true }],
     checkinPlugins: [{ id: "fakeco", name: "FakeCo", on: true }] };
-  const providers = provPrefsProviders(["codex", "claude", "workbuddy", "fakeco", "relayco"], { codex: "Codex", claude: "Claude Code", workbuddy: "WorkBuddy", fakeco: "FakeCo", relayco: "RelayCo" });
+  const providers = provPrefsProviders(["codex", "claude", "agy-cli", "workbuddy", "fakeco", "relayco"], { codex: "Codex", claude: "Claude Code", "agy-cli": "Antigravity CLI", workbuddy: "WorkBuddy", fakeco: "FakeCo", relayco: "RelayCo" });
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
@@ -93,6 +94,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert(await box.locator("#claudeRunList #claudeLeanRow").isVisible(), "Claude's short system prompt");
         assert(await box.locator("#claudeRunList #claudeExtraRow").isVisible(), "Claude's extra usage");
         assert.equal(await box.locator("#codexWarmList, #codexResetList").count(), 0);
+
+        // the agy CLI's editor: no warm-up, no Warm up now (xuanwo on X)
+        await page.goto("http://magpie.test/?view=providers&edit=agy-cli");
+        await page.locator(".editor").first().waitFor();
+        assert.equal(await page.locator("#agyWarmList, #agyWarmSegs, #agyWarmNowRow").count(), 0, "no agy warm-up anywhere");
+        assert.equal(await page.locator(".editor .prov-prefs:not([hidden])").count(), 0, "nothing for the agy CLI");
 
         await openProvPrefs(page, "workbuddy");
         await box.locator("#wbCheckinSegs .opt").first().waitFor();

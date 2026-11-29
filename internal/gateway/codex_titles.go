@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -189,9 +190,7 @@ func commitJSON(said string, shape titleShape) string {
 	} else {
 		first, rest, _ := strings.Cut(t, "\n")
 		title = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(first), "# "))
-		if low := strings.ToLower(title); strings.HasPrefix(low, "title:") {
-			title = strings.TrimSpace(title[len("title:"):])
-		}
+		title = unlabelled(title, titleLabels)
 		title = strings.Trim(title, "\"'`*")
 		body = strings.TrimSpace(rest)
 		if low := strings.ToLower(body); strings.HasPrefix(low, "body:") {
@@ -424,18 +423,30 @@ func (s *Server) codexShaped(w http.ResponseWriter, r *http.Request, body []byte
 // {"suggestion": string|null} its prompt and schema ask for, and takes a
 // reply without one as a failed request, so an answer with no
 // suggestion in it goes back as {"suggestion": null}, no prediction, and
-// is in the Usage and Routing views as the failure it is.
+// is in the Usage and Routing views as the failure it is. A request that
+// asks for no object (predictionWantsObject), as Orca's doesn't, is
+// answered in the plain text it asked for, and with no message at all
+// when there is no prediction (#8017).
 func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []byte, to string) {
+	object := predictionWantsObject(body)
 	if to == "off" {
+		var out []any
+		if object {
+			out = []any{predictionItem(fmt.Sprintf("resp_magpie_%d", time.Now().UnixNano()), noSuggestion)}
+		}
 		s.sentNowhere(w, r, body, "Predictions off",
-			"Codex composer predictions are off in Codex's settings on magpie's Agents page: answered with no prediction, sent nowhere", []any{predictionItem(fmt.Sprintf("resp_magpie_%d", time.Now().UnixNano()), noSuggestion)})
+			"Codex composer predictions are off in Codex's settings on magpie's Agents page: answered with no prediction, sent nowhere", out)
 		return
 	}
 	body, _ = codexInput(body, true)
 	rec := &recorder{header: http.Header{}, status: 200}
 	check := func(reply string) string {
 		if res, err := compactReply([]byte(reply)); err == nil {
-			if _, ok := predictionJSON(messageText(res)); !ok {
+			if !object {
+				if strings.TrimSpace(afterThought(strings.TrimSpace(messageText(res)))) == "" {
+					return noPrediction("")
+				}
+			} else if _, ok := predictionJSON(messageText(res)); !ok {
 				return noPrediction(messageText(res))
 			}
 		}
@@ -463,8 +474,82 @@ func (s *Server) codexPrediction(w http.ResponseWriter, r *http.Request, body []
 	if id == "" {
 		id = fmt.Sprintf("resp_magpie_%d", time.Now().UnixNano())
 	}
+	if !object {
+		var out []any
+		if p := predictionText(messageText(res)); p != "" {
+			out = []any{predictionItem(id, p)}
+		}
+		writeTitleReply(w, id, out, res.Usage)
+		return
+	}
 	p, _ := predictionJSON(messageText(res))
 	writeTitleReply(w, id, []any{predictionItem(id, p)}, res.Usage)
+}
+
+// predictionWantsObject is whether a composer_predictions request asks
+// for the {"suggestion": …} object: in its text.format's schema, as the
+// Codex app's hidden turn did, or in the words of the turn that asks for
+// the prediction, as the app's thread/sample prompt does ("Return only
+// JSON matching this schema: {…"suggestion"…}"). A client that asks for
+// neither wants the message itself: Orca's prompt asks for "only that
+// message", or NO_PREDICTION, and shows the text Codex's thread/sample
+// hands it as the suggestion, so {"suggestion":null} landed in its
+// composer as words (#8017). Only the turn's own input is read, from the
+// last item back to the conversation it forks: a "suggestion" quoted
+// earlier in the thread asks for nothing. A body that can't be read keeps
+// the object, the strict rule.
+func predictionWantsObject(body []byte) bool {
+	var q struct {
+		Text struct {
+			Format struct {
+				Schema struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"schema"`
+			} `json:"format"`
+		} `json:"text"`
+		Input json.RawMessage `json:"input"`
+	}
+	if json.Unmarshal(body, &q) != nil {
+		return true
+	}
+	if _, ok := q.Text.Format.Schema.Properties["suggestion"]; ok {
+		return true
+	}
+	var items []map[string]any
+	if json.Unmarshal(q.Input, &items) != nil {
+		var one string
+		if json.Unmarshal(q.Input, &one) == nil {
+			return strings.Contains(one, `"suggestion"`)
+		}
+		return true
+	}
+	for i := len(items) - 1; i >= 0; i-- {
+		typ, _ := items[i]["type"].(string)
+		role, text := itemText(items[i])
+		if (typ != "" && typ != "message") || (role != "user" && role != "developer" && role != "system") {
+			break
+		}
+		if strings.Contains(text, `"suggestion"`) {
+			return true
+		}
+	}
+	return false
+}
+
+// noPredictionWord is what Orca's prompt asks for when the user is done
+// (stablyai/orca src/main/codex/structured/turns/codex-composer-predictions.ts).
+const noPredictionWord = "NO_PREDICTION"
+
+// predictionText is a model's answer to a plain-text prediction as the
+// message it predicts, its reasoning left out; "" for no prediction: no
+// text, or NO_PREDICTION alone (in quotes, a code span or with a full
+// stop, as models write it, which Orca matches only bare).
+func predictionText(said string) string {
+	t := strings.TrimSpace(afterThought(strings.TrimSpace(said)))
+	if strings.EqualFold(strings.Trim(t, "\"'`*.。 \n"), noPredictionWord) {
+		return ""
+	}
+	return t
 }
 
 // noSuggestion is the reply that predicts nothing, which Codex shows as
@@ -551,15 +636,13 @@ func summaryJSON(said string, shape titleShape) string {
 	fields := map[string]any{}
 	if strings.HasPrefix(t, "{") {
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
-			if v, ok := fields["summary"].(string); ok {
+			if v, ok := labelled(fields, summaryLabels); ok {
 				t = v
 			}
 		}
 	}
 	t = strings.Join(strings.Fields(t), " ")
-	if low := strings.ToLower(t); strings.HasPrefix(low, "summary:") {
-		t = t[len("summary:"):]
-	}
+	t = unlabelled(t, summaryLabels)
 	t = strings.TrimSpace(strings.Trim(strings.TrimSpace(t), "\"'`*“”‘’"))
 	if t == "" || strings.HasPrefix(t, "{") {
 		return ""
@@ -616,11 +699,12 @@ func descriptionJSON(said string) string {
 	if strings.HasPrefix(t, "{") {
 		fields := map[string]any{}
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
-			if v, ok := fields["description"].(string); ok {
+			if v, ok := labelled(fields, descriptionLabels); ok {
 				t = v
 			}
 		}
 	}
+	t = unlabelled(strings.TrimSpace(t), descriptionLabels)
 	t = strings.TrimSpace(strings.Trim(strings.TrimSpace(t), "\"`'"))
 	if t == "" || strings.HasPrefix(t, "{") {
 		return ""
@@ -773,6 +857,55 @@ func titleShapeOf(body []byte) titleShape {
 	return q.Text.Format.Schema
 }
 
+// The labels a model may put its answer under, as a key of its JSON or
+// before a colon, in English or in the conversation's language: Codex asks
+// for the title, the description and the summary in that language.
+var (
+	titleLabels       = []string{"title", "标题", "標題", "题目", "題目", "タイトル", "見出し", "제목"}
+	descriptionLabels = []string{"description", "描述", "说明", "說明", "説明", "설명"}
+	summaryLabels     = []string{"summary", "摘要", "总结", "總結", "要約", "요약"}
+)
+
+// unlabelled is t without a label of labels at its start, case aside,
+// when a colon of either width follows it. A label alone, or a word that
+// starts with one (标题党), stays.
+func unlabelled(t string, labels []string) string {
+	for _, label := range labels {
+		if len(t) < len(label) || !strings.EqualFold(t[:len(label)], label) {
+			continue
+		}
+		rest := strings.TrimLeft(t[len(label):], " ")
+		if after, ok := strings.CutPrefix(rest, ":"); ok {
+			return strings.TrimSpace(after)
+		}
+		if after, ok := strings.CutPrefix(rest, "："); ok {
+			return strings.TrimSpace(after)
+		}
+	}
+	return t
+}
+
+// labelled is the string fields holds under one of labels: an exact key
+// first, in labels' order ("title" before "标题"), then a key that differs
+// only in case, the first in sorted order, so the answer never depends on
+// Go's map order. An exact key holding "" is that answer.
+func labelled(fields map[string]any, labels []string) (string, bool) {
+	for _, label := range labels {
+		if v, ok := fields[label].(string); ok {
+			return v, true
+		}
+	}
+	keys := slices.Sorted(maps.Keys(fields))
+	for _, label := range labels {
+		for _, k := range keys {
+			if v, ok := fields[k].(string); ok && strings.EqualFold(k, label) {
+				return v, true
+			}
+		}
+	}
+	return "", false
+}
+
 // titleJSON is a model's answer to a title request as Codex reads one:
 // {"title": "…"}, with each other string its shape requires. Codex asks
 // for that shape in the request's text.format, which a model behind
@@ -792,7 +925,7 @@ func titleJSON(said string, shape titleShape) string {
 	fields := map[string]any{}
 	if strings.HasPrefix(t, "{") {
 		if json.NewDecoder(bytes.NewReader([]byte(t))).Decode(&fields) == nil {
-			if v, ok := fields["title"].(string); ok {
+			if v, ok := labelled(fields, titleLabels); ok {
 				t = v
 			}
 		}
@@ -804,9 +937,7 @@ func titleJSON(said string, shape titleShape) string {
 			break
 		}
 	}
-	if low := strings.ToLower(t); strings.HasPrefix(low, "title:") {
-		t = t[len("title:"):]
-	}
+	t = unlabelled(t, titleLabels)
 	t = strings.TrimSpace(strings.Trim(strings.TrimSpace(t), "\"'`*#“”‘’"))
 	if t == "" || strings.HasPrefix(t, "{") {
 		return ""

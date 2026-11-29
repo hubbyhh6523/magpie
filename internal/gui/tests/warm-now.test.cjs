@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Warm up now (a Windows user on Discord): the last row of Codex's and
+// Warm up now (a Windows user on Discord): the last row of Codex's,
 // Claude Code's warm-ups, in each one's provider editor (they were tabs in
 // Settings › Usage until the owner moved them on 11-07), sends one account
 // the warm-up's request at once (POST /api/warm-now {agent, user}). One
@@ -147,6 +147,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(asked.at(-1), ["claude", "own@example.com"]);
         assert.equal(asked.length, 3);
         assert.deepEqual(await sideways(page), []);
+
         assert.equal(await page.locator("select").count(), 0);
         assert.deepEqual(errors, []);
       });

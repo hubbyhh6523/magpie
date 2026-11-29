@@ -295,6 +295,7 @@ func (ho *handover) fail(err error) bool {
 		log.Println("update: the new version couldn't be started, this one runs on:", ferr)
 		return false
 	}
+	restartArranged.Store(true)
 	return true
 }
 

@@ -104,7 +104,7 @@ export const PARTNERS = [
       "zh-TW": "企業級 AI 閘道，暢連全球大模型",
     },
     from: "2026-10-25T00:00:00+08:00",
-    until: "2026-11-25T00:00:00+08:00",
+    until: "2026-12-25T00:00:00+08:00",
   },
   {
     id: "corecode",
@@ -115,6 +115,7 @@ export const PARTNERS = [
     keysUrl: "https://corecode.live/keys?ref=magpie",
     website: "https://corecode.live/?ref=magpie",
     iconUrl: "https://usemagpie.ai/img/partner-corecode.png",
+    searches: true,
     notes: {
       en: "High caching full-strength Claude. Get $3 free",
       zh: "高缓存满血 Claude，可开票，注册送 $3",
@@ -128,19 +129,19 @@ export const PARTNERS = [
     name: "Sidrune AI",
     regions: [
       { id: "cn", name: "China", chat: "https://cn.sidrune.ai/v1", responses: "https://cn.sidrune.ai/v1", anthropic: "https://cn.sidrune.ai", keysUrl: "https://cn.sidrune.ai/register?promo=MAGPIE3", website: "https://cn.sidrune.ai/?promo=MAGPIE3" },
-      { id: "global", name: "Global", chat: "https://global.sidrune.ai/v1", responses: "https://global.sidrune.ai/v1", anthropic: "https://global.sidrune.ai", keysUrl: "https://global.sidrune.ai/register?promo=MAGPIE3", website: "https://global.sidrune.ai/?promo=MAGPIE3" },
+      { id: "global", name: "Global", chat: "https://global.sidrune.ai/v1", responses: "https://global.sidrune.ai/v1", anthropic: "https://global.sidrune.ai", keysUrl: "https://global.sidrune.ai/register", website: "https://global.sidrune.ai/" },
     ],
     keysUrl: "https://cn.sidrune.ai/register?promo=MAGPIE3",
     website: "https://cn.sidrune.ai/?promo=MAGPIE3",
     iconUrl: "https://usemagpie.ai/img/partner-sidrune.png",
     notes: {
-      en: "Claude at 85% off, $3 free on sign-up",
-      zh: "满血 Claude 低至 1.5 折，注册送 $3",
-      "zh-TW": "滿血 Claude 低至 1.5 折，註冊送 $3",
+      en: "Claude at 85% off",
+      zh: "满血 Claude 低至 1.5 折，中国区注册送 $3",
+      "zh-TW": "滿血 Claude 低至 1.5 折，中國區註冊送 $3",
     },
     langs: ["zh", "en"],
     from: "2026-10-26T00:00:00+08:00",
-    until: "2026-11-26T00:00:00+08:00",
+    until: "2026-12-26T00:00:00+08:00",
   },
   {
     id: "fastai",
@@ -157,6 +158,6 @@ export const PARTNERS = [
       "zh-TW": "低至 0.6 折，Claude/GPT/DeepSeek 全有",
     },
     from: "2026-10-26T00:00:00+08:00",
-    until: "2026-11-26T00:00:00+08:00",
+    until: "2026-12-26T00:00:00+08:00",
   },
 ];

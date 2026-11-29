@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/pii"
@@ -31,10 +32,16 @@ type privacyModelJSON struct {
 	Models       []pii.Status `json:"models"`
 }
 
-// modelOf and models are pii's; vars for tests.
-var modelOf, models = pii.Of, pii.Models
+// modelOf, models and moveState are pii's; vars for tests.
+var modelOf, models, moveState = pii.Of, pii.Models, pii.MoveState
 
 func privacyModelState() privacyModelJSON {
+	// The move's state goes first, and the folder and whether the user
+	// picked it come from the one settings read after it: a move saves the
+	// new folder before it says it is done, so done means the folder read
+	// after is the new one. Read the other way, a move ending in between
+	// said done with the old folder, and the page stopped asking (#7767).
+	moving := moveState()
 	st := settings.Load()
 	on := masking.ModelWanted(st)
 	m := modelOf(pii.Choose(st.RedactModelName, on))
@@ -42,7 +49,7 @@ func privacyModelState() privacyModelJSON {
 	for _, m := range models() {
 		out.Models = append(out.Models, m.Now())
 	}
-	out.Folder, out.FolderSet, out.Moving = tilde(pii.Root()), pii.Custom(), pii.MoveState()
+	out.Folder, out.FolderSet, out.Moving = tilde(pii.RootOf(st)), st.RedactModelDir != "", moving
 	return out
 }
 
@@ -73,8 +80,8 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 			fail(rw, err)
 			return
 		}
-		if in.Model != "" && in.Model != pii.PrivacyFilter && in.Model != pii.AstrLinkGuard {
-			fail(rw, fmt.Errorf("model is %s or %s, not %q", pii.PrivacyFilter, pii.AstrLinkGuard, in.Model))
+		if in.Model != "" && !slices.ContainsFunc(models(), func(m pii.Model) bool { return m.ID() == in.Model }) {
+			fail(rw, fmt.Errorf("unknown local masking model %q", in.Model))
 			return
 		}
 		st := settings.Load()
@@ -160,7 +167,11 @@ func privacyModelRoutes(mux *http.ServeMux, w Windows) {
 // is stopped; was is let go once id masks.
 func turnOn(id, was string) error {
 	m := modelOf(id)
-	if !m.Supported() {
+	installed := m.Installed()
+	if !m.Supported() || !installed && !m.ManagesWeights() {
+		if why := m.Now().Failed; why != "" {
+			return fmt.Errorf("%s", why)
+		}
 		return fmt.Errorf("the local masking model doesn't run on this system yet")
 	}
 	for _, o := range models() {
@@ -176,7 +187,7 @@ func turnOn(id, was string) error {
 			m.Warm()
 		}
 	}
-	if m.Installed() {
+	if installed {
 		on()
 		return nil
 	}

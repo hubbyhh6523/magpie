@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -135,6 +136,12 @@ func pluginCmd(args []string) error {
 		if len(rest) == 2 {
 			method = rest[1]
 		}
+		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X)
+		if pp, err := pluginProvider(ctx, rest[0]); err == nil {
+			if err := askRisk(pp.ID); err != nil {
+				return err
+			}
+		}
 		return pluginLogin(ctx, rest[0], method)
 	case "logout", "signout":
 		if len(rest) != 1 {
@@ -215,13 +222,20 @@ func listPlugins(ctx context.Context, asJSON bool) error {
 		fmt.Println("No plugins. Add one: magpie plugin add <npm package | git repo | path>")
 		return nil
 	}
-	loaded, lerr := plugin.Plugins(ctx)
+	var loaded []plugin.Loaded
+	var ps []plugin.Provider
+	var lerr, perr error
+	if slices.ContainsFunc(l.Plugins, func(e plugin.Entry) bool {
+		return !e.Off && !plugin.InMagpieOnly(plugin.Target(e.Spec))
+	}) {
+		loaded, lerr = plugin.Plugins(ctx)
+		ps, perr = plugin.Providers(ctx)
+	}
 	errs := map[string]string{}
 	for _, p := range loaded {
 		errs[p.Spec] = p.Error
 	}
 	clashes := plugin.Clashes(loaded)
-	ps, perr := plugin.Providers(ctx)
 	mws := middleware.States()
 	var pts []plugin.PluginTools
 	for _, p := range loaded {
@@ -279,6 +293,9 @@ func listPlugins(ctx context.Context, asJSON bool) error {
 			if len(w.Panels) > 0 {
 				fmt.Printf("  %s  %s\n", muted.Render("panels"), panelsLine(w))
 			}
+		}
+		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
+			fmt.Println("  " + muted.Render("local privacy models"))
 		}
 		for _, p := range ps {
 			if p.Spec != e.Spec {
@@ -509,6 +526,9 @@ type declaredSwitch struct {
 // from the plugin host when none were listed for it yet (a plugin just
 // added from the command line). A host that can't be asked is none known.
 func declaredSwitches(ctx context.Context, spec string, ask bool) []declaredSwitch {
+	if plugin.InMagpieOnly(plugin.Target(spec)) {
+		return nil
+	}
 	of := func(ps []plugin.Provider) (out []declaredSwitch, listed bool) {
 		for _, p := range ps {
 			if p.Spec != spec {
@@ -822,13 +842,28 @@ func toolsLine(names map[string]string) string {
 }
 
 // pageLine is a plugin's page: its title, the built-in page it takes the
-// place of, and what it may read of magpie's.
+// place of, what it may read of magpie's, and the hooks or local service
+// its package runs, which can read local files whatever the page's reads.
 func pageLine(w *plugin.WindowSpec, pg *plugin.PageSpec) string {
 	s := pg.Title
 	if pg.Replaces != "" {
 		s += " " + muted.Render("in place of "+pg.Replaces)
 	}
-	return s + " " + muted.Render("("+readsText(w.Reads)+")")
+	local := ""
+	switch {
+	case w.Hooks && pg.Service != nil:
+		local = "runs hooks and a local service that can read local files, including your agents' sessions"
+	case w.Hooks:
+		local = "runs hooks that can read local files, including your agents' sessions"
+	case pg.Service != nil:
+		local = "runs a local service that can read local files, including your agents' sessions"
+	}
+	if local == "" {
+		local = readsText(w.Reads)
+	} else if len(w.Reads) > 0 {
+		local = readsText(w.Reads) + "; " + local
+	}
+	return s + " " + muted.Render("("+local+")")
 }
 
 // panelsLine is the panels a plugin adds to magpie's own pages: the page

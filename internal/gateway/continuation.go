@@ -220,6 +220,7 @@ func (t *chatTail) see(data []byte) {
 				FunctionCall     json.RawMessage   `json:"function_call"`
 				ReasoningContent json.RawMessage   `json:"reasoning_content"`
 				Reasoning        json.RawMessage   `json:"reasoning"`
+				ReasoningText    json.RawMessage   `json:"reasoning_text"`
 				ReasoningDetails []json.RawMessage `json:"reasoning_details"`
 			} `json:"delta"`
 			Message struct {
@@ -237,7 +238,7 @@ func (t *chatTail) see(data []byte) {
 		d := c.Delta
 		t.calls = t.calls || len(d.ToolCalls) > 0 || rawSays(d.FunctionCall) || len(c.Message.ToolCalls) > 0
 		t.text = t.text || d.Content != "" || d.Refusal != "" || c.Message.Content != ""
-		t.thought = t.thought || rawSays(d.ReasoningContent) || rawSays(d.Reasoning) || len(d.ReasoningDetails) > 0
+		t.thought = t.thought || rawSays(d.ReasoningContent) || rawSays(d.Reasoning) || rawSays(d.ReasoningText) || len(d.ReasoningDetails) > 0
 	}
 }
 
@@ -802,7 +803,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				// and an agent told it tries again rather than end its
 				// turn (#667); a reply that said nothing has nothing to
 				// go on from, so it isn't continued
-				failed = p.Name + ": " + emptyReply
+				failed = emptyReplyFailed(p.Name, this)
 				break
 			}
 			if voids && replyCheck(r.Context()) == nil && cutVoid(stop, !said, this.Output, request.MaxTokens) {
@@ -868,16 +869,21 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			failed += " — " + hint
 		}
 		u.ErrType = turnedAwayErrType
-	} else if errNamed >= 400 && errNamed < 600 && serr == nil {
+	} else if errNamed >= 400 && errNamed < 600 && (serr == nil || errSent) {
 		// the upstream's error event named its own status (Google's 400
 		// INVALID_ARGUMENT in a 200 stream): the failure is booked and
 		// rested as it, a request's fault as one, as a relayed stream's
 		// is (namedStatusHeader, #4855). Antigravity's turning a prompt
-		// away is its own, above
+		// away is its own, above. An error the agent was sent is the
+		// try's last word: the holdWriter that read it stops the
+		// upstream, and the read's "context canceled" after it is not
+		// how the try failed (plugins#1563: agy-cli's 403 for an account
+		// Google suspended was booked as a 502, so the account was asked
+		// again and again)
 		noteSaidStatus(w, errNamed)
 	}
 	if !errSent {
-		enc.event(Event{Kind: KError, Text: failed, Code: failedCode})
+		enc.event(Event{Kind: KError, Text: failed, Code: failedCode, Status: errNamed})
 	}
 	return 200, failed
 }

@@ -40,7 +40,7 @@ var kindTitles = map[string]string{
 // render is the digest of one scope's memories within budget characters:
 // a heading per kind, an item per memory (its own lines kept), pinned and newer ones first, and
 // none cut in the middle. "" when the scope has none.
-func render(ms []*Memory, scope string, budget int) string {
+func render(ms []*Memory, scope string, budget int, omitWhy bool) string {
 	pool := []*Memory{}
 	for _, m := range ms {
 		if m.Scope == scope && m.Status == Active {
@@ -64,7 +64,7 @@ func render(ms []*Memory, scope string, budget int) string {
 	used := 0
 	for _, m := range pool {
 		line := "- " + Indented(m.Text, "  ")
-		if m.Why != "" {
+		if !omitWhy && m.Why != "" {
 			line += " (why: " + oneLine(m.Why) + ")"
 		}
 		n := utf8.RuneCountInString(line) + 1
@@ -124,12 +124,36 @@ func publish(f *file) {
 		case strings.HasPrefix(s, "agent:"):
 			budget = agentBudget
 		}
-		if t := render(f.Memories, s, budget); t != "" {
+		if t := render(f.Memories, s, budget, f.DigestNoWhy); t != "" {
 			d[s] = t
 		}
 	}
 	f.Digest = d
 	f.Published = now()
+}
+
+// DigestOmitWhy reports whether published digests omit "(why: ...)" rationale
+// suffixes while keeping each memory's Why stored (#7780).
+func DigestOmitWhy() (bool, error) {
+	f, err := cached()
+	if err != nil {
+		return false, err
+	}
+	return f.DigestNoWhy, nil
+}
+
+// SetDigestOmitWhy sets whether published digests omit "(why: ...)" rationale
+// suffixes and republishes the digest at once. It reports whether the
+// published digest changed.
+func SetDigestOmitWhy(omit bool) (changed bool, err error) {
+	err = change(func(f *file) error {
+		old := f.Digest
+		f.DigestNoWhy = omit
+		publish(f)
+		changed = !maps.Equal(old, f.Digest)
+		return nil
+	})
+	return changed, err
 }
 
 // Publish makes what memory holds now the digest agents are given. It
@@ -224,6 +248,6 @@ func digestOf(f *file, agent string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-	return "## Memory\n\nWhat is known from earlier conversations with the user. Follow it unless the user says otherwise now. The project's own instruction files (AGENTS.md and the like) and docs come first: where a memory disagrees with them, follow the project's files and tell the user which memory is out of date. A rule or fact of one project belongs in that project's files; memory keeps what holds for the user across projects. When a memory_search tool is at hand, search it for more before asking the user again, and save what they ask to be remembered with memory_save.\n\n" +
+	return "## Memory\n\nWhat is known from earlier conversations with the user. Follow it unless the user says otherwise now. The project's own instruction files (AGENTS.md and the like) and docs come first: where a memory disagrees with them, follow the project's files and tell the user which memory is out of date. A rule or fact of one project belongs in that project's files; memory keeps what holds for the user across projects. This is a summary: more is remembered than it holds. When a memory_search tool is at hand (it may be listed only through your tool search), search it when you start a task, and before asking the user something they may have said before; save what they ask to be remembered with memory_save.\n\n" +
 		strings.Join(parts, "\n\n")
 }

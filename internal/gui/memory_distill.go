@@ -60,14 +60,15 @@ func readDistill() (*distillView, error) {
 
 // servedModels are the models a side job can be sent to through the
 // gateway: a ready subscription's (not one that only decides) and each
-// routing group's, the group named in place of a provider
+// routing group's, the group named in place of a provider; each
+// provider's the newest first (elis_pina on X)
 func servedModels() []modelRef {
 	ms := []modelRef{}
-	for _, e := range provider.Served() {
+	for _, e := range provider.NewestFirst(provider.Served()) {
 		if e.Group != "" || e.Provider.Ready() && !e.Provider.DecideOnly() {
-			m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon}
+			m := modelRef{ID: e.ID, Name: e.Name, Provider: e.Provider.ID, PName: e.Provider.Name, Icon: e.Provider.Icon, Context: e.Context}
 			if e.Group != "" {
-				m.Provider, m.PName = "", e.Group
+				m.Provider, m.PName, m.Icons = "", e.Group, e.Icons
 			}
 			ms = append(ms, m)
 		}
@@ -82,8 +83,9 @@ func distillAuto() string { return gateway.AutoVision() }
 
 // distillComplete sends one request through the gateway this process
 // serves, as any agent's goes: routed, masked and counted, under the
-// memory agent's name, asked to reason at effort when one is picked
-// (gateway.WithSideEffort; RealZeroP27 on X).
+// memory agent's name, asked to reason at effort when one is picked,
+// otherwise at the least the model supports, with room for its thinking
+// (gateway.WithSideEffort; RealZeroP27 on X, #6731).
 func distillComplete(ctx context.Context, model, effort, system, user string) (string, error) {
 	gw := served.Load()
 	if gw == nil {
@@ -95,6 +97,9 @@ func distillComplete(ctx context.Context, model, effort, system, user string) (s
 	})
 	if err != nil {
 		return "", err
+	}
+	if effort == "" {
+		effort = gateway.SideEffort(model, "none")
 	}
 	body = gateway.WithSideEffort(body, model, effort)
 	req, err := http.NewRequestWithContext(ctx, "POST", gateway.URL()+"/v1/messages", strings.NewReader(string(body)))
