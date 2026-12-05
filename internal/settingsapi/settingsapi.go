@@ -290,10 +290,16 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["noBird"]; !sent {
 		in.NoBird = cur.NoBird
 	}
-	// nor whether what the routing groups saved is shown, which the
-	// sidebar card's × sets too
+	// nor whether what the routing groups saved is shown; and its small
+	// cards, which their × keeps away on their own (savings), come back
+	// when it is turned On
 	if _, sent := fields["noSavings"]; !sent {
 		in.NoSavings = cur.NoSavings
+	}
+	if _, sent := fields["noSavings"]; sent && !in.NoSavings {
+		in.NoSavingsCard = false
+	} else {
+		in.NoSavingsCard = cur.NoSavingsCard
 	}
 	// nor whether a Quit asks first while agents go through magpie
 	// (zhujiu on Discord), which the Quit question sets too
@@ -415,12 +421,13 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.RequestArchiveLocal, in.RequestArchiveLocalMB = cur.RequestArchiveLocal, cur.RequestArchiveLocalMB
 	// used or left is the Usage page's toggle as much as Settings', set on its own
 	in.QuotaLeft = cur.QuotaLeft
-	in.QuotaReads = cur.QuotaReads           // set on its own (quota-reads)
-	in.SearchAll = cur.SearchAll             // set on its own (search-all)
-	in.SearchCount = cur.SearchCount         // and so is this (search-count)
-	in.PageReader = cur.PageReader           // and this (page-reader)
-	in.UsageOrder = cur.UsageOrder           // the Usage page's, dragged there
-	in.PluginPageOrder = cur.PluginPageOrder // the sidebar plugin pages, dragged there
+	in.QuotaReads = cur.QuotaReads               // set on its own (quota-reads)
+	in.SearchAll = cur.SearchAll                 // set on its own (search-all)
+	in.SearchCount = cur.SearchCount             // and so is this (search-count)
+	in.PageReader = cur.PageReader               // and this (page-reader)
+	in.UsageOrder = cur.UsageOrder               // the Usage page's, dragged there
+	in.PluginPageOrder = cur.PluginPageOrder     // the sidebar plugin pages, dragged there
+	in.PluginPagesFolded = cur.PluginPagesFolded // and folded under their heading (plugin-pages/fold)
 	// and what the tray panel's Allowances tab leaves out, set there
 	in.PanelUsageHidden = cur.PanelUsageHidden
 	// and the clients the Usage page's Agents list leaves out, set there

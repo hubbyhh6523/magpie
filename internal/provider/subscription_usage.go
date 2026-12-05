@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
@@ -348,6 +349,12 @@ type SubscriptionQuota struct {
 	// Seat: the GUI's Hide accounts keeps the user's own name in sight
 	// and hides the others as accounts (#3656).
 	Named bool `json:"named,omitempty"`
+	// Key is, on the card of one of a provider's several keys, that key's
+	// fingerprint (KeyID): User is the key's name or mask as the card was
+	// read, and keeps it apart from the others, while the page names it
+	// by the key's name now (KeyShownOf), a rename before the next read
+	// too (quentin_hsu on X). "" on any other card.
+	Key string `json:"key,omitempty"`
 	// GatewayKey is set on the card of a gateway key a remote magpie gave
 	// this computer (#1547, remote_key_limits.go): the limit that magpie
 	// holds the key to, beside the windows that show it.
@@ -470,13 +477,66 @@ func SubscriptionUsage(ctx context.Context) []SubscriptionQuota {
 		select {
 		case <-pending:
 		case <-ctx.Done():
-			return nil
+			// the caller stopped waiting before the first read since
+			// magpie started landed: a new `magpie quota` process, whose
+			// 15 seconds ran out while an account was still being read.
+			// Nothing said meant every account's card was gone, and the
+			// CLI then called the provider a key with no balance endpoint
+			// (#9061). What was kept stands, saying it wasn't read now.
+			out := visibleQuotas(stillReading(keptCards()))
+			return withDailyCredits(withHeardClaudeCards(out), time.Now())
 		}
 	}
 	c.Lock()
 	out := visibleQuotas(c.data)
 	c.Unlock()
 	return withDailyCredits(withHeardClaudeCards(out), time.Now())
+}
+
+// errStillReading is a card's ReadError when its reading kept stands in
+// for one still under way when the caller stopped waiting.
+const errStillReading = "still being read: this is the reading kept from before"
+
+// keptCards are the accounts' cards as last read, asking no one: each
+// account's reading kept (withAccountReadings), and agy-cli's and
+// agy-tui's as their cards keep them (keptAgyUsage, keptAgyTUIUsage),
+// which LoginUsage's accounts leave out (usageWithheld). An account with
+// nothing kept has no card.
+func keptCards() []SubscriptionQuota {
+	out := withAccountReadings(nil)
+	if settings.AccountDiscoveryOff() {
+		return out
+	}
+	add := func(pp plugin.Provider, kept map[string]SubscriptionQuota) {
+		face := pluginCardFace(pp)
+		for _, user := range slices.Sorted(maps.Keys(kept)) {
+			q := kept[user]
+			if q.AsOf == nil {
+				continue // nothing read yet: no figure to stand
+			}
+			q.Provider, q.Name, q.Icon, q.User = PluginID(pp.ID), face.name, face.icon, user
+			out = append(out, q)
+		}
+	}
+	if pp, ok := agyCLIPlugin(); ok {
+		add(pp, keptAgyUsage(pp, pluginAskableLogins(pp)))
+	}
+	if pp, ok := cachedPluginProvider(agyTUIID); ok {
+		add(pp, keptAgyTUIUsage(pluginAskableLogins(pp)))
+	}
+	return out
+}
+
+// stillReading marks each of cards, a reading kept, as standing in for
+// one still under way (errStillReading), but one that says already why
+// the reading kept stands.
+func stillReading(cards []SubscriptionQuota) []SubscriptionQuota {
+	for i, q := range cards {
+		if q.AsOf != nil && q.Error == "" && q.ReadError == "" {
+			cards[i].ReadError = errStillReading
+		}
+	}
+	return cards
 }
 
 // SubscriptionUsageReading says a read of the accounts' usage is under way:

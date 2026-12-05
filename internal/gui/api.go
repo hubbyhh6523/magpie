@@ -1445,6 +1445,14 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		if s.NoSavings {
 			boot["noSavings"] = true
 		}
+		if s.NoSavingsCard {
+			boot["noSavingsCard"] = true
+		}
+		// and the sidebar's Plugins group folded, so its pages are away
+		// from the first paint (pluginpages.js)
+		if s.PluginPagesFolded {
+			boot["pluginPagesFolded"] = true
+		}
 		// and what this magpie is called (Settings' Name, else MAGPIE_NAME),
 		// which a browser tab's title names from the first paint (starballl
 		// on X: several deployed, one title)
@@ -2310,12 +2318,18 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 		}
 		writeJSON(rw, settingsState())
 	})
-	// what the routing groups saved, shown or not (NoSavings): a small
-	// card's × turns it off, Settings › General's Routing savings either way
+	// what the routing groups saved, shown or not: {"on"} is Routing
+	// savings everywhere (NoSavings), and On brings the small cards back
+	// too; {"card"} is the small cards alone (NoSavingsCard), which their
+	// × turns off and leaves the Routing groups page's panel be (chen, 12-05)
 	mux.HandleFunc("POST /api/settings/savings", func(rw http.ResponseWriter, r *http.Request) {
-		var in struct{ On bool }
+		var in struct{ On, Card *bool }
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			fail(rw, err)
+			return
+		}
+		if in.On == nil && in.Card == nil {
+			http.Error(rw, `send "on" or "card"`, http.StatusBadRequest)
 			return
 		}
 		s, err := settings.LoadChecked()
@@ -2323,7 +2337,15 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
-		s.NoSavings = !in.On
+		if in.On != nil {
+			s.NoSavings = !*in.On
+			if *in.On {
+				s.NoSavingsCard = false
+			}
+		}
+		if in.Card != nil {
+			s.NoSavingsCard = !*in.Card
+		}
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return

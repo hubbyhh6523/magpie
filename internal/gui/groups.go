@@ -386,11 +386,7 @@ func onOf(p provider.Provider) (kind string, who []string) {
 		return "account", who
 	}
 	for _, k := range p.KeysOn() {
-		n := k.Name
-		if n == "" {
-			n = provider.Mask(k.Key)
-		}
-		who = append(who, n)
+		who = append(who, provider.KeyShown(k.Name, k.Key))
 	}
 	return "key", who
 }
@@ -411,11 +407,7 @@ func keyPools(p provider.Provider) []poolJSON {
 			at[k.Protocol] = i
 			out = append(out, poolJSON{Protocol: k.Protocol})
 		}
-		n := k.Name
-		if n == "" {
-			n = provider.Mask(k.Key)
-		}
-		out[i].Who = append(out[i].Who, n)
+		out[i].Who = append(out[i].Who, provider.KeyShown(k.Name, k.Key))
 	}
 	return out
 }
@@ -724,6 +716,7 @@ func groupsState() groupsJSON {
 func groupRoutes(mux *http.ServeMux) {
 	groupSavingsRoutes(mux)
 	groupDraftRoute(mux)
+	groupReplayRoute(mux)
 	mux.HandleFunc("GET /api/groups", func(rw http.ResponseWriter, r *http.Request) {
 		writeJSON(rw, groupsState())
 	})

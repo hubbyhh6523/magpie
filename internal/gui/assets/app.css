@@ -583,6 +583,15 @@ body.side-nav #nav button.can-fold[aria-expanded="true"] > .nav-fold { transform
 body.side-nav #prefs.can-fold[aria-expanded="true"] > .nav-fold { transform: rotate(-90deg); }
 body.side-nav #nav button.has-dot.can-fold::after { right: 28px; }
 @media (prefers-reduced-motion: reduce) { .nav-fold { transition: none !important; } }
+/* the Plugins group folds under its heading (pluginfold.js): the heading is
+   a button as wide as the sidebar, with a chevron after its word only while
+   the group is folded, and the group's pages away */
+body.side-nav #nav.pp-shut > button[data-grouped] { display: none; }
+body.side-nav #nav .nav-gl-fold { display: flex; align-items: center; gap: 2px; width: 100%; height: auto; padding: 0; margin: 0; border: 0; border-radius: 4px; background: none; font: inherit; letter-spacing: inherit; color: inherit; text-align: left; white-space: nowrap; transition: color .15s ease; }
+body.side-nav #nav .nav-gl-fold:active { transform: none; }
+@media (hover: hover) and (pointer: fine) { body.side-nav #nav .nav-gl-fold:hover { color: var(--fg-2); } }
+.nav-gl-chev { display: flex; flex: none; opacity: 0; visibility: hidden; transition: opacity .15s ease, visibility 0s .15s; }
+.nav-gl-fold[aria-expanded="false"] > .nav-gl-chev { opacity: 1; visibility: visible; transition: opacity .15s ease; }
 /* the open page's tabs, under it on a thin line */
 .nav-sub { position: relative; display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 16px; padding-left: 8px; }
 .nav-sub.moving { overflow: hidden; }
@@ -3498,6 +3507,8 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
 .acc .key-rest-line .key-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .acc .key-rest-line .key-spend-next { color: var(--muted); background: var(--pill-hover); }
 .acc .key-rest-line .key-unrest { flex: none; white-space: nowrap; }
+.acc .key-rest.off { color: var(--red); background: var(--red-soft); }
+.row .sub .acct-off { color: var(--red); }
 /* the vendor's words are read whole (Zhenbao TONG: agy's "Individual
    quota reached …" cut at "rea…", its reset with it). Where there is
    hover they rest out of sight with what the rest means and what Try now
@@ -3967,8 +3978,12 @@ body.window .ag-sk-icon { width: 22px; height: 22px; border-radius: 6px; }
    word, apart from the filled "sponsored" */
 .badge.deprecated { background: transparent; color: var(--amber); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 45%, transparent); }
 /* its vendor may suspend the account (riskmark.js): a quiet grey word with
-   an amber dot, its why on hover */
-.badge.risk { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; }
+   an amber dot, its why in a popover on a click or tap */
+.badge.risk { background: var(--pill); color: var(--muted); letter-spacing: .02em; text-transform: none; cursor: pointer; transition: color .12s ease; }
+@media (hover: hover) and (pointer: fine) { .badge.risk:hover { color: var(--fg-2); } }
+.badge.risk.open { color: var(--fg-2); }
+.badge.risk:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pop.risk-note { width: auto; max-width: min(320px, calc(100vw - 16px)); max-height: none; display: block; padding: 9px 12px; border: 1px solid var(--line); font-size: 12px; line-height: 1.5; color: var(--fg); white-space: normal; text-transform: none; letter-spacing: normal; }
 .badge.risk::before { content: ""; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); margin-right: 4px; vertical-align: 1px; }
 .row.pref .name .badge.risk { margin-left: 6px; vertical-align: 1px; }
 /* a vendor's status page says its API is affected (#971): a button, its

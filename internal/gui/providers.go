@@ -1333,7 +1333,7 @@ func providerInfoWith(p provider.Provider, ls provider.Listing, agents []agentUs
 		}
 		key := restKey(k)
 		if r, ok := keyRestOf(key); ok {
-			out.KeyList[i].Rest = &provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: key, Probed: r.Probed, By: r.By, Error: r.Error, Rate: r.Rate}
+			out.KeyList[i].Rest = &provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Error: r.Error, Rate: r.Rate}
 		} else if n, ok := limitNoticeOf(key); ok {
 			out.KeyList[i].Rest = noticeRest(n)
 		}
@@ -1805,7 +1805,7 @@ func keyModelRests(id string, ks []provider.KeyInfo, restKey func(provider.KeyIn
 	}
 	resting := map[string]bool{}
 	for _, r := range restsUnder(id) {
-		if add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Model: r.Model, Error: r.Error, Rate: r.Rate}) {
+		if add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Model: r.Model, Error: r.Error, Rate: r.Rate}) {
 			resting[r.Key] = true
 		}
 	}
@@ -1843,7 +1843,7 @@ func accountRests(id string) map[string][]provider.KeyRest {
 	resting := map[string]bool{}
 	for _, r := range restsUnder(id + "@") {
 		resting[r.Key] = true
-		add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Model: r.Model, Error: r.Error, Rate: r.Rate})
+		add(r.Key, provider.KeyRest{Why: r.Why, Status: r.Status, Until: r.Until, Key: r.Key, Probed: r.Probed, By: r.By, Vendor: r.Vendor, Model: r.Model, Error: r.Error, Rate: r.Rate})
 	}
 	for _, n := range limitNoticesUnder(id + "@") {
 		if !resting[n.Key] {
@@ -3984,7 +3984,8 @@ func providerRoutes(mux *http.ServeMux, w Windows) {
 		// and when each window began, for the time gone by on its meter
 		// (fysly on X)
 		agent := r.URL.Query().Get("agent")
-		writeJSON(rw, provider.LoginCheckins(agent, provider.WithWindowStartsOf(provider.WithCapped(provider.LoginUsageShown(ctx, agent)), usage.Clock())))
+		// each named as the user named its account, as the Usage page does
+		writeJSON(rw, provider.NamedBy(provider.LoginCheckins(agent, provider.WithWindowStartsOf(provider.WithCapped(provider.LoginUsageShown(ctx, agent)), usage.Clock()))))
 	})
 	// Switching the account an agent is signed in to, among those magpie
 	// remembers, and forgetting one.

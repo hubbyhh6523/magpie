@@ -158,7 +158,11 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 	c.Lock()
 	data := c.data
 	c.Unlock()
-	subs := withDailyCredits(visibleQuotas(withAccountReadings(data)), now)
+	kept := withAccountReadings(data)
+	if data == nil {
+		kept = keptCards() // agy-cli's and agy-tui's kept too (#9061)
+	}
+	subs := withDailyCredits(visibleQuotas(kept), now)
 	p := &planQuotaCache
 	p.Lock()
 	plans := slices.Clone(p.data)
@@ -177,6 +181,9 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 			balances = keptBalances
 		}
 	}
+	// named as each key is now first: a card read before a rename is
+	// still its key's, which withKeyReadings finds by the name
+	plans, balances = withKeyNames(plans), withKeyNames(balances)
 	plans, balances = withKeyReadings(plans, ps, "plan"), withKeyReadings(balances, ps, "balance")
 	plans, subs = seatCards(plans, subs)
 	subs = WithImageLane(withAccountNames(subs), now)
