@@ -5,9 +5,11 @@ package gui
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -17,7 +19,7 @@ import (
 	"github.com/yetone/magpie/internal/settings"
 )
 
-// fakeChat is a Telegram Bot API or a Discord webhook server that keeps
+// fakeChat is a Telegram Bot API, a Discord webhook or a Pushover server that keeps
 // what it was sent, and answers code.
 type fakeChat struct {
 	mu   sync.Mutex
@@ -41,10 +43,10 @@ func newFakeChat(t *testing.T, code int) *fakeChat {
 		case code == http.StatusNoContent:
 			w.WriteHeader(code)
 		case code/100 == 2:
-			w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+			w.Write([]byte(`{"ok":true,"result":{"message_id":1},"status":1,"request":"r1"}`))
 		default:
 			w.WriteHeader(code)
-			w.Write([]byte(`{"ok":false,"error_code":500,"description":"down","message":"down"}`))
+			w.Write([]byte(`{"ok":false,"error_code":500,"description":"down","message":"down","status":0,"errors":["down"]}`))
 		}
 	}))
 	t.Cleanup(f.Close)
@@ -64,7 +66,16 @@ func fakeTelegram(t *testing.T, f *fakeChat) {
 	t.Cleanup(func() { chatpush.TelegramAPI = old })
 }
 
+// fakePushover points Pushover's API at f for the test.
+func fakePushover(t *testing.T, f *fakeChat) {
+	old := chatpush.PushoverAPI
+	chatpush.PushoverAPI = f.URL + "/1/messages.json"
+	t.Cleanup(func() { chatpush.PushoverAPI = old })
+}
+
 const (
+	poToken = "aguiTokenForTestsOnly000000001"
+	poUser  = "uguiUserKeyForTestsOnly0000001"
 	tgToken = "7123456789:AAHguiTokenForTestsOnly_abcdefghij"
 	dcHook  = "/api/webhooks/1311234567890123456/guiWebhookTokenForTestsOnly-abcdefghijk"
 )
@@ -149,6 +160,62 @@ func TestAlertChannelsSettingAndTest(t *testing.T) {
 	}
 	if code, _ = call("POST", "/api/settings/alert-channels", `{"discordWebhook":""}`); code != http.StatusOK || settings.Load().DiscordWebhook != "" || settings.Load().BarkDaily != "" {
 		t.Fatalf("remove Discord: %d, %+v", code, settings.Load())
+	}
+}
+
+// Telegram's Bot API server of one's own (Hexguu on X) is saved through
+// alert-channels, kept with no slash at its end, shown to the page (it is
+// no secret), and Test and every alert go to it in api.telegram.org's
+// place. "" takes it back to Telegram's own, and a bad one is refused.
+func TestTelegramOwnAPIServerSetting(t *testing.T) {
+	barkSandbox(t)
+	telegram, own := newFakeChat(t, 200), newFakeChat(t, 200)
+	fakeTelegram(t, telegram)
+	call := func(method, path, body string) (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		Handler(nil, nil).ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec.Code, rec.Body.String()
+	}
+	for _, bad := range []string{`{"telegramAPI":"tg.example.com"}`, `{"telegramAPI":"ftp://tg.example.com"}`, `{"telegramAPI":"https://me:pw@tg.example.com"}`, `{"telegramAPI":"https://tg.example.com/?a=1"}`} {
+		if code, body := call("POST", "/api/settings/alert-channels", bad); code == http.StatusOK || settings.Load().TelegramAPI != "" {
+			t.Errorf("%s: %d %s", bad, code, body)
+		}
+	}
+	code, body := call("POST", "/api/settings/alert-channels", `{"telegramToken":"`+tgToken+`","telegramChat":"42","telegramAPI":" `+own.URL+`/tg/ "}`)
+	if code != http.StatusOK || settings.Load().TelegramAPI != own.URL+"/tg" {
+		t.Fatalf("set: %d %s, kept %q", code, body, settings.Load().TelegramAPI)
+	}
+	for _, b := range []string{body, func() string { _, b := call("GET", "/api/settings", ""); return b }()} {
+		if !strings.Contains(b, `"telegramAPI":"`+own.URL+`/tg"`) || strings.Contains(b, tgToken) {
+			t.Errorf("the page was told %s", b)
+		}
+	}
+	// a Settings save keeps it, and a Telegram token saved again too
+	if code, body = call("POST", "/api/settings", `{"theme":"dark","telegramAPI":""}`); code != http.StatusOK || settings.Load().TelegramAPI != own.URL+"/tg" {
+		t.Fatalf("Settings save: %d %s", code, body)
+	}
+	if code, body = call("POST", "/api/alert-channels/test", `{"to":"telegram"}`); code != http.StatusOK {
+		t.Fatalf("test: %d %s", code, body)
+	}
+	n := &notifier{err: errors.New("no notifications here")}
+	n.once.Do(func() {})
+	n.send("Allowance", "Claude 5h is at 90%")
+	for deadline := time.Now().Add(5 * time.Second); len(own.sent()) < 2 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if g := own.sent(); len(g) != 2 || own.path[0] != "/tg/bot"+tgToken+"/sendMessage" || own.path[1] != own.path[0] || g[1]["text"] != "Allowance\nClaude 5h is at 90%" {
+		t.Errorf("own server was sent %v at %v", g, own.path)
+	}
+	if len(telegram.sent()) != 0 {
+		t.Errorf("api.telegram.org was asked with a server of one's own set: %v", telegram.path)
+	}
+	// "" (or Telegram's own address) is Telegram's own again
+	if code, body = call("POST", "/api/settings/alert-channels", `{"telegramAPI":"https://api.telegram.org/"}`); code != http.StatusOK || settings.Load().TelegramAPI != "" || strings.Contains(body, `"telegramAPI"`) {
+		t.Fatalf("back to Telegram's: %d %s", code, body)
+	}
+	if code, body = call("POST", "/api/alert-channels/test", `{"to":"telegram"}`); code != http.StatusOK || len(telegram.sent()) != 1 {
+		t.Fatalf("test to Telegram's own: %d %s %v", code, body, telegram.path)
 	}
 }
 
@@ -244,5 +311,249 @@ func TestDailySummaryToEveryChannel(t *testing.T) {
 	// with nothing set it is off, the time notwithstanding
 	if d.step(day.Add(72*time.Hour+21*time.Hour), settings.Settings{BarkDaily: "21:00"}, build, send) {
 		t.Fatal("pushed with nowhere to go")
+	}
+}
+
+// Settings' Pushover is saved with its token and user key kept away from
+// the page, checked before it is, tested, kept by a save of the Settings
+// page, sent every alert, and the daily summary goes with it alone
+// (VersunPan on X).
+func TestPushoverAlertChannel(t *testing.T) {
+	barkSandbox(t)
+	po := newFakeChat(t, 200)
+	fakePushover(t, po)
+	call := func(method, path, body string) (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		Handler(nil, nil).ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec.Code, rec.Body.String()
+	}
+	if code, _ := call("POST", "/api/alert-channels/test", `{"to":"pushover"}`); code == http.StatusOK {
+		t.Fatal("a test to Pushover with nothing set sent")
+	}
+	// a token with no user key, a key too short and one with a space are refused
+	for _, bad := range []string{
+		`{"pushoverToken":"` + poToken + `"}`,
+		`{"pushoverUser":"` + poUser + `"}`,
+		`{"pushoverToken":"` + poToken + `","pushoverUser":"uShort"}`,
+		`{"pushoverToken":"aguiToken ForTestsOnly00000001","pushoverUser":"` + poUser + `"}`,
+	} {
+		code, body := call("POST", "/api/settings/alert-channels", bad)
+		if code == http.StatusOK || strings.Contains(body, poToken) || strings.Contains(body, poUser) {
+			t.Errorf("%s: %d %s", bad, code, body)
+		}
+	}
+	if s := settings.Load(); s.PushoverToken != "" || s.PushoverUser != "" {
+		t.Fatalf("a refused one was saved: %+v", s)
+	}
+	code, body := call("POST", "/api/settings/alert-channels", `{"pushoverToken":" `+poToken+` ","pushoverUser":" `+poUser+` "}`)
+	if s := settings.Load(); code != http.StatusOK || s.PushoverToken != poToken || s.PushoverUser != poUser {
+		t.Fatalf("set: %d %s, saved %+v", code, body, s)
+	}
+	_, got := call("GET", "/api/settings", "")
+	_, state := call("GET", "/api/state", "")
+	for _, b := range []string{body, got, state} {
+		if strings.Contains(b, poToken) || strings.Contains(b, poUser) {
+			t.Errorf("the page was told the token or the user key: %s", b)
+		}
+	}
+	if !strings.Contains(body, `"pushoverSet":true`) || !strings.Contains(got, `"pushoverSet":true`) {
+		t.Errorf("the page wasn't told Pushover is set: %s", got)
+	}
+	// a Settings save, with the fields blank as the page has them, keeps them
+	if code, body = call("POST", "/api/settings", `{"theme":"dark","pushoverToken":"","pushoverUser":""}`); code != http.StatusOK || settings.Load().PushoverToken != poToken || settings.Load().PushoverUser != poUser {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	if code, body = call("POST", "/api/alert-channels/test", `{"to":"pushover"}`); code != http.StatusOK {
+		t.Fatalf("test: %d %s", code, body)
+	}
+	if g := po.sent(); len(g) != 1 || g[0]["token"] != poToken || g[0]["user"] != poUser || g[0]["title"] != "magpie" || !strings.Contains(g[0]["message"].(string), "Pushover") || po.path[0] != "/1/messages.json" {
+		t.Errorf("Pushover was sent %v at %v", g, po.path)
+	}
+	// an alert goes to it, the title and the words apart
+	n := &notifier{err: errors.New("no notifications here")}
+	n.once.Do(func() {})
+	n.send("Allowance", "Claude 5h is at 90%")
+	for deadline := time.Now().Add(5 * time.Second); len(po.sent()) < 2 && time.Now().Before(deadline); {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if g := po.sent(); len(g) != 2 || g[1]["title"] != "Allowance" || g[1]["message"] != "Claude 5h is at 90%" {
+		t.Errorf("the alert went as %v", g)
+	}
+	// a failed test says why, never the token or the user key
+	po.mu.Lock()
+	po.code = 500
+	po.mu.Unlock()
+	if code, body = call("POST", "/api/alert-channels/test", `{"to":"pushover"}`); code == http.StatusOK || !strings.Contains(body, "down") || strings.Contains(body, poToken) || strings.Contains(body, poUser) {
+		t.Errorf("failed test: %d %s", code, body)
+	}
+	// the summary is on with Pushover alone, and goes with it
+	if code, _ = call("POST", "/api/settings/bark", `{"daily":"21:00"}`); code != http.StatusOK || settings.Load().BarkDaily != "21:00" {
+		t.Fatalf("daily on with Pushover: %d %+v", code, settings.Load())
+	}
+	if code, body = call("POST", "/api/settings/alert-channels", `{"pushoverToken":"","pushoverUser":""}`); code != http.StatusOK || settings.Load().PushoverToken != "" || settings.Load().PushoverUser != "" || settings.Load().BarkDaily != "" || strings.Contains(body, `"pushoverSet"`) {
+		t.Fatalf("remove Pushover: %d %s %+v", code, body, settings.Load())
+	}
+}
+
+// fakeCN is a DingTalk robot and a ServerChan server in one: it keeps what
+// it was sent and where, and answers both errcode and code with code.
+type fakeCN struct {
+	mu   sync.Mutex
+	got  []map[string]any
+	url  []string
+	code int
+	*httptest.Server
+}
+
+func newFakeCN(t *testing.T) *fakeCN {
+	f := &fakeCN{}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		var m map[string]any
+		json.Unmarshal(b, &m)
+		f.mu.Lock()
+		f.got, f.url = append(f.got, m), append(f.url, r.URL.String())
+		code := f.code
+		f.mu.Unlock()
+		if code == 0 {
+			w.Write([]byte(`{"errcode":0,"errmsg":"ok","code":0,"message":"","data":{}}`))
+			return
+		}
+		fmt.Fprintf(w, `{"errcode":%d,"errmsg":"down","code":%d,"message":"down"}`, code, code)
+	}))
+	old := chatpush.ServerChanAPI
+	chatpush.ServerChanAPI = f.URL + "/sc/"
+	t.Cleanup(func() { chatpush.ServerChanAPI = old; f.Close() })
+	return f
+}
+
+func (f *fakeCN) sent() ([]map[string]any, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]map[string]any(nil), f.got...), append([]string(nil), f.url...)
+}
+
+// Settings' DingTalk and ServerChan (yingxianyu on X) are saved with the
+// robot's webhook, its signing secret and the SendKey kept away from the
+// page, checked before they are, tested, kept by a save of the Settings
+// page, sent every alert, and the daily summary goes with the last one
+// taken away. A DingTalk webhook taken away takes its secret with it.
+func TestDingTalkServerChanAlertChannels(t *testing.T) {
+	barkSandbox(t)
+	f := newFakeCN(t)
+	const token, secret, key = "guiDingTalkAccessTokenForTestsOnly0123", "SECguiDingTalkSecretForTestsOnly", "SCT77TguiServerChanKeyForTestsOnly"
+	hook := f.URL + "/robot/send?access_token=" + token
+	call := func(method, path, body string) (int, string) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		Handler(nil, nil).ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return rec.Code, rec.Body.String()
+	}
+	hidden := func(b string) bool {
+		return !strings.Contains(b, token) && !strings.Contains(b, secret) && !strings.Contains(b, key)
+	}
+	for _, to := range []string{"dingtalk", "serverchan"} {
+		if code, _ := call("POST", "/api/alert-channels/test", `{"to":"`+to+`"}`); code == http.StatusOK {
+			t.Fatalf("a test to %s with nothing set sent", to)
+		}
+	}
+	for _, bad := range []string{
+		`{"dingtalkSecret":"` + secret + `"}`,
+		`{"dingtalkWebhook":"` + f.URL + `/robot/send"}`,
+		`{"dingtalkWebhook":"` + f.URL + `/elsewhere?access_token=` + token + `"}`,
+		`{"dingtalkWebhook":"` + hook + `","dingtalkSecret":"notASecret"}`,
+		`{"serverChanKey":"` + key + ` x"}`,
+		`{"serverChanKey":"sctp12"}`,
+	} {
+		code, body := call("POST", "/api/settings/alert-channels", bad)
+		if code == http.StatusOK || !hidden(body) {
+			t.Errorf("%s: %d %s", bad, code, body)
+		}
+	}
+	if s := settings.Load(); s.DingTalkWebhook != "" || s.DingTalkSecret != "" || s.ServerChanKey != "" {
+		t.Fatalf("a refused one was saved: %+v", s)
+	}
+	code, body := call("POST", "/api/settings/alert-channels", `{"dingtalkWebhook":" `+hook+` ","dingtalkSecret":" `+secret+` ","serverChanKey":" `+key+` "}`)
+	if s := settings.Load(); code != http.StatusOK || s.DingTalkWebhook != hook || s.DingTalkSecret != secret || s.ServerChanKey != key {
+		t.Fatalf("set: %d %s, saved %+v", code, body, s)
+	}
+	_, got := call("GET", "/api/settings", "")
+	_, state := call("GET", "/api/state", "")
+	for _, b := range []string{body, got, state} {
+		if !hidden(b) {
+			t.Errorf("the page was told a webhook, secret or key: %s", b)
+		}
+	}
+	if !strings.Contains(got, `"dingtalkSet":true`) || !strings.Contains(got, `"serverChanSet":true`) {
+		t.Errorf("the page wasn't told they are set: %s", got)
+	}
+	// a Settings save, with the fields blank as the page has them, keeps them
+	if code, body = call("POST", "/api/settings", `{"theme":"dark","dingtalkWebhook":"","dingtalkSecret":"","serverChanKey":""}`); code != http.StatusOK {
+		t.Fatalf("save: %d %s", code, body)
+	}
+	if s := settings.Load(); s.DingTalkWebhook != hook || s.DingTalkSecret != secret || s.ServerChanKey != key {
+		t.Fatalf("a Settings save changed them: %+v", s)
+	}
+	for _, to := range []string{"dingtalk", "serverchan"} {
+		if code, body = call("POST", "/api/alert-channels/test", `{"to":"`+to+`"}`); code != http.StatusOK {
+			t.Fatalf("test %s: %d %s", to, code, body)
+		}
+	}
+	g, at := f.sent()
+	if len(g) != 2 {
+		t.Fatalf("sent %v", g)
+	}
+	// each test names its channel in the language magpie speaks
+	lang := trayLang(settings.Load().Lang, systemLang)
+	ding, _ := url.Parse(at[0])
+	if text, _ := g[0]["text"].(map[string]any); ding.Path != "/robot/send" || ding.Query().Get("access_token") != token ||
+		ding.Query().Get("sign") == "" || ding.Query().Get("timestamp") == "" || g[0]["msgtype"] != "text" ||
+		!strings.Contains(fmt.Sprint(text["content"]), "magpie") || !strings.Contains(fmt.Sprint(text["content"]), channelName("dingtalk", lang)) {
+		t.Errorf("DingTalk was sent %v at %s", g[0], at[0])
+	}
+	if at[1] != "/sc/"+key+".send" || g[1]["title"] != "magpie" || !strings.Contains(fmt.Sprint(g[1]["desp"]), channelName("serverchan", lang)) {
+		t.Errorf("ServerChan was sent %v at %s", g[1], at[1])
+	}
+	// an alert goes to both
+	n := &notifier{err: errors.New("no notifications here")}
+	n.once.Do(func() {})
+	n.send("Allowance", "Claude 5h is at 90%")
+	for deadline := time.Now().Add(5 * time.Second); len(g) < 4 && time.Now().Before(deadline); g, at = f.sent() {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(g) != 4 {
+		t.Fatalf("the alert went as %v", g)
+	}
+	for i := 2; i < 4; i++ {
+		if strings.HasPrefix(at[i], "/sc/") {
+			if g[i]["title"] != "Allowance" || g[i]["desp"] != "Claude 5h is at 90%" {
+				t.Errorf("ServerChan got %v", g[i])
+			}
+		} else if text, _ := g[i]["text"].(map[string]any); text["content"] != "magpie · Allowance\nClaude 5h is at 90%" {
+			t.Errorf("DingTalk got %v", g[i])
+		}
+	}
+	// a failed test says why, never the token, the secret or the key
+	f.mu.Lock()
+	f.code = 310000
+	f.mu.Unlock()
+	for _, to := range []string{"dingtalk", "serverchan"} {
+		if code, body = call("POST", "/api/alert-channels/test", `{"to":"`+to+`"}`); code == http.StatusOK || !strings.Contains(body, "down") || !hidden(body) {
+			t.Errorf("failed test %s: %d %s", to, code, body)
+		}
+	}
+	// the summary is on with these alone, and goes with the last taken away
+	if code, _ = call("POST", "/api/settings/bark", `{"daily":"21:00"}`); code != http.StatusOK || settings.Load().BarkDaily != "21:00" {
+		t.Fatalf("daily on: %d %+v", code, settings.Load())
+	}
+	if code, body = call("POST", "/api/settings/alert-channels", `{"dingtalkWebhook":""}`); code != http.StatusOK || strings.Contains(body, `"dingtalkSet"`) {
+		t.Fatalf("remove DingTalk: %d %s", code, body)
+	}
+	if s := settings.Load(); s.DingTalkWebhook != "" || s.DingTalkSecret != "" || s.ServerChanKey != key || s.BarkDaily != "21:00" {
+		t.Fatalf("after DingTalk went: %+v", s)
+	}
+	if code, body = call("POST", "/api/settings/alert-channels", `{"serverChanKey":""}`); code != http.StatusOK || settings.Load().ServerChanKey != "" || settings.Load().BarkDaily != "" {
+		t.Fatalf("remove ServerChan: %d %s %+v", code, body, settings.Load())
 	}
 }

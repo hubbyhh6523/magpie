@@ -235,6 +235,8 @@ func TestVersionAsked(t *testing.T) {
 		`{"supported":["2024-11-05","2025-03-26","2025-06-18"]}`: "2025-03-26",
 		`{"supported":["2025-06-18"]}`:                           "",
 		`{"supported":["latest","2025-11-25; drop table"]}`:      "",
+		`{"supported":["2026-07-28"]}`:                           "",
+		`{"supported":["2025-11-25","2026-07-28"]}`:              "2025-11-25",
 		`{"requested":"2025-06-18"}`:                             "",
 		`"Unsupported"`:                                          "",
 		`null`:                                                   "",

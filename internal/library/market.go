@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/hex"
@@ -102,6 +103,7 @@ var featured = []MarketServer{
 	visionServer(),
 	memoryServer(),
 	sessionsServer(),
+	settingsServer(),
 	artifactsServer(),
 	evermeServer(),
 	nowledgeServer(),
@@ -258,6 +260,23 @@ const sessionsServerName = "magpie-sessions"
 func sessionsServer() MarketServer {
 	m := localServer(sessionsServerName, "Magpie Sessions", "Magpie", "https://usemagpie.ai/favicon.png", "https://usemagpie.ai",
 		"Search and read what was said in every agent's sessions on this computer: an earlier conversation, decision or fix, from Claude Code, Codex or any agent Magpie reads.", magpieCommand, []string{"mcp", "sessions"})
+	m.OptIn = true
+	return m
+}
+
+// settingsServerName is the name Magpie Settings' server is written
+// under, the name the gateway's own settings server goes by (ownMCP).
+const settingsServerName = "magpie-settings"
+
+// settingsServer is Magpie Settings: how magpie is set up (agents and
+// their models, providers with no key or token, routing groups,
+// settings), and its model and routing settings changed, through `magpie
+// mcp settings`, which passes each call to the gateway's SettingsMCPPath
+// (gandli on X). An agent given it changes what other agents run on, so
+// it is given only to the agents picked for it.
+func settingsServer() MarketServer {
+	m := localServer(settingsServerName, "Magpie Settings", "Magpie", "https://usemagpie.ai/favicon.png", "https://usemagpie.ai",
+		"Read how Magpie is set up (agents and their models, providers, routing groups, settings) and change an agent's model or a model setting when you ask. No key or sign-in is read, and nothing is removed.", magpieCommand, []string{"mcp", "settings"})
 	m.OptIn = true
 	return m
 }
@@ -588,7 +607,7 @@ func serverKey(s *Server) string {
 	if s.Remote() {
 		return strings.TrimSuffix(strings.ToLower(s.URL), "/")
 	}
-	if len(s.Args) == 2 && s.Args[0] == "mcp" && (s.Args[1] == "image" || s.Args[1] == "browser" || s.Args[1] == "search" || s.Args[1] == "vision" || s.Args[1] == "memory" || s.Args[1] == "sessions" || s.Args[1] == "artifacts") {
+	if len(s.Args) == 2 && s.Args[0] == "mcp" && (s.Args[1] == "image" || s.Args[1] == "browser" || s.Args[1] == "search" || s.Args[1] == "vision" || s.Args[1] == "memory" || s.Args[1] == "sessions" || s.Args[1] == "settings" || s.Args[1] == "artifacts") {
 		return "magpie mcp " + s.Args[1] // magpie's own, wherever its binary is
 	}
 	uv := progName(s.Command) == "uvx"
@@ -965,23 +984,31 @@ func marketServer(id string) (MarketServer, bool) {
 	return m, ok
 }
 
-// InstallServer adds a market server to the library, filled in with values
-// (by input key), and gives it to the agents named — to every agent that can
-// have it when none are.
-func InstallServer(id string, values map[string]string, agents []string) (*Result, error) {
+// filledServer is the market server id as adding it makes it: magpie's
+// own command put in, and filled in with values (by input key); strict
+// refuses one with a value it needs left out. The check reads this one
+// (ScanMarketServer), so it sees what would be added.
+func filledServer(id string, values map[string]string, strict bool) (MarketServer, Server, error) {
 	m, ok := marketServer(id)
 	if !ok {
-		return nil, fmt.Errorf("the market has no server %s; search for it again", id)
+		return m, Server{}, fmt.Errorf("the market has no server %s; search for it again", id)
 	}
 	s := m.server
 	s.Args = slices.Clone(s.Args)
 	s.Env, s.Headers = maps.Clone(s.Env), maps.Clone(s.Headers)
 	selfCommand(&s)
+	// Serena reads its project from the folder it is started in
+	// (--project-from-cwd) and is told its client (mcp_serena.go): each
+	// agent starts its own, as the router's one, started from home for
+	// every agent, would have neither
+	if serenaAt(&s) >= 0 {
+		s.Hub = HubDirect
+	}
 	for _, in := range m.Inputs {
 		v := strings.TrimSpace(values[in.Key])
 		if v == "" {
-			if in.Required {
-				return nil, fmt.Errorf("%s needs %s", m.Title, in.Label)
+			if in.Required && strict {
+				return m, Server{}, fmt.Errorf("%s needs %s", m.Title, in.Label)
 			}
 			continue
 		}
@@ -1003,6 +1030,17 @@ func InstallServer(id string, values map[string]string, agents []string) (*Resul
 		case "arg":
 			s.Args = append(s.Args, expand(v))
 		}
+	}
+	return m, s, nil
+}
+
+// InstallServer adds a market server to the library, filled in with values
+// (by input key), and gives it to the agents named — to every agent that can
+// have it when none are.
+func InstallServer(id string, values map[string]string, agents []string) (*Result, error) {
+	m, s, err := filledServer(id, values, true)
+	if err != nil {
+		return nil, err
 	}
 	if agents == nil && m.OptIn {
 		agents = []string{}
@@ -1039,9 +1077,13 @@ func InstallServer(id string, values map[string]string, agents []string) (*Resul
 }
 
 // serverIcon is a server's own icon, where the market knows it: the
-// featured server it is, the one it was added from, or the featured one it
-// is named after. None is made up for the rest.
+// featured server it is, the one it was added from, the featured one it
+// is named after, or the registry server it is part of (publisherIcon).
+// None is made up for the rest.
 func serverIcon(l *Library, s *Server) string {
+	if own := ownIcon(s); own != "" {
+		return own
+	}
 	k := serverKey(s)
 	for _, m := range featured {
 		if serverKey(&m.server) == k {
@@ -1063,7 +1105,98 @@ func serverIcon(l *Library, s *Server) string {
 			return m.Icon
 		}
 	}
-	return ""
+	return publisherIcon(s)
+}
+
+// registryOwner is a registry server's addresses (its remotes among
+// them), the domain its name proves its publisher holds, and its icon as
+// the market shows it.
+type registryOwner struct {
+	addrs        []string
+	domain, icon string
+}
+
+// registryOwners are the crawl's servers with an icon. One the market
+// shows as a featured or earlier server takes that one's icon, which is
+// the one offered: Cloudflare's lists 15 remotes and is the featured
+// Cloudflare Docs.
+var registryOwners = sync.OnceValue(func() []registryOwner {
+	var snap []registryServer
+	if json.Unmarshal(serversSnapshot, &snap) != nil {
+		return nil
+	}
+	shown, icons := map[string]string{}, map[string]bool{}
+	for _, m := range slices.Concat(featured, popularServers()) {
+		if _, ok := shown[serverKey(&m.server)]; !ok {
+			shown[serverKey(&m.server)] = m.Icon
+		}
+		icons[m.Icon] = true
+	}
+	var out []registryOwner
+	for i := range snap {
+		if m, ok := fromRegistry(&snap[i]); ok {
+			if ic, ok := shown[serverKey(&m.server)]; ok {
+				m.Icon = ic
+			}
+			// only one offered: the icon route refuses the rest
+			if m.Icon != "" && (icons[m.Icon] || avatar(m.Icon)) {
+				out = append(out, registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
+			}
+		}
+	}
+	return out
+})
+
+// nameDomain is the domain a registry name's namespace stands for, which
+// the registry has its publisher prove (com.cloudflare.mcp/mcp:
+// mcp.cloudflare.com); "" for a GitHub account's (io.github.x/…).
+func nameDomain(id string) string {
+	ns, _, ok := strings.Cut(id, "/")
+	parts := strings.Split(ns, ".")
+	if !ok || strings.HasPrefix(ns, "io.github.") || len(parts) < 2 {
+		return ""
+	}
+	slices.Reverse(parts)
+	return strings.Join(parts, ".")
+}
+
+// publisherIcon is the icon of the registry server a remote one is part
+// of: one of its endpoints, else the closest domain a publisher proved
+// that its host is under. A registry server is added as one remote, and
+// the user adds its others by hand (@qingnianxiaozhe on X: Cloudflare's
+// bindings, builds and observability had none). Two publishers' icons
+// at the same match are none.
+func publisherIcon(s *Server) string {
+	a := normAddr(s.URL)
+	host := hostOf(a)
+	if !s.Remote() || host == "" {
+		return ""
+	}
+	owners := slices.Clip(registryOwners())
+	seenServers.Lock()
+	for _, m := range seenServers.m {
+		if m.Icon != "" {
+			owners = append(owners, registryOwner{m.addrs, nameDomain(m.ID), m.Icon})
+		}
+	}
+	seenServers.Unlock()
+	icon, best := "", 0
+	for _, o := range owners {
+		rank := 0
+		switch {
+		case slices.Contains(o.addrs, a):
+			rank = 1 << 16
+		case o.domain != "" && (host == o.domain || strings.HasSuffix(host, "."+o.domain)):
+			rank = len(o.domain)
+		}
+		switch {
+		case rank > best:
+			icon, best = o.icon, rank
+		case rank == best && rank > 0 && o.icon != icon:
+			icon = ""
+		}
+	}
+	return icon
 }
 
 // serverAbout is what a server is for, where the market says: the
@@ -1433,21 +1566,18 @@ func SkillsAbout(ids []string) map[string]string {
 // and gives it to the agents named — to every agent that can have skills
 // when none are.
 func InstallMarketSkill(source, id string, agents []string) (*Result, error) {
-	if !repoRe.MatchString(source) {
-		return nil, fmt.Errorf("%s isn't a GitHub repository", source)
-	}
-	// only this skill's folder, when the repository is too big to
-	// download whole (#2794)
-	p, err := cachedProbeFor(source, id)
+	return InstallMarketSkillCtx(context.Background(), source, id, agents)
+}
+
+// InstallMarketSkillCtx is InstallMarketSkill whose download ctx stops;
+// once the library's change begins it goes on.
+func InstallMarketSkillCtx(ctx context.Context, source, id string, agents []string) (*Result, error) {
+	p, i, err := marketSkillCandidate(ctx, source, id)
 	if err != nil {
 		return nil, err
 	}
-	i := slices.IndexFunc(p.Candidates, func(c Candidate) bool { return c.Name == id })
-	if i < 0 {
-		i = slices.IndexFunc(p.Candidates, func(c Candidate) bool { return lastPart(c.Path) == id })
-	}
-	if i < 0 {
-		return nil, fmt.Errorf("%s has no skill %s any more", source, id)
+	if !dlInstalling(ctx) {
+		return nil, ErrCancelled
 	}
 	if agents == nil {
 		for _, t := range Targets() {
@@ -1460,6 +1590,29 @@ func InstallMarketSkill(source, id string, agents []string) (*Result, error) {
 	// offered as new by a check, beside it
 	path := p.Candidates[i].Path
 	return installChange(func(l *Library, in *installed) error { return installFrom(l, p, []string{path}, agents, false, in) })
+}
+
+// marketSkillCandidate is the market skill id of the GitHub repository source,
+// as its probe found it: the probe is shared by the check and the install
+// for its 15 minutes, so what was checked is what is installed.
+func marketSkillCandidate(ctx context.Context, source, id string) (*Probe, int, error) {
+	if !repoRe.MatchString(source) {
+		return nil, 0, fmt.Errorf("%s isn't a GitHub repository", source)
+	}
+	// only this skill's folder, when the repository is too big to
+	// download whole (#2794)
+	p, err := cachedProbeFor(ctx, source, id)
+	if err != nil {
+		return nil, 0, err
+	}
+	i := slices.IndexFunc(p.Candidates, func(c Candidate) bool { return c.Name == id })
+	if i < 0 {
+		i = slices.IndexFunc(p.Candidates, func(c Candidate) bool { return lastPart(c.Path) == id })
+	}
+	if i < 0 {
+		return nil, 0, fmt.Errorf("%s has no skill %s any more", source, id)
+	}
+	return p, i, nil
 }
 
 // ---- icons ------------------------------------------------------------------
@@ -1490,6 +1643,12 @@ func Icon(u string) ([]byte, string, error) {
 	return b, ct, nil
 }
 
+// avatar reports whether u is a GitHub owner's avatar.
+func avatar(u string) bool {
+	rest, ok := strings.CutPrefix(u, "https://github.com/")
+	return ok && strings.HasSuffix(rest, ".png?size=96") && !strings.Contains(strings.TrimSuffix(rest, ".png?size=96"), "/")
+}
+
 func offered(u string) bool {
 	if !strings.HasPrefix(u, "https://") {
 		return false
@@ -1497,8 +1656,8 @@ func offered(u string) bool {
 	if slices.ContainsFunc(featured, func(m MarketServer) bool { return m.Icon == u }) || slices.ContainsFunc(popularServers(), func(m MarketServer) bool { return m.Icon == u }) {
 		return true
 	}
-	if rest, ok := strings.CutPrefix(u, "https://github.com/"); ok && strings.HasSuffix(rest, ".png?size=96") && !strings.Contains(strings.TrimSuffix(rest, ".png?size=96"), "/") {
-		return true // an owner's avatar
+	if avatar(u) {
+		return true
 	}
 	if l, err := loadLocked(); err == nil && slices.Contains(slices.Collect(maps.Values(l.Icons)), u) {
 		return true // one a server was added with

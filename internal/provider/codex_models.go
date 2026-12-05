@@ -20,9 +20,9 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/codexcat"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/settings"
-	"github.com/yetone/magpie/internal/source"
 )
 
 // codexClientVersion is the oldest Codex CLI version the models list is
@@ -91,7 +91,9 @@ func codexModelsAt(ctx context.Context, sign func(context.Context, *http.Request
 func CodexLiveList(ctx context.Context) ([]byte, error) {
 	home, _ := os.UserHomeDir()
 	p, ok := codexAccount(home)
-	if !ok || p.Account == nil || p.Account.sign == nil {
+	// a saved account served in Codex's place (codexStandIn) isn't one
+	// Codex is signed in to
+	if !ok || p.Account == nil || p.Account.sign == nil || p.Account.standIn {
 		return nil, errors.New("Codex is not signed in to ChatGPT")
 	}
 	ctx = ViaSignedIn(ctx, "codex")
@@ -179,12 +181,17 @@ func codexVersion() string {
 	return newerVersion(newerVersion(codexVersionCache.v, codexSeen.get()), codexPublished())
 }
 
-// codexNpmLatest is where npm says which @openai/codex is latest, the
-// release its installs and `npm i -g @openai/codex` get; a var so tests
-// can serve one.
-var codexNpmLatest = codexNpmRegistry
+// codexNpmLatest is the @openai/codex the npm registry in use names as
+// latest, the release its installs and `npm i -g @openai/codex` get: the
+// registry set in magpie or in the user's setup, npm's own only when none
+// is (plugin.NPMLatest, #8233); a var so tests can serve one.
+var codexNpmLatest = func(ctx context.Context) (string, error) {
+	return plugin.NPMLatest(ctx, "@openai/codex")
+}
 
-const codexNpmRegistry = "https://registry.npmjs.org/@openai/codex/latest"
+// codexAskInTests is whether a test binary asks it: never, unless a test
+// serves one.
+var codexAskInTests = false
 
 // codexPublishedEvery is how often npm is asked again.
 const codexPublishedEvery = 6 * time.Hour
@@ -197,19 +204,20 @@ var codexPublishedCache struct {
 }
 
 // codexPublished is npm's latest Codex CLI as last read, "" before it is:
-// asked in the background at most every codexPublishedEvery, through the
-// mirrors when npm doesn't answer, and never from a test binary unless a
-// test points codexNpmLatest at a fake.
+// asked in the background at most every codexPublishedEvery, of the
+// registry in use (its mirror first with the 「国内镜像」 switch, when it is
+// npm's own), and never from a test binary unless a test serves one
+// (codexAskInTests).
 func codexPublished() string {
 	codexPublishedCache.Lock()
 	defer codexPublishedCache.Unlock()
-	v, u := codexPublishedCache.v, codexNpmLatest
-	if codexPublishedCache.asking || time.Since(codexPublishedCache.at) < codexPublishedEvery || testing.Testing() && u == codexNpmRegistry {
+	v := codexPublishedCache.v
+	if codexPublishedCache.asking || time.Since(codexPublishedCache.at) < codexPublishedEvery || testing.Testing() && !codexAskInTests {
 		return v
 	}
 	codexPublishedCache.asking = true
 	go func() {
-		found := codexAskPublished(u)
+		found := codexAskPublished()
 		codexPublishedCache.Lock()
 		if found != "" {
 			codexPublishedCache.v = found
@@ -222,34 +230,19 @@ func codexPublished() string {
 
 var codexReleaseRe = lazyre.New(`^\d{1,4}\.\d{1,4}\.\d{1,6}$`)
 
-// codexAskPublished is the version u says is latest, or "" when it can't
-// be read or isn't a release version (an alpha is never named: the
-// backend's lists and requests are a release's).
-func codexAskPublished(u string) string {
-	c := &http.Client{Timeout: 8 * time.Second, Transport: http.DefaultClient.Transport}
-	req, err := http.NewRequest(http.MethodGet, u, nil)
-	if err != nil {
+// codexAskPublished is the version the registry says is latest, or ""
+// when it can't be read or isn't a release version (an alpha is never
+// named: the backend's lists and requests are a release's). A registry
+// of the user's that doesn't answer leaves it unread; npm's own is not
+// asked in its place.
+func codexAskPublished() string {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	v, err := codexNpmLatest(ctx)
+	if err != nil || !codexReleaseRe.MatchString(v) {
 		return ""
 	}
-	req.Header.Set("Accept", "application/json")
-	res, err := source.Do(c, req)
-	if err != nil {
-		return ""
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return ""
-	}
-	var got struct {
-		Version any `json:"version"`
-	}
-	if json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&got) != nil {
-		return ""
-	}
-	if v, _ := got.Version.(string); codexReleaseRe.MatchString(v) {
-		return v
-	}
-	return ""
+	return v
 }
 
 // codexCLIVersion is what the codex CLI at exe says its version is; a var
@@ -548,7 +541,7 @@ func codexPoolModels(ms []catalog.Model) []catalog.Model { return poolModels("co
 func poolModels(agent string, ms []catalog.Model) []catalog.Model {
 	var lists [][]catalog.Model
 	for _, l := range Logins(agent) {
-		if l.Active || !l.On {
+		if l.Active || l.first || !l.On {
 			continue
 		}
 		if live, _, ok := catalog.Live(accountModels(agent, l.User)); ok {
@@ -642,7 +635,7 @@ func codexFetchSaved(ctx context.Context) {
 	ls := Logins("codex")
 	codexSavedAsked.Lock()
 	for _, l := range ls {
-		if l.Active || !l.On {
+		if l.Active || l.first || !l.On {
 			continue
 		}
 		key := accountModels("codex", l.User)
@@ -777,23 +770,18 @@ func CodexOwnLeftOut(keep string) func(slug string) bool {
 // them in an order of their own on the Agents page (#855), by the slug
 // Codex knows it by — a ChatGPT account's own by its bare one, as the
 // backend lists it, and by magpie's id, as magpie lists one the backend's
-// list lacks — and whether they did. A model it doesn't name keeps
-// its place after them.
+// list lacks — and whether they did. A model it doesn't name goes after
+// the last of its provider's it does, as InOrder puts it (orderPlaces);
+// one with none of its provider's named keeps its place after them all.
 func CodexOrder() (map[string]int, bool) {
-	order := ModelOrder("codex")
-	if len(order) == 0 {
+	es := catalogOf("codex")
+	idx, placed, ok := orderPlaces("codex", es)
+	if !ok {
 		return nil, false
 	}
-	at := make(map[string]int, len(order))
-	for i, id := range order {
-		at[id] = i
-	}
 	out := map[string]int{}
-	for _, e := range catalogOf("codex") {
-		i, ok := at[e.ID]
-		if !ok {
-			continue
-		}
+	for i, at := range idx[:placed] {
+		e := es[at]
 		put := func(slug string) {
 			if cur, seen := out[slug]; !seen || i < cur {
 				out[slug] = i
@@ -898,7 +886,8 @@ func buildCodexListTag(kind string) string {
 // A provider switched off picks nothing, as it serves no agent anything
 // (Provider.Off): its picks are kept for when it is switched on again and
 // are not a narrowing now. Usage only narrows the visible native list to
-// none, as it does the general catalog; codexModels keeps hidden jobs. Best
+// none, as it does the general catalog, till the user switches Codex's own
+// models on (OwnModelsLeftOut); codexModels keeps hidden jobs. Best
 // in family narrows it to the newest of each family the account lists, Free
 // only to the models it lists free.
 func CodexNativePicked() (map[string]bool, bool) {
@@ -907,7 +896,9 @@ func CodexNativePicked() (map[string]bool, bool) {
 		return nil, false
 	}
 	if p.ServesNone() {
-		return nil, true
+		// unless the user switched Codex's own models on since
+		// (codexOwnUsageOnly): the list left whole
+		return nil, codexOwnUsageOnly()
 	}
 	if len(p.Models) == 0 && p.BestInFamily {
 		// Best in family: the newest of each family the account lists
@@ -942,32 +933,42 @@ func CodexNativePicked() (map[string]bool, bool) {
 
 // CodexNativeWindow is the context window Codex is handed for one of the
 // ChatGPT account's own models, by the backend's slug, and the most it may
-// be raised to (0: as the entry says): the window the user set on the codex
-// provider (Provider.ContextOf), as /v1/models says it (#674). ok is false
-// for a model the user set none for, whose entry keeps the backend's window
+// be raised to (0: as the entry says): the window the user set for it on
+// the Agents page's Codex (AgentContexts, agentWindow's keys, a "*" only
+// shortening the window the entry has, #8518), else the one set on the
+// codex provider (Provider.ContextOf), as /v1/models says it (#674). ok is
+// false for a model the user set none for, whose entry keeps the backend's
+// window
 // — unless restore, for an entry not fresh from the backend: Codex's
 // models_cache.json keeps what magpie last handed it, a window since taken
 // away among it, so such an entry takes the account's own list's again.
-func CodexNativeWindow(restore bool) func(slug string) (n, most int, ok bool) {
+func CodexNativeWindow(restore bool) func(slug string, backendWindow int) (n, most int, ok bool) {
 	p, _ := find(All(), "codex")
 	live, _, _ := catalog.Live("codex")
 	capped := settings.Shared()
-	return func(slug string) (int, int, bool) {
-		if n := p.ContextOf(slug); n > 0 {
-			return capped.CappedOwn(n), 0, true
-		}
-		if !restore {
-			return 0, 0, false
-		}
-		for _, m := range live {
-			if m.ID == slug && m.Context > 0 {
-				// a list without the max (saved before magpie kept
-				// it) leaves the cache's own; Window still raises it to
-				// the window when it's below
-				return capped.Capped(m.Context), capped.Capped(m.MaxContext), true
+	return func(slug string, backendWindow int) (int, int, bool) {
+		n, most, ok := 0, 0, false
+		if own := p.ContextOf(slug); own > 0 {
+			n, ok = capped.CappedOwn(own), true
+		} else if restore {
+			for _, m := range live {
+				if m.ID == slug && m.Context > 0 {
+					// a list without the max (saved before magpie kept
+					// it) leaves the cache's own; Window still raises it
+					// to the window when it's below
+					n, most, ok = capped.Capped(m.Context), capped.Capped(m.MaxContext), true
+					break
+				}
 			}
 		}
-		return 0, 0, false
+		if ok {
+			backendWindow = n
+		}
+		e := Entry{Provider: &p, ID: "codex/" + slug, Model: slug, Context: backendWindow}
+		if override, set := agentWindow(capped.AgentContexts["codex"], e); set {
+			return capped.CappedOwn(override), 0, true
+		}
+		return n, most, ok
 	}
 }
 
@@ -1021,6 +1022,10 @@ func codexWindowsTag() []catalog.Model {
 	}
 	for _, k := range slices.Sorted(maps.Keys(p.Contexts)) {
 		out = append(out, catalog.Model{ID: "=" + k, Context: p.Contexts[k]})
+	}
+	agent := settings.Shared().AgentContexts["codex"]
+	for _, k := range slices.Sorted(maps.Keys(agent)) {
+		out = append(out, catalog.Model{ID: "~agent-window:" + k, Context: agent[k]})
 	}
 	return out
 }
@@ -1148,6 +1153,9 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	// a provider the user added by its address is sent the tier Codex
 	// asks for as it is (hsiangron on X)
 	m.OwnTier = e.Group == "" && e.Provider.Preset == "" && e.Provider.Account == nil && e.Provider.ID != ""
+	// and one the user said serves Fast (#8107) is offered it, on the
+	// entry its vendor lists it under too
+	m.FastOffered = e.Group == "" && e.Provider != nil && FastOffered(*e.Provider, e.Model)
 	// another magpie offers the tiers its own Codex is offered on the
 	// model, and is sent the one Codex asks for as it is (#1234); a
 	// provider plugin, those it says its vendor serves the model at, and
@@ -1158,7 +1166,9 @@ func CodexTiersWith(m *catalog.Model, e Entry, members func(id string) []Member,
 	if e.Group != "" {
 		fast, ultrafast := false, false
 		for _, mb := range members(e.ID) {
-			if a := mb.Provider.Account; a != nil && a.Agent == "codex" && strings.HasPrefix(mb.Model, "gpt-") {
+			// by the vendor's id: a member listed by one the user gave it
+			// (SetModelID) is still Codex's GPT model
+			if a := mb.Provider.Account; a != nil && a.Agent == "codex" && strings.HasPrefix(mb.Provider.OwnModelID(mb.Model), "gpt-") {
 				m.Fast = true
 			}
 			fast = fast || CanFast(mb.Provider, mb.Model)

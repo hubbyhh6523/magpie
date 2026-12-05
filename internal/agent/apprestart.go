@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -50,7 +51,8 @@ var claudeDesktopApp = desktopApp{id: "com.anthropic.claudefordesktop", names: [
 
 // restartApps are the agents whose desktop app the Agents row restarts.
 // macOS: Claude.app, WorkBuddy.app and WorkBuddy AI.app (both run an
-// executable named Electron), OpenMausBot.app and PI-Desktop.app. Windows:
+// executable named Electron), OpenMausBot.app, PI-Desktop.app and
+// Tinycast.app. Windows:
 // Claude Desktop is claude.exe, from Squirrel's %LOCALAPPDATA%\AnthropicClaude
 // (a claude.exe stub beside app-<version>\claude.exe) or its MSIX
 // (desktopdir's Claude_… and AnthropicPBC.Claude_…), never Claude
@@ -79,6 +81,9 @@ var restartApps = map[string]restartable{
 	// or a portable exe run from a temporary folder) wasn't to hand, so it
 	// has no Restart there
 	"pi-desktop": {mac: piDesktopApp},
+	// Tinycast reads its AI connections at start, and again only when its
+	// own Settings window changes one (tinycast.go); it is macOS only
+	"tinycast": {mac: tinycastApp},
 	// the Antigravity app (2.x) reads agy's sign-in from the keyring at
 	// start, so a switch of agy's account (provider.AgySwitchedAt, #1908)
 	// reaches it once it starts again; on Windows it is electron-builder's
@@ -331,6 +336,11 @@ func (a *Agent) AppBehind() *AppRun {
 	if !a.Wired() && !a.Disconnected() {
 		return nil
 	}
+	if a.ID == "openmausbot" && ombBotsPending(a.Path, a.Dir) { // bots it holds on what its engine no longer takes
+		if c, ok := findRestartable(r); ok {
+			return &AppRun{Since: c.since}
+		}
+	}
 	files, reads := a.appReads()
 	if len(files) == 0 {
 		return nil
@@ -353,6 +363,7 @@ func (a *Agent) AppBehind() *AppRun {
 // OpenMausBot: magpie's engine in its config.json (ombPart).
 // PI-Desktop: magpie's row in pi.sqlite, which magpie writes through
 // its WAL (piDesktopPart).
+// Tinycast: magpie's connection in its defaults domain (tinycastPart).
 // ZCode has none: it reads provider_config.json again while it runs
 // (zcode.go).
 func (a *Agent) appReads() (files []string, reads func() string) {
@@ -403,6 +414,8 @@ func (a *Agent) appReads() (files []string, reads func() string) {
 		return []string{a.Path}, func() string { return ombPart(a.Path) }
 	case "pi-desktop":
 		return []string{a.Path, a.Path + "-wal"}, func() string { return piDesktopPart(a.Dir) }
+	case "tinycast":
+		return []string{a.Path}, func() string { return tinycastPart(a.Path) }
 	}
 	return nil, nil
 }
@@ -589,10 +602,19 @@ func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
 
 // appQuitDone runs once agent id's app has quit and before it opens
 // again: the Codex app's projects are carried to its other accounts then,
-// while it can't write over them (provider.CodexAppClosed). A var so
+// while it can't write over them (provider.CodexAppClosed), and
+// OpenMausBot's bots are moved to magpie's engine as it is now
+// (ombMoveBots). A var so
 // tests don't touch the state file.
 var appQuitDone = func(id string) {
-	if id == "codex" {
+	switch id {
+	case "codex":
 		provider.CodexAppClosed()
+	case "openmausbot": // its bots' choices, which it writes back while it runs (openmausbot_bots.go)
+		home, _ := homes()
+		o := openMausBot(home)
+		if err := ombMoveBots(o.Path, o.Dir); err != nil {
+			log.Printf("openmausbot: bots: %v", err)
+		}
 	}
 }

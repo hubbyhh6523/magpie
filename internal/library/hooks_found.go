@@ -11,8 +11,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/gjson"
+
+	"github.com/yetone/magpie/internal/edit"
 )
 
 // Hooks the agents run that magpie didn't give them (@InkCoalW on X: read
@@ -145,7 +146,11 @@ func hookLists(sp *hookSpec) ([]string, map[string][]json.RawMessage, error) {
 		return nil, lists, err
 	}
 	var failed error
-	gjson.GetBytes(doc, "hooks").ForEach(func(k, v gjson.Result) bool {
+	at := "hooks"
+	if sp.lists != "" {
+		at = sp.lists // ZCode's hooks.events
+	}
+	gjson.GetBytes(doc, at).ForEach(func(k, v gjson.Result) bool {
 		if !v.IsArray() {
 			return true // not a list of hooks: nothing the agent runs, left as it is
 		}
@@ -171,7 +176,7 @@ func foundHook(l *Library, id string, sp *hookSpec, ev string, e json.RawMessage
 	if sp.toml {
 		blk, _ := grokBlockText(e)
 		var doc map[string]any
-		if toml.Unmarshal([]byte(blk), &doc) == nil {
+		if edit.UnmarshalTOML([]byte(blk), &doc) == nil {
 			hs, _ := doc["hooks"].(map[string]any)
 			list, _ := hs[ev].([]any)
 			if len(list) == 1 {

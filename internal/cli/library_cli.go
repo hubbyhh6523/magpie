@@ -38,12 +38,16 @@ const libraryUsage = `magpie library                     what the library gives 
                                      agent's own entry, as with the router off: for one that reads its project from the folder it starts in
   magpie library skill agents <name> <a,b…|none>
   magpie library skill router on|off   give each agent one skill, magpie-skills, that lists the library's: it reads the one a task needs
+  magpie library skill router-name <name>|--default   call that skill <name> in place of magpie-skills (lowercase letters,
+                                     digits and hyphens), in every agent at once; --default for magpie-skills again
   magpie library skill router <name> routed|direct   with the router on, list the skill there (the default) or keep it each agent's own
   magpie library skill off-here <name>   turn it off on this computer only: a sync neither carries that nor turns it back on
   magpie library skill on-here <name>    …and on again here
   magpie library skill hand-over <name…>|--all   move skills kept in ~/.agents/skills into the library's folder: the agents that read them
                                      there keep them, ticked, and you can turn each off
   magpie library skill hand-back <name>  …and back into ~/.agents/skills, where those agents read it whatever is ticked
+  magpie library skill take-over <name…>|--new   bring skills found in the agents into the library, out of ~/.agents/skills too:
+                                     each goes to the agents that had it and the agents most skills are ticked for
   magpie library skill rm <name> [--no-backup]   (skills are installed from the app's Library page)
                                      its folder goes to magpie's backups; --no-backup deletes it (a folder of yours it links to stays)
   magpie library skill rm --all [--yes] [--no-backup]   every skill out of the library and the agents (asks first; --yes doesn't)
@@ -58,6 +62,7 @@ const libraryUsage = `magpie library                     what the library gives 
   magpie library skill keep-own <name> <agent>      …or keep the agent's, and take the agent off the library's
   magpie library plugin [list]       the library's plugins (Library › Claude plugins): magpie library plugin help
   magpie library plugin import <folder | owner/repo | git address> [plugin…] [agents=a,b…|none]   put a source's plugins in the library, as Library › Claude plugins does
+  magpie library plugin update|on|off|rm <plugin>, agents <plugin> a,b…|none   fetch it again, switch it, set its agents, remove it
   magpie library project …           a project folder's own skills (Library › Projects): magpie library project help
   magpie library native              what plugins Codex and Claude Code and packages Pi installed themselves declare (read only; the agent loads them)
   magpie library native copy <server> [agent]   one of their MCP servers into the library, to give to other agents (not one that works only inside its agent)
@@ -118,7 +123,7 @@ func libraryCmd(args []string) error {
 		}
 	case "mcp":
 		switch {
-		case len(rest) >= 3 && rest[0] == "add":
+		case len(rest) >= 3 && rest[0] == "add" && !strings.HasPrefix(rest[1], "-"):
 			var cmd, agents []string
 			var o library.ServerOpts
 			if cmd, o, err = library.SplitServerWords(rest[2:]); err != nil {
@@ -232,12 +237,22 @@ func libraryCmd(args []string) error {
 			}
 		case len(rest) == 2 && rest[0] == "router" && (rest[1] == "on" || rest[1] == "off"):
 			res, err = library.SetSkillRouter(rest[1] == "on")
+		case len(rest) == 2 && rest[0] == "router-name" && (rest[1] == "--default" || !strings.HasPrefix(rest[1], "-")):
+			name := rest[1]
+			if name == "--default" {
+				name = ""
+			}
+			res, err = library.SetSkillRouterName(name)
 		case len(rest) == 3 && rest[0] == "router" && (rest[2] == "routed" || rest[2] == "direct") && !strings.HasPrefix(rest[1], "-"):
 			res, err = library.SkillRouterHow(rest[1], rest[2] == "direct")
 		case len(rest) == 2 && (rest[0] == "off-here" || rest[0] == "on-here") && !strings.HasPrefix(rest[1], "-"):
 			res, err = library.SkillHere(rest[1], rest[0] == "on-here")
 		case len(rest) >= 2 && rest[0] == "hand-over":
 			if res, err = handOverSkills(rest[1:]); res == nil && err == nil {
+				return nil
+			}
+		case len(rest) >= 2 && rest[0] == "take-over":
+			if res, err = takeOverSkills(rest[1:]); res == nil && err == nil {
 				return nil
 			}
 		case len(rest) == 2 && rest[0] == "hand-back" && !strings.HasPrefix(rest[1], "-"):
@@ -565,12 +580,13 @@ func libraryStatus() error {
 			}
 		}
 		fmt.Printf("  %s → %s\n", bold.Render("magpie")+muted.Render(" (one server in place of these, at "+v.HubPath+"<agent>)"), on(given))
-		for _, why := range []string{"no-remote", "taken", "own"} {
+		for _, why := range []string{"no-remote", "commands", "taken", "own"} {
 			if len(keep[why]) == 0 {
 				continue
 			}
 			say := map[string]string{
-				"no-remote": "reaches no MCP server over HTTP, so it keeps each server's own entry",
+				"no-remote": "keeps each server's own entry, so its servers stay when it leaves magpie's gateway",
+				"commands":  "runs only servers it starts as a command, so it keeps each server's own entry",
 				"taken":     "a library server is called magpie, so each agent keeps each server's own entry",
 				"own":       "has an MCP server called magpie of its own, so it keeps each server's own entry",
 			}[why]
@@ -751,6 +767,43 @@ func rtkCmd(args []string) error {
 		fmt.Println(muted.Render("  what was there before is kept in " + v.Backup))
 	}
 	return nil
+}
+
+// takeOverSkills is magpie library skill take-over: the skills named, or
+// with --new every one found in the agents that the Library page offers
+// to take over, brought into the library's folder. Each taken over is
+// said, and where it went.
+func takeOverSkills(args []string) (*library.Result, error) {
+	names := args
+	if slices.Contains(args, "--new") {
+		if len(args) != 1 {
+			return nil, fmt.Errorf("usage:\n  %s", libraryUsage)
+		}
+		var err error
+		if names, err = library.NewFoundSkills(); err != nil {
+			return nil, err
+		}
+		if len(names) == 0 {
+			fmt.Println(muted.Render("No new skill in the agents to take over."))
+			return nil, nil
+		}
+	} else if slices.ContainsFunc(args, func(a string) bool { return strings.HasPrefix(a, "-") }) {
+		return nil, fmt.Errorf("usage:\n  %s", libraryUsage)
+	}
+	res, err := library.TakeOverSkills(names)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range names {
+		if slices.ContainsFunc(res.Unimported, func(p library.Problem) bool { return p.What == "skill:"+n }) {
+			continue
+		}
+		fmt.Println(green.Render("✓"), n, "is in the library:", library.SkillPath(n))
+	}
+	for _, p := range res.Unimported {
+		fmt.Println(amber.Render("!"), strings.TrimPrefix(p.What, "skill:"), "stays where it was:", p.Error)
+	}
+	return res, nil
 }
 
 // handOverSkills is magpie library skill hand-over: the skills named, or

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -50,7 +51,14 @@ type ServerHealth struct {
 	// them), wsldown (a command only agents in WSL start, whose distros,
 	// Detail, aren't running: it wasn't checked), nobrowser (it listed its
 	// Tools, and starts a Chrome the container it runs in hasn't: Detail
-	// is its option for one it can reach, mcp_browser.go)
+	// is its option for one it can reach, mcp_browser.go), version (it
+	// takes only MCP versions with no initialize, statelessFrom: Detail
+	// lists them; version-direct: the same, for a server no agent is
+	// given through magpie, throughMagpie); with State auth, own: a
+	// server that asked magpie's check for a sign-in while each agent
+	// given it connects to it and signs in itself (ownSignIn), so the
+	// refusal says nothing of the agents: those magpie found signed in
+	// are AgentSignIn, and the rest it can't see
 	Why    string `json:"why,omitempty"`
 	Code   int    `json:"code,omitempty"`   // the exit code, or the HTTP status
 	Detail string `json:"detail,omitempty"` // the last line it wrote to stderr, or the error's text
@@ -66,6 +74,11 @@ type ServerHealth struct {
 	// by id: they use it, though the check, without their tokens, was asked
 	// to sign in (CyberCaius on Discord)
 	AgentSignIn []string `json:"agentSignIn,omitempty"`
+	// CanLook is a Why own server whose agents' sign-ins a click can look
+	// for in the keychain too (CheckServersLooking), and Looked a check
+	// that did
+	CanLook bool `json:"canLook,omitempty"`
+	Looked  bool `json:"looked,omitempty"`
 	// Step is what a server that timed out was asked and didn't answer
 	// (initialize, notifications/initialized, tools/list, or connect: an
 	// SSE server's stream), and Waited how long it was waited for, in ms
@@ -80,8 +93,13 @@ type ServerHealth struct {
 	// project folder, where the agents given it directly start it
 	// (inProject); Detail is what it said in home. Why "home" is that
 	// command run by magpie for its agents, in home (inHome).
-	Project bool  `json:"project,omitempty"`
-	At      int64 `json:"at"` // when it was checked, unix ms
+	Project bool `json:"project,omitempty"`
+	// Stateless is the MCP version with no initialize a server was opened
+	// at, with server/discover (mcp_modern.go), when an agent given it
+	// connects to it with its own client, which may not speak that
+	// version (allThroughMagpie).
+	Stateless string `json:"stateless,omitempty"`
+	At        int64  `json:"at"` // when it was checked, unix ms
 }
 
 // Each step of a check (initialize, notifications/initialized, tools/list)
@@ -141,7 +159,8 @@ func healthKey(s *Server, own ownSignIns) string {
 	c.Name, c.Agents = "", nil
 	b, _ := json.Marshal(c)
 	st := mcpauth.StatusOf(s.Name, s.URL)
-	// and where a command is started, which its agents decide
+	// and where a command is started, which its agents decide, and the
+	// router for those it gives it to (checkSides: on and off, kept direct)
 	// and whether magpie runs it in home (inProject)
 	var sides []string
 	if s.Transport == "stdio" {
@@ -160,6 +179,17 @@ func healthKey(s *Server, own ownSignIns) string {
 // there are none). One checked already this session, as it is now, isn't
 // started again unless fresh.
 func CheckServers(ctx context.Context, names []string, fresh bool) (map[string]ServerHealth, error) {
+	return checkServers(ctx, names, fresh, false)
+}
+
+// CheckServersLooking checks the servers called names again, with the
+// agents' sign-ins this computer's keychain holds read too: on the user's
+// click alone, since reading Claude Code's item can ask them first.
+func CheckServersLooking(ctx context.Context, names []string) (map[string]ServerHealth, error) {
+	return checkServers(ctx, names, true, true)
+}
+
+func checkServers(ctx context.Context, names []string, fresh, look bool) (map[string]ServerHealth, error) {
 	mu.Lock()
 	l, err := load()
 	mu.Unlock()
@@ -176,7 +206,11 @@ func CheckServers(ctx context.Context, names []string, fresh bool) (map[string]S
 			}
 		}
 	}
+	if look {
+		readKeychains(ctx, list)
+	}
 	own := readOwnSignIns()
+	lookedAt := own.lookedAt(list)
 	out := map[string]ServerHealth{}
 	var outMu sync.Mutex
 	var wg sync.WaitGroup
@@ -198,6 +232,13 @@ func CheckServers(ctx context.Context, names []string, fresh bool) (map[string]S
 			slots <- struct{}{}
 			defer func() { <-slots }()
 			h := checkServer(ctx, s, own)
+			// the agents connect to it themselves, each with its own
+			// sign-in: magpie's refused check isn't theirs
+			// (qingnianxiaozhe on X: Figma kept direct, signed in to in
+			// Claude Code, Codex and agy, said "needs sign-in")
+			if h.State == "auth" && h.OAuth && ownSignIn(s) {
+				h.Why, h.CanLook, h.Looked = "own", keychainHere, lookedAt[s.Name]
+			}
 			// as the server is now: a sign-in the check found run out
 			// isn't one to check it again for
 			key := healthKey(s, own)
@@ -255,6 +296,18 @@ func checkServer(ctx context.Context, s *Server, own ownSignIns) ServerHealth {
 		if opt := noBrowser(s); opt != "" {
 			h.State, h.Why, h.Detail = "error", "nobrowser", opt
 		}
+	}
+	// one of the stateless versions only (#6137) that no agent is given
+	// through magpie: each connects to it with its own client, which
+	// magpie's check can't stand for
+	if h.Why == "version" && !throughMagpie(s) {
+		h.Why = "version-direct"
+	}
+	// one magpie opened at a stateless version: its router and its run
+	// proxy speak it for the agents given it through magpie; the others'
+	// own clients may not
+	if h.Stateless != "" && allThroughMagpie(s) {
+		h.Stateless = ""
 	}
 	h.At = time.Now().UnixMilli()
 	if s.Transport == "http" {
@@ -342,6 +395,24 @@ func initializeAt(id int, v string) []byte { return request(id, "initialize", in
 
 func initParams() map[string]any { return initParamsAt(mcpProtocol) }
 
+// initializeAt is initialize under id at version v, as the session's
+// client asks it.
+func (c *httpSession) initializeAt(id int, v string) []byte {
+	if c.hub {
+		return request(id, "initialize", hubInitParamsAt(v))
+	}
+	return initializeAt(id, v)
+}
+
+// hubInitParamsAt is initialize's params from the hub: it answers a
+// server's questions for the user, asked of the agent of the call
+// (gateway.HubAsked; form mode alone, as an empty elicitation says).
+func hubInitParamsAt(v string) map[string]any {
+	p := initParamsAt(v)
+	p["capabilities"] = map[string]any{"elicitation": map[string]any{}}
+	return p
+}
+
 func initParamsAt(v string) map[string]any {
 	return map[string]any{
 		"protocolVersion": v,
@@ -359,33 +430,62 @@ const initAgainID = 1000
 // protocol version") names the versions it supports in data.supported.
 // Affinity's server (cpp-mcp) takes its one version alone, 2025-11-25,
 // and refuses every other with that error (Vokeeeeee on X). The newest
-// version named, other than sent; "" when the error names none.
+// version named that opens with initialize (before statelessFrom), other
+// than sent; "" when the error names none.
 func versionAsked(m *rpcMsg, sent string) string {
+	best := ""
+	for _, v := range versionsNamed(m) {
+		// a version is a date, YYYY-MM-DD, so the newest sorts last
+		if v != sent && v < statelessFrom && v > best {
+			best = v
+		}
+	}
+	return best
+}
+
+// statelessFrom is the first MCP version with no initialize: from
+// 2026-07-28 each request carries its version and the client's
+// capabilities in _meta, server/discover stands for the handshake, and a
+// server asks for input in its result (input_required) where it used to
+// send a request. Every client here opens a session with initialize, so a
+// server that names only such versions can't be asked again at one
+// (#6137: NVIDIA Nsight Graphics 2026.4's ngfx-mcp answers -32022 "This
+// MCP requires protocol 2026-07-28 and server/discover; initialize is
+// unsupported").
+const statelessFrom = "2026-07-28"
+
+// versionsNamed are the protocol versions a refused initialize names as
+// the server's (data.supported: a list, or one), well-formed ones only.
+func versionsNamed(m *rpcMsg) []string {
 	if m == nil || m.Error == nil || len(m.Error.Data) == 0 {
-		return ""
+		return nil
 	}
 	var d struct {
 		Supported json.RawMessage `json:"supported"`
 	}
 	if json.Unmarshal(m.Error.Data, &d) != nil {
-		return ""
+		return nil
 	}
 	var named []string
 	if json.Unmarshal(d.Supported, &named) != nil {
 		var one string
 		if json.Unmarshal(d.Supported, &one) != nil {
-			return ""
+			return nil
 		}
 		named = []string{one}
 	}
-	best := ""
-	for _, v := range named {
-		// a version is a date, YYYY-MM-DD, so the newest sorts last
-		if isProtocolVersion(v) && v != sent && v > best {
-			best = v
-		}
+	return slices.DeleteFunc(named, func(v string) bool { return !isProtocolVersion(v) })
+}
+
+// statelessOnly are the versions a refused initialize names when each is
+// one with no initialize (statelessFrom); nil when it names none, or any
+// version magpie can open a session at.
+func statelessOnly(m *rpcMsg) []string {
+	named := versionsNamed(m)
+	if len(named) == 0 || slices.ContainsFunc(named, func(v string) bool { return v < statelessFrom }) {
+		return nil
 	}
-	return best
+	return named
 }
 
 func isProtocolVersion(v string) bool {
@@ -515,6 +615,12 @@ func listTools(ctx context.Context, ask func(id int, req []byte) (*rpcMsg, *Serv
 func initError(m *rpcMsg) *ServerHealth {
 	if m.Error == nil {
 		return nil
+	}
+	// a server of the stateless versions only: the row says which, and
+	// that it works direct, where each agent's own client connects
+	if v := statelessOnly(m); v != nil {
+		h := failed("version", strings.Join(v, ", "))
+		return &h
 	}
 	h := failed("protocol", "initialize: "+m.Error.Message)
 	return &h
@@ -668,6 +774,9 @@ func startServer(ctx context.Context, s *Server, distro, dir string) (tree *proc
 	if found != "" {
 		cmd.Env = withPath(cmd.Env, found)
 	}
+	if distro == "" {
+		cmd.Env = npxEnv(command, cmd.Env, env)
+	}
 	var names []string
 	for k, v := range env {
 		cmd.Env = append(cmd.Env, k+"="+v)
@@ -754,6 +863,38 @@ func inHome(s *Server) bool {
 	return codex && slices.Contains(s.Agents, "codex")
 }
 
+// throughMagpie is whether magpie's own client connects to s for agents
+// given it: the router, or (a command) Codex on magpie (inHome).
+func throughMagpie(s *Server) bool {
+	if s.Transport == "stdio" {
+		return inHome(s)
+	}
+	mu.Lock()
+	l, err := load()
+	mu.Unlock()
+	return err == nil && l.MCPHub && inHub(s, "")
+}
+
+// allThroughMagpie is whether every agent given s reaches it through
+// magpie's own client: the router, or Codex on magpie for a command that
+// is Codex's alone.
+func allThroughMagpie(s *Server) bool {
+	if s.Hub != HubDirect {
+		mu.Lock()
+		l, err := load()
+		mu.Unlock()
+		if err == nil && l.MCPHub && inHub(s, "") {
+			return true
+		}
+	}
+	if s.Transport != "stdio" || len(s.Agents) == 0 || slices.ContainsFunc(s.Agents, func(a string) bool { return a != "codex" }) {
+		return false
+	}
+	runs.Lock()
+	defer runs.Unlock()
+	return runs.wired["codex"]
+}
+
 // checkStdioIn is checkStdioAt with the command started in dir ("" for
 // home).
 func checkStdioIn(ctx context.Context, s *Server, distro, dir string) ServerHealth {
@@ -802,7 +943,7 @@ func checkStdioIn(ctx context.Context, s *Server, distro, dir string) ServerHeal
 	// process that ended may still have lines to read, the reply among
 	// them, so its output is read to the end first.
 	out, gone, ended := msgs, exited, false
-	await := func(id int) (*rpcMsg, *ServerHealth) {
+	await := func(ctx context.Context, id int) (*rpcMsg, *ServerHealth) {
 		for {
 			select {
 			case m, ok := <-out:
@@ -830,32 +971,43 @@ func checkStdioIn(ctx context.Context, s *Server, distro, dir string) ServerHeal
 			}
 		}
 	}
-	if err := send(initializeReq()); err != nil {
-		if _, h := await(1); h != nil {
-			return *h
+	ask := func(ctx context.Context, id int, method string, params any) (*rpcMsg, *ServerHealth) {
+		if err := send(request(id, method, params)); err != nil {
+			if _, h := await(ctx, id); h != nil {
+				return nil, h
+			}
+			h := failed("start", err.Error())
+			return nil, &h
 		}
-		return failed("start", err.Error())
+		return await(ctx, id)
 	}
-	m, h := await(1)
-	if h != nil {
-		return *h
+	op, bad := openServer(ctx, checkOpening(stdioKey(s, distro), map[string]any{}), ask)
+	if bad != nil {
+		return *bad
 	}
-	if v := versionAsked(m, mcpProtocol); v != "" {
-		if err := send(initializeAt(initAgainID, v)); err != nil {
-			return failed("start", err.Error())
+	if op.md == nil {
+		_ = send(initializedNote)
+	}
+	h := listTools(ctx, func(id int, req []byte) (*rpcMsg, *ServerHealth) {
+		if op.md != nil {
+			req = op.md.body(req)
 		}
-		if m, h = await(initAgainID); h != nil {
-			return *h
-		}
-	}
-	if h := initError(m); h != nil {
-		return *h
-	}
-	_ = send(initializedNote)
-	return listTools(ctx, func(id int, req []byte) (*rpcMsg, *ServerHealth) {
 		_ = send(req)
-		return await(id)
+		return await(ctx, id)
 	})
+	if op.md != nil {
+		h.Stateless = op.md.version
+	}
+	return h
+}
+
+// checkOpening is how a check, or the hub (caps), opens the server of key.
+func checkOpening(key string, caps map[string]any) opening {
+	return opening{key: key, again: true, caps: caps, client: clientInfo(), initAt: func(v string) any {
+		p := initParamsAt(v)
+		p["capabilities"] = caps
+		return p
+	}}
 }
 
 func exitHealth(err error, errs *tail) ServerHealth {
@@ -883,9 +1035,12 @@ func remoteHeaders(ctx context.Context, s *Server) (http.Header, *ServerHealth) 
 		h.Set(k, v)
 	}
 	// another magpie's router is told the call is a router's, for it not
-	// to ask this one's back (bridge_mcp.go)
+	// to ask this one's back (bridge_mcp.go), and which routers it came
+	// through: a router that finds itself among them, this one at its own
+	// address included, gives nothing (gateway.RouterVia); a request of a
+	// session sends the routers of its own call (httpSession.post)
 	if u, err := url.Parse(s.URL); err == nil && strings.HasPrefix(u.Path, gateway.HubMCPAll) {
-		h.Set(gateway.RouterHeader, "1")
+		h.Set(gateway.RouterHeader, gateway.RouterVia(ctx))
 	}
 	if s.Transport == "http" && mcpauth.SignedIn(s.Name, s.URL) {
 		tok, err := mcpauth.Token(ctx, s.Name)
@@ -960,6 +1115,14 @@ type httpSession struct {
 	session, version string
 	// init is initialize's result
 	init json.RawMessage
+	// hub: the session is the hub's, which says it answers what it asks
+	// of the agents (hubInitParamsAt)
+	hub bool
+	// md: the server speaks only versions with no initialize, and has no
+	// session (mcp_modern.go); params are its tools' arguments it takes
+	// as headers too, by tool (x-mcp-header)
+	md     *modern
+	params map[string][]headerParam
 }
 
 func newHTTPSession(ctx context.Context, s *Server) (*httpSession, *ServerHealth) {
@@ -983,21 +1146,55 @@ func (c *httpSession) post(ctx context.Context, body []byte) (*http.Response, er
 	for k, v := range c.hdr {
 		req.Header[k] = slices.Clone(v)
 	}
-	session, version := c.session, c.version
+	session, version, params := c.session, c.version, c.params
 	c.mu.Unlock()
+	if req.Header.Get(gateway.RouterHeader) != "" {
+		// the routers this request's call came through, not the dial's: a
+		// session is held for every agent (remoteHeaders)
+		req.Header.Set(gateway.RouterHeader, gateway.RouterVia(ctx))
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	if session != "" {
+	if hs := modernHeaders(body, params); hs != nil {
+		// a request of a version with no initialize says its version,
+		// method and name in headers, and no session
+		for k, v := range hs {
+			req.Header.Set(k, v)
+		}
+	} else if session != "" {
 		req.Header.Set("Mcp-Session-Id", session)
 		req.Header.Set("MCP-Protocol-Version", version)
 	}
 	return checkClient.Do(req)
 }
 
+// answerer POSTs magpie's answer to a request the server made, for the
+// call ctx is of (its routers).
+func (c *httpSession) answerer(ctx context.Context) func(context.Context, []byte) error {
+	call := context.WithoutCancel(ctx)
+	return func(sent context.Context, b []byte) error {
+		dl, _ := sent.Deadline()
+		ctx, cancel := context.WithDeadline(call, dl)
+		defer cancel()
+		res, err := c.post(ctx, b)
+		if err != nil {
+			return err
+		}
+		io.Copy(io.Discard, io.LimitReader(res.Body, 1<<16))
+		return res.Body.Close()
+	}
+}
+
 // call posts a request and reads its reply, as JSON or from an event
 // stream; what else the stream says about it goes to ctx's call
 // (mcp_hub_notes.go).
 func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *ServerHealth) {
+	c.mu.Lock()
+	md := c.md
+	c.mu.Unlock()
+	if md != nil {
+		body = md.body(body)
+	}
 	res, err := c.post(ctx, body)
 	if err != nil {
 		h := netHealth(ctx, err)
@@ -1028,15 +1225,22 @@ func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *
 		return nil, &h
 	}
 	if res.StatusCode/100 != 2 {
+		// a server of the versions with no initialize refuses a request
+		// with a 4xx whose body is the JSON-RPC error
+		// (streamable-http.mdx): m, beside the status
 		h := statusHealth(res)
-		return nil, &h
+		m := errorBody(res)
+		if m != nil && md != nil {
+			return m, nil
+		}
+		return m, &h
 	}
-	if sid := res.Header.Get("Mcp-Session-Id"); sid != "" {
+	if sid := res.Header.Get("Mcp-Session-Id"); sid != "" && md == nil {
 		c.mu.Lock()
 		c.session = sid
 		c.mu.Unlock()
 	}
-	m, err := replyOf(res, id, notesOf(ctx))
+	m, err := replyOf(res, id, notesOf(ctx), c.answerer(ctx))
 	if err != nil {
 		if ctx.Err() != nil {
 			h := timedOut(ctx)
@@ -1045,25 +1249,90 @@ func (c *httpSession) call(ctx context.Context, id int, body []byte) (*rpcMsg, *
 		h := failed("protocol", err.Error())
 		return nil, &h
 	}
+	if md != nil && m.Error == nil && methodOf(body) == "tools/list" {
+		m.Result = c.headerTools(body, m.Result)
+	}
 	return m, nil
 }
 
-// initialize opens the session: initialize, and the note that it is.
-func (c *httpSession) initialize(ctx context.Context, init []byte) *ServerHealth {
-	m, h := c.call(ctx, 1, init)
+// errorBody is the JSON-RPC error a refused request's body is, nil for
+// one that isn't.
+func errorBody(res *http.Response) *rpcMsg {
+	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<16))
+	var m rpcMsg
+	if json.Unmarshal(b, &m) != nil || m.Error == nil {
+		return nil
+	}
+	return &m
+}
+
+// headerTools is a page of tools/list from a server with no session, with
+// each tool whose x-mcp-header annotations are invalid left out, as an
+// HTTP client of its versions must; the others' are kept, for a call's
+// headers (streamable-http.mdx, "Custom Headers from Tool Parameters").
+func (c *httpSession) headerTools(body []byte, result json.RawMessage) json.RawMessage {
+	var r map[string]json.RawMessage
+	var tools []json.RawMessage
+	if json.Unmarshal(result, &r) != nil || json.Unmarshal(r["tools"], &tools) != nil {
+		return result
+	}
+	var asked struct {
+		Params struct {
+			Cursor string `json:"cursor"`
+		} `json:"params"`
+	}
+	_ = json.Unmarshal(body, &asked)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if asked.Params.Cursor == "" || c.params == nil {
+		c.params = map[string][]headerParam{}
+	}
+	kept := make([]json.RawMessage, 0, len(tools))
+	for _, t := range tools {
+		var tool struct {
+			Name   string          `json:"name"`
+			Schema json.RawMessage `json:"inputSchema"`
+		}
+		_ = json.Unmarshal(t, &tool)
+		hp, err := headerParamsOf(tool.Schema)
+		if err != nil {
+			log.Printf("library: %s's tool %s is left out: %v", c.s.Name, tool.Name, err)
+			continue
+		}
+		if len(hp) > 0 {
+			c.params[tool.Name] = hp
+		}
+		kept = append(kept, t)
+	}
+	r["tools"], _ = json.Marshal(kept)
+	out, err := json.Marshal(r)
+	if err != nil {
+		return result
+	}
+	return out
+}
+
+// initialize opens the session: initialize, and the note that it is; or,
+// for a server of the versions with no initialize, server/discover
+// (openServer).
+func (c *httpSession) initialize(ctx context.Context) *ServerHealth {
+	caps := map[string]any{}
+	if c.hub {
+		caps = map[string]any{"elicitation": map[string]any{}}
+	}
+	op, h := openServer(ctx, checkOpening("http "+c.s.URL, caps), func(ctx context.Context, id int, method string, params any) (*rpcMsg, *ServerHealth) {
+		return c.call(ctx, id, request(id, method, params))
+	})
 	if h != nil {
 		return h
 	}
-	asked := mcpProtocol
-	if v := versionAsked(m, mcpProtocol); v != "" {
-		if m, h = c.call(ctx, initAgainID, initializeAt(initAgainID, v)); h != nil {
-			return h
-		}
-		asked = v
+	if op.md != nil {
+		c.mu.Lock()
+		c.md, c.init, c.version, c.session = op.md, op.md.result, op.md.version, ""
+		c.mu.Unlock()
+		return nil
 	}
-	if h := initError(m); h != nil {
-		return h
-	}
+	m, asked := op.init, op.asked
 	var r struct {
 		ProtocolVersion string `json:"protocolVersion"`
 	}
@@ -1100,11 +1369,15 @@ func checkHTTP(ctx context.Context, s *Server) ServerHealth {
 	if bad != nil {
 		return *bad
 	}
-	if h := c.initialize(ctx, initializeReq()); h != nil {
+	if h := c.initialize(ctx); h != nil {
 		return *h
 	}
 	defer c.end()
-	return listTools(ctx, func(id int, body []byte) (*rpcMsg, *ServerHealth) { return c.call(ctx, id, body) })
+	h := listTools(ctx, func(id int, body []byte) (*rpcMsg, *ServerHealth) { return c.call(ctx, id, body) })
+	if c.md != nil {
+		h.Stateless = c.md.version
+	}
+	return h
 }
 
 // endSession tells the server the check is done with its session, as a
@@ -1127,7 +1400,7 @@ func endSession(u string, hdr http.Header, session string) {
 
 // replyOf is the reply to id in a response: its JSON body, or the event
 // stream's message that carries it.
-func replyOf(res *http.Response, id int, notes *callNotes) (*rpcMsg, error) {
+func replyOf(res *http.Response, id int, notes *callNotes, answer func(context.Context, []byte) error) (*rpcMsg, error) {
 	ct := res.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "text/event-stream") {
 		done := make(chan struct{})
@@ -1146,6 +1419,11 @@ func replyOf(res *http.Response, id int, notes *callNotes) (*rpcMsg, error) {
 			if m.Method != "" && len(m.ID) == 0 {
 				// sent on this request's stream: about it
 				notes.take(&m)
+			}
+			if m.Method != "" && len(m.ID) > 0 && string(m.ID) != "null" {
+				// a question on this request's stream: of its call, POSTed
+				// back (mcp_hub_notes.go)
+				answerServer(&m, func() *callNotes { return notes }, answer)
 			}
 		}
 		return nil, errors.New("the event stream ended without a reply")

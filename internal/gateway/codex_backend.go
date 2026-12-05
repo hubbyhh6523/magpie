@@ -15,6 +15,7 @@ import (
 	"net/http/httptrace"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -290,6 +291,17 @@ func (s *Server) codexBackend(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if on != nil {
+				// signed as another account, the compact is held at that
+				// account's usage cap as its turns are in serve: relayed
+				// past serve, a conversation's compactions went on
+				// spending a capped account to 100% (yalifesign on X)
+				if msg, back, held := s.compactCapped(on, model, body, writer != nil); held {
+					if d := time.Until(back); d > 0 {
+						w.Header().Set("Retry-After", strconv.Itoa(int(d.Seconds())+1))
+					}
+					writeError(w, provider.Responses, 429, msg)
+					return
+				}
 				s.codexUpstreamOn(w, r, rest, body, on)
 				return
 			}
@@ -904,6 +916,14 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 	others := p.AlsoOn()
 	// one whose sign-in its vendor revoked is the last asked (#1793)
 	revoked := func(o provider.Provider) bool { return provider.SignInMarked(o.Account) }
+	// one held at its usage cap after those that aren't: the compact is
+	// refused at its cap (compactCapped), not spent past it
+	now := time.Now()
+	for i, o := range others {
+		if !resting(candidate{p: o, model: model, rest: o.ID}) && !revoked(o) && capHeld(o, o, model, now) == nil {
+			return &others[i]
+		}
+	}
 	for i, o := range others {
 		if !resting(candidate{p: o, model: model, rest: o.ID}) && !revoked(o) {
 			return &others[i]
@@ -918,6 +938,28 @@ func compactOn(r *http.Request, model string) *provider.Provider {
 		return &others[0]
 	}
 	return nil
+}
+
+// compactCapped says why a native compaction relayed signed as on
+// (compactOn, or the account that sealed it) is held at on's usage cap,
+// as serve holds a turn there (nearCapHeld): at the cap, or short of it
+// by what a turn there is taken to spend. sealed: only on can read the
+// compaction, so the words say no other account is asked.
+func (s *Server) compactCapped(on *provider.Provider, model string, body []byte, sealed bool) (string, time.Time, bool) {
+	c := candidate{p: *on, model: model, rest: on.ID}
+	now := time.Now()
+	h := s.nearCapHeld(c, now)
+	if h == nil {
+		return "", time.Time{}, false
+	}
+	c.capped = h
+	ws := barredOf([]candidate{c}, c.p, false, provider.Responses, nil)
+	if cp, ok := checkpointOf(body); ok && sealed {
+		msg, back := checkpointCappedError(model, cp, ws, now)
+		return msg, back, true
+	}
+	msg, back := cappedError(model, ws, now)
+	return msg, back, true
 }
 
 // codexAccounts is what a request for one of Codex's own models is served
@@ -1248,6 +1290,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 	if rest != "/responses" {
 		// no route of its own (a compaction, a memory): recorded alone
 		noteMasked(r, "chat", maskedHits, sentOf(maskedHits, body), 0, "openai", modelOf(body))
+		noteRulesAlone(r, maskedHits)
 	}
 	if rest == "/responses" {
 		imageProvider := ""
@@ -1266,6 +1309,11 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// page's row tells a /fast turn (priority) apart (Anotiaww on X)
 		tier := bodyTier(provider.Responses, body)
 		seat := Weighed{ID: "codex", Provider: "openai", Name: "OpenAI", Icon: "openai", Who: who, Kind: "account", Agent: "codex", Model: model}
+		// whose sign-in it is, for the Routing page to find the account's
+		// card on the Usage page by: what is left of it
+		if p, ok := codexRelayedAccount(base, r.Header, on); ok {
+			seat.User = p.Account.User
+		}
 		link := s.titlePrompts.observe(r, body, metadata, kind, start)
 		captureTitle = link != nil && isTitleKind(kind)
 		turn, scan := agentTurnOf(r, kind)
@@ -1279,7 +1327,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			user = on.Account.User
 		}
 		window := cmp.Or(provider.CodexWindow(user, model), catalog.ContextOf(model))
-		tr = s.trace.beginFor(r, Route{turn: turn, window: window, dirOf: dirOf(provider.Responses, body), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, callerOf(r).agent), imageProvider: imageProvider, TitleLink: link, Time: start, Agent: callerOf(r).agent, Session: sessionOf(r.Header), Conv: convOf(r.Header, body), ParentSession: titleParentSession(r.Header, metadata, kind), Kind: kind, Model: model, Effort: effort, Tier: tier, Provider: "openai", Subagent: subagentPickOf(r),
+		tr = s.trace.beginFor(r, Route{turn: turn, window: window, dirOf: dirOf(provider.Responses, body), tools: tools, imageTurn: drawingTurnID(metadata.Turn), imageCaller: codexTurnKey(r, callerOf(r).agent), imageProvider: imageProvider, TitleLink: link, Time: start, Agent: callerOf(r).agent, Session: sessionOf(r.Header), Conv: convOf(r.Header, callerOf(r).agent, body, body), ParentSession: titleParentSession(r.Header, metadata, kind), Kind: kind, Model: model, Effort: effort, Tier: tier, Provider: "openai", Subagent: subagentPickOf(r),
 			Order: []Weighed{seat}, Tries: []Try{{ID: seat.ID, Model: model, Effort: effort, Tier: tier, Start: start}}})
 		noteChecked(r, sentWhole, maskedHits)
 		if m := noteMasked(r, "chat", maskedHits, sentOf(maskedHits, body), tr.ID, "openai", model); m != nil {
@@ -1315,7 +1363,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					return max(ms-before, 1)
 				}
 				try.TTFT, try.FirstText = fromTry(ttft), fromTry(text)
-				try.FirstReasoning = fromTry(first.reasoningMs())
+				// its first reasoning, or when it went to the vendor if the
+				// stream didn't show it being written (reasonedFrom)
+				sentAt := nt.sentAt(try.Start)
+				try.FirstReasoning = first.reasonedFrom(try.Start, sentAt, uu.Reasoning)
 				try.Net = nt.timing(try.Start, 0)
 				t.ReasoningHidden = first.hidesReasoning(provider.Responses, uu.Reasoning)
 				try.ReasoningHidden = t.ReasoningHidden
@@ -1326,16 +1377,16 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					t.TitleLink = &link
 				}
 				t.Output, t.Reasoning, t.TTFT, t.FirstText = out, uu.Reasoning, ttft, text
-				t.FirstReasoning = first.reasoningMs()
+				t.FirstReasoning = first.reasonedFrom(start, sentAt, uu.Reasoning)
 				flow := first.flowFor(uu.Reasoning)
 				t.Flow, try.Flow = flow, flow
-				t.Usage = routeUsage("openai", model, "", uu)
-				if prompt != nil {
-					t.Prompt = prompt.calibrated(promptCounted(t.Usage), window)
-				}
 				// what the reply said it ran at; the ChatGPT backend's
 				// "auto"/"default" tell nothing (servedTierAt)
 				try.TierServed = servedTierAt(provider.HostOf(base), uu.Tier)
+				t.Usage = routeUsage("openai", model, "", uu, try.Tier, try.TierServed)
+				if prompt != nil {
+					t.Prompt = prompt.calibrated(promptCounted(t.Usage), window)
+				}
 				try.Served, try.Swapped = served, swapped(model, served)
 				t.Served, t.Swapped = try.Served, try.Swapped
 			})
@@ -1427,9 +1478,10 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// dropped one, an item taken out) is its Before
 			var asking, asked, wrote atomic.Int64
 			traced := httptrace.WithClientTrace(attempt, nt.hooks(&asking, &asked, &wrote))
-			ctx := provider.ViaSignedIn(traced, "codex")
+			// through the model's own proxy, when the user gave it one
+			ctx := provider.ViaSignedInFor(traced, "codex", modelOf(body))
 			if on != nil {
-				ctx = on.Via(traced)
+				ctx = on.Via(provider.WithModel(traced, on.ID, modelOf(body)))
 			}
 			req, err := http.NewRequestWithContext(ctx, r.Method, u, bytes.NewReader(body))
 			if err != nil {
@@ -1459,6 +1511,18 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 					req.Header.Add("Accept", v)
 				}
 			}
+			if rest == "/responses" && base == provider.CodexBase {
+				// the model and tier the turn goes at, which magpie may
+				// have changed from Codex's (codexTiered,
+				// codexTierTakenOut), as Codex says them
+				provider.CodexRoutingHint(req.Header, body)
+			}
+			// the cookies the account's replies set (codex_cookies.go)
+			cookieAcct := ""
+			if acct, ok := codexRelayedAccount(base, r.Header, on); ok {
+				cookieAcct = codexTurnAccount(acct, req.Header)
+			}
+			sendCodexCookies(req, cookieAcct)
 			// left to the transport, the reply comes back plain for the usage in it
 			req.Header.Del("Accept-Encoding")
 			// a turn to ChatGPT goes zstd-compressed again, as Codex sent it
@@ -1468,6 +1532,9 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			sentUp(r.Context(), sent, len(body))
 			res, err = s.client.Do(req)
 			res = gotDown(r.Context(), res)
+			if err == nil {
+				heardCodexCookies(cookieAcct, req, res)
+			}
 			if err != nil {
 				msg := "OpenAI: " + err.Error()
 				if overload && busyAgain < lastRetries && droppedUnanswered(r.Context(), err) {
@@ -1794,8 +1861,8 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		call.Fallback = strings.TrimSuffix(call.Fallback, "; ")
 	}
 	call.TTFT, call.FirstText = first.ms()
-	call.FirstReasoning = first.reasoningMs()
 	uu.add(sniff.usage())
+	call.FirstReasoning = first.reasonedFrom(start, nt.sentAt(began), uu.Reasoning)
 	call.ReasoningHidden = first.hidesReasoning(provider.Responses, uu.Reasoning)
 	uu.Tier = servedTierAt(provider.HostOf(base), uu.Tier)
 	call.Flow = first.flowFor(uu.Reasoning)
@@ -2805,7 +2872,8 @@ func codexMerged(own []any, cached bool) []any {
 	for _, m := range own {
 		if o, ok := m.(map[string]any); ok {
 			slug, _ := o["slug"].(string)
-			if n, most, ok := window(slug); ok {
+			base, _ := o["context_window"].(float64) // decoded backend or cache JSON
+			if n, most, ok := window(slug, int(base)); ok {
 				codexcat.Window(o, n, most)
 			} else {
 				// none the user set: the longest context for every model
@@ -4653,6 +4721,9 @@ func localSummary(body []byte, why string) string {
 	last := ""
 	for _, it := range items {
 		role, text := itemText(it)
+		if role == "user" {
+			text = itemUserWords(it, text)
+		}
 		text = strings.TrimSpace(text)
 		switch {
 		case text == "" || text == codexCompactPrompt:
@@ -4680,6 +4751,34 @@ func localSummary(body []byte, why string) string {
 		b.WriteString("\n## The last reply\n\n" + last + "\n")
 	}
 	return b.String()
+}
+
+// itemUserWords is what the user said in a user message, part by part
+// (userWords): the context Codex puts in as the user (AGENTS.md, the
+// environment, a turn aborted) is left out, as Codex's own local
+// compaction leaves it out (collect_user_messages) and puts it back after
+// the compaction; a summary holding it carries it twice, and a large
+// AGENTS.md takes the room of what the user asked (plugins#1414). A
+// summary before this one is kept. A subagent's task, an agent_message,
+// is kept as it is.
+func itemUserWords(it map[string]any, text string) string {
+	if s, _ := it["type"].(string); s != "message" && s != "" {
+		return text
+	}
+	ps, ok := it["content"].([]any)
+	if !ok {
+		return userWords(text)
+	}
+	var said []string
+	for _, p := range ps {
+		m, _ := p.(map[string]any)
+		if t, _ := m["text"].(string); t != "" {
+			if w := userWords(t); w != "" {
+				said = append(said, w)
+			}
+		}
+	}
+	return strings.Join(said, "\n")
 }
 
 type compactOutput struct {

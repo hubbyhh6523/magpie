@@ -300,7 +300,8 @@ func TestNativeCompactionWriterAtItsCap(t *testing.T) {
 	if tried, _ := b.seen(); code != 429 || tried != "" {
 		t.Fatalf("%d tried %q: %s", code, tried, body)
 	}
-	for _, want := range []string{"rate_limit_error", "one account this conversation can go to", "me@example.com", "past its 70% cap", "compacted natively", "routing mode", "account-cap"} {
+	// the wait is hours away, so Codex is told it as a used-up allowance that ends the turn (far_reset.go)
+	for _, want := range []string{"usage_limit_reached", "one account this conversation can go to", "me@example.com", "past its 70% cap", "compacted natively", "routing mode", "account-cap"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("no %q in %s", want, body)
 		}
@@ -518,7 +519,7 @@ func TestNativeCompactionWriterGoneSaysWhy(t *testing.T) {
 					t.Fatal(err)
 				}
 			},
-			[]string{"set not to serve gpt-5.5 (Model settings)", "let me@example.com serve gpt-5.5 again"},
+			[]string{"set not to serve gpt-5.5: its own list of models leaves it out", "in Providers, click the model count on me@example.com's row, tick gpt-5.5 and Save, or choose All models"},
 			[]string{"no longer signed in", "switched off in magpie", "paused"}},
 		{"signed out", "gone@example.com", func(t *testing.T) {},
 			[]string{"gone@example.com is no longer signed in to magpie", "sign in to gone@example.com again"},

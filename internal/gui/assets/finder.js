@@ -47,7 +47,8 @@ const CONCEPTS = [
   "warmup warm-up 预热 重置 預熱 ウォームアップ | warm up|resets|reset reminder",
   "memory ram usage performance battery 内存 性能 省电 耗电 卡顿 記憶體 效能 メモリ 省電力 speicher akku | lightweight mode",
   "sidebar navigation 侧边栏 侧栏 导航 側邊欄 導覽 サイドバー seitenleiste | sidebar pages",
-  "history chat_log 历史 记录 聊天记录 歷史 紀錄 履歴 verlauf | session history|sessions",
+  "history chat_log 历史 记录 聊天记录 歷史 紀錄 履歴 verlauf | session history|sessions|recorded gateway conversations",
+  "retention retain disk_space storage forever 保留 永久 天数 磁盘 空间 占用 保留時長 磁碟 空間 保存期間 容量 無期限 aufbewahr speicherplatz | recorded gateway conversations",
   "terminal iterm ghostty 终端 終端 ターミナル | session terminal",
 ].map((l) => {
   const [say, to] = l.split(" | ");
@@ -188,9 +189,10 @@ window.setFind = function () {
 
 // a place's words: its English and the reader's language, lower case
 const say = (...s) => s.filter(Boolean).map((x) => x + " " + t(x)).join(" ").toLowerCase();
-// the pages the sidebar has: one switched off is not offered
+// the pages the sidebar has, and those under one's tab (tabOf): one
+// switched off is not offered
 const pageOn = (v) => {
-  const b = $(`#nav button[data-view="${v}"]`);
+  const b = $(`#nav button[data-view="${tabOf(v)}"]`);
   return !!b && !b.hidden && !featureHides(b);
 };
 // a place found lit, once more on a second Open
@@ -234,7 +236,7 @@ const PROV_FIELDS = [["Models", "model"], ["Accounts", "keys", (p) => p.account 
 // field, not for a group's name alone
 function places() {
   const out = [];
-  for (const v of ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gateway", "usage", "masking", "plugins"]) {
+  for (const v of ["agents", "sessions", "library", "artifacts", "providers", "routing", "groups", "gallery", "gateway", "usage", "masking", "plugins"]) {
     if (!pageOn(v)) continue;
     out.push({ page: v, key: v, name: t(pageName(v)), own: say(pageName(v)) + " " + v, open: () => goTo(v) });
   }

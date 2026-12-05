@@ -81,12 +81,23 @@ func agyWorld(t *testing.T, ownListed bool) *agyWorldT {
 	w.googleUp.Store(true)
 	old := agyKeyringHere
 	agyKeyringHere = func() (agyKeyring, error) { return w.kr, nil }
+	forgetAgyOn()
 	t.Cleanup(func() {
 		agyKeyringHere = old
+		forgetAgyOn()
 		agyPending.Lock()
-		agyPending.from, agyPending.to, agyPending.said, agyPending.running = "", "", false, AgyRunning{}
+		agyPending.from, agyPending.to, agyPending.said, agyPending.running, agyPending.whyNot = "", "", false, AgyRunning{}, ""
+		agyPending.agent, agyPending.picked, agyPending.turn = "", false, false
 		agyPending.Unlock()
+		select {
+		case <-agyWake:
+		default:
+		}
 	})
+	// a held pick is looked at by the test (retryAgyPick), as the gateway's
+	// loop does, not by keepAgyPickMade
+	agyLoopOn.Add(1)
+	t.Cleanup(func() { agyLoopOn.Add(-1); stopAgyPickLoop() })
 	agyRunning(t) // nothing runs on agy's sign-in, whatever runs here
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		w.google.Add(1)
@@ -206,6 +217,10 @@ func TestAgySwitchTradesSignIns(t *testing.T) {
 	if at := AgySwitchedAt(); time.Since(at) > time.Minute {
 		t.Fatalf("AgySwitchedAt = %v", at)
 	}
+	// Usage names agy's own calls by the record (Q_in_Atl on X)
+	if sw, err := AgySwitches(); err != nil || len(sw) != 1 || sw[0].From != "a@x.com" || sw[0].To != "b@x.com" || time.Since(sw[0].At) > time.Minute {
+		t.Fatalf("the record of switches: %+v, %v", sw, err)
+	}
 
 	// and back: a's refresh token is its own, which this Google refuses,
 	// but its access token has an hour to run
@@ -224,6 +239,19 @@ func TestAgySwitchTradesSignIns(t *testing.T) {
 	}
 	if got := agyFirst(t); got != "a@x.com" {
 		t.Fatalf("first is %q after switching back", got)
+	}
+	sw, err := AgySwitches()
+	if err != nil || len(sw) != 2 || sw[1].From != "b@x.com" || sw[1].To != "a@x.com" || sw[1].At.Before(sw[0].At) {
+		t.Fatalf("the record of switches: %+v, %v", sw, err)
+	}
+	if got := AgySignedInAt(sw, sw[1].At.Add(-time.Nanosecond)); got != "b@x.com" {
+		t.Fatalf("between the switches agy was on %q, want b@x.com", got)
+	}
+	if got := AgySignedInAt(sw, time.Now()); got != "a@x.com" {
+		t.Fatalf("since the switch back agy is on %q, want a@x.com", got)
+	}
+	if fi, err := os.Stat(agySwitchesPath()); err != nil || (runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600) {
+		t.Fatalf("the record: %v, %v", fi, err)
 	}
 }
 
@@ -345,6 +373,9 @@ func TestAgySwitchRefusals(t *testing.T) {
 			if !AgySwitchedAt().IsZero() {
 				t.Fatal("a refused switch was recorded")
 			}
+			if sw, err := AgySwitches(); err != nil || len(sw) != 0 {
+				t.Fatalf("a refused switch is in the record of switches: %+v, %v", sw, err)
+			}
 		})
 	}
 }
@@ -365,6 +396,9 @@ func TestAgySwitchOffLeavesKeyring(t *testing.T) {
 	}
 	if len(w.kr.writes) != 0 || w.kr.value != was || w.google.Load() != 0 {
 		t.Fatalf("the keyring was written: %v", w.kr.writes)
+	}
+	if sw, _ := AgySwitches(); len(sw) != 0 {
+		t.Fatalf("a pick that left the keyring is in the record of switches: %+v", sw)
 	}
 	if got := agyFirst(t); got != "b@x.com" {
 		t.Fatalf("first is %q", got)
@@ -417,5 +451,53 @@ func TestAgyEnvSignInRefused(t *testing.T) {
 	t.Setenv("GEMINI_API_KEY", "k")
 	if _, err := agySystemKeyring(); err == nil || !strings.Contains(err.Error(), "GEMINI_API_KEY") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// agyOwnValue is a sign-in as agy and the Antigravity app keep it in the
+// keyring: auth_method, id_token and token, no id_token_email (#8372).
+func agyOwnValue(email, refresh, access string, expiry time.Time) string {
+	claims, _ := json.Marshal(map[string]any{"email": email, "sub": "1"})
+	b, _ := json.Marshal(map[string]any{
+		"token": map[string]any{"access_token": access, "refresh_token": refresh, "expiry": expiry.Format(time.RFC3339Nano),
+			"expires_in": 3599, "token_type": "Bearer"},
+		"auth_method": "consumer",
+		"id_token":    "eyJhbGciOiJSUzI1NiJ9." + base64.RawURLEncoding.EncodeToString(claims) + ".c2ln",
+	})
+	return string(b)
+}
+
+// AnonymXXX (#8372): switching away from a sign-in agy wrote itself,
+// which names its account only in id_token, dropped that account from
+// magpie: its sign-in was moved into the picked one's home, and the
+// entry naming it deleted.
+func TestAgySwitchFromAgysOwnSignInKeepsIt(t *testing.T) {
+	w := agyWorld(t, true)
+	w.kr.value = agyOwnValue("a@x.com", "ra", "acc-a", time.Now().Add(time.Hour))
+	own := w.kr.value
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyAuthEmails(t); got["agy-cli"] != "b@x.com@" || got["agy-cli#bbbbbb"] != "a@x.com@homeb0001" || len(got) != 2 {
+		t.Fatalf("plugin-auth.json: %v (a@x.com lost)", got)
+	}
+	if sw, err := AgySwitches(); err != nil || len(sw) != 1 || sw[0].From != "a@x.com" {
+		t.Fatalf("the record of switches: %+v, %v", sw, err)
+	}
+	if s, err := agyParse(own); err != nil || s.Email != "a@x.com" {
+		t.Fatalf("agy's own sign-in reads as %+v, %v", s, err)
+	}
+}
+
+// AnonymXXX (#8372): with no own sign-in listed, the picked account goes
+// first, not nobody.
+func TestAgySwitchWithNoOwnSignInListedPutsItFirst(t *testing.T) {
+	agyWorld(t, false)
+	Logins(agyCLIID) // listed, as the page lists them
+	if err := SwitchLogin(agyCLIID, "b@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	if got := agyFirst(t); got != "b@x.com" {
+		t.Fatalf("first is %q after the switch, want b@x.com", got)
 	}
 }

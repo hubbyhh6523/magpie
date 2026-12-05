@@ -237,7 +237,8 @@ func sharedCalls(since time.Time, agent string) []Call {
 		if readingCalls != nil {
 			readingCalls()
 		}
-		fl.calls = callsFor(since, "", agent)
+		// and what the files no longer there held (kept_calls.go)
+		fl.calls = withKept(callsFor(since, "", agent), since, agent)
 	}()
 	// none joins once the flight is out of the map, so the count read with
 	// that is every waiter
@@ -280,12 +281,17 @@ func callsFor(since time.Time, session, agent string) []Call {
 		capacity = 0
 	}
 	out := make([]Call, 0, capacity)
+	cindy := cindyRoots()
 	for _, f := range files {
 		if !since.IsZero() && f.mod.Before(modOf(since)) {
 			continue
 		}
 		st := readCalls(f)
+		ran := cindyRan(cindy, f.agent, f.path)
 		for _, c := range st.Calls {
+			if ran {
+				c.Agent = "cindy"
+			}
 			if c.Msg != "" {
 				if seen[c.Msg] {
 					continue
@@ -297,15 +303,7 @@ func callsFor(since time.Time, session, agent string) []Call {
 			}
 		}
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if !out[i].Time.Equal(out[j].Time) {
-			return out[i].Time.After(out[j].Time)
-		}
-		if out[i].File != out[j].File {
-			return out[i].File > out[j].File
-		}
-		return out[i].To > out[j].To
-	})
+	sortCalls(out)
 	return out
 }
 
@@ -489,6 +487,7 @@ func (st *callFile) cloneState() *callFile {
 	}
 	if st.Buddy != nil {
 		b := *st.Buddy
+		b.gateway = nil // read again for the next read (buddyCallCarry)
 		c.Buddy = &b
 	}
 	return &c
@@ -1393,6 +1392,8 @@ type CallSource struct {
 	Path, Key, Agent string
 	Size             int64
 	Modified         time.Time
+	// WSL is the distro the file is in, "" for this computer's
+	WSL string
 }
 
 func CallSources() []CallSource { return callSourcesOf(callSources()) }
@@ -1430,11 +1431,13 @@ func putListingBuf(fs []file) {
 
 func callSourcesOf(fs []file) []CallSource {
 	pruneCalls(fs)
-	out := make([]CallSource, 0, len(fs))
+	dropRelisted(fs)      // a kept call read from a live file again counts there only
+	kept := keptSources() // the calls of files no longer there (kept_calls.go)
+	out := make([]CallSource, 0, len(fs)+len(kept))
 	for _, f := range fs {
-		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time()})
+		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
 	}
-	return out
+	return append(out, kept...)
 }
 
 // ReadCallSource returns immutable calls for one source. Independent files can
@@ -1442,6 +1445,9 @@ func callSourcesOf(fs []file) []CallSource {
 func ReadCallSource(s CallSource) []Call {
 	if !Reads(s.Agent) {
 		return nil
+	}
+	if isKeptPath(s.Path) {
+		return readKeptSource(s)
 	}
 	st := readCalls(file{path: s.Path, key: s.Key, agent: s.Agent, size: s.Size, mod: modOf(s.Modified)})
 	// Requests retains its own compact snapshot. Keeping the expanded parser's
@@ -1462,7 +1468,7 @@ func ReadCallSource(s CallSource) []Call {
 		}
 	}
 	callsMu.Unlock()
-	return st.Calls
+	return cindyCalls(cindyRoots(), s.Agent, s.Path, st.Calls)
 }
 
 // desktopEntrypoint is a Claude Code transcript's entrypoint when Claude

@@ -22,3 +22,23 @@ func TestCheckWindowsServerHere(t *testing.T) {
 		}
 	}
 }
+
+// hubWSL saves a library with the router on (or off) holding s, whose
+// agents in WSL named in given were given magpie's entry by a sync.
+func hubWSL(t *testing.T, on bool, s *Server, given ...string) {
+	t.Helper()
+	mu.Lock()
+	defer mu.Unlock()
+	l, err := load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := *s
+	l.MCPHub, l.MCP, l.Applied = on, []*Server{&c}, map[string]*Applied{}
+	for _, id := range given {
+		l.Applied[id] = &Applied{MCP: []string{HubEntry}}
+	}
+	if err := l.save(); err != nil {
+		t.Fatal(err)
+	}
+}

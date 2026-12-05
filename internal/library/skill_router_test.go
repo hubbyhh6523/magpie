@@ -370,6 +370,116 @@ func TestSkillRouterSlashDsh(t *testing.T) {
 	}
 }
 
+// The router on, a dsh, Codex or Pi given its first skill has no skills
+// folder yet (xiall on X, 0.1.5626: "/neat-freak" not in dsh's picker,
+// only "/magpie-skills"). Every stub's link failed there, so the folder
+// held the router alone until the next sync; the stubs come with the
+// first install.
+func TestSkillRouterStubsInANewFolder(t *testing.T) {
+	h := sandbox(t)
+	holdCLI(t, h, "dsh")
+	ok(t)(SetSkillRouter(true))
+	src := filepath.Join(h, "src")
+	skill(t, filepath.Join(src, "neat-freak"), "neat-freak", "Tidy docs and memory")
+	for _, id := range []string{"dsh", "codex", "pi"} {
+		if tg := targetByID(id); tg == nil || tg.Skills == "" {
+			t.Fatalf("no %s target", id)
+		} else if _, err := os.Lstat(tg.Skills); err == nil {
+			t.Fatalf("the fixture already has %s", tg.Skills)
+		}
+	}
+	r, err := InstallSkills(src, []string{"neat-freak"}, []string{"dsh", "codex", "pi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Problems) != 0 {
+		t.Fatalf("the first install: problems %+v", r.Problems)
+	}
+	for _, id := range []string{"dsh", "codex", "pi"} {
+		tg := targetByID(id)
+		if tg == nil {
+			t.Fatalf("no %s target", id)
+		}
+		if !routerOurs(filepath.Join(tg.Skills, RouterSkill)) {
+			t.Fatalf("%s isn't given the router", id)
+		}
+		if !stubOf(filepath.Join(tg.Skills, "neat-freak")) {
+			t.Fatalf("%s: the first install left no stub of neat-freak to type it by", id)
+		}
+	}
+	if r := ok(t)(Sync()); len(r.Changed) != 0 || len(r.Problems) != 0 {
+		t.Fatalf("a second sync: changed %v, problems %+v", r.Changed, r.Problems)
+	}
+}
+
+// dsh whose ~/.dsh/skills is Claude Code's skills folder (xiall on X:
+// "/neat-freak" not in dsh's picker, only "/magpie-skills 洁癖"). Claude
+// Code reading the folder too kept every stub out of it, so dsh saw the
+// router alone. Claude Code keeps a stub out of its prompt as dsh does,
+// so the folder gets the stubs; Claude Code's /name stays (a skill there
+// is taken over its command). An agent that reads Claude Code's folder
+// and not the flag (Crush) still keeps them out.
+func TestSkillRouterSlashDshInClaudeFolder(t *testing.T) {
+	h := sandbox(t)
+	// the fixture's readers of Claude Code's folder that read no
+	// disable-model-invocation, gone. Their folders go too: off a Mac,
+	// OpenCode's and DevEco Code's left alone is never taken for an
+	// uninstall (cliHeld can't tell their desktop apps), so on Linux CI
+	// they still read Claude Code's folder (#8993).
+	for _, b := range []string{"opencode", "deveco", "crush"} {
+		os.Remove(filepath.Join(h, "bin", b))
+		os.Remove(filepath.Join(h, "bin", b+".exe"))
+	}
+	for _, d := range []string{"opencode", "deveco"} {
+		if err := os.RemoveAll(filepath.Join(h, ".config", d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claudeDir := filepath.Join(h, ".claude", "skills")
+	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(h, ".dsh", "skills")
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(claudeDir, dir); err != nil {
+		t.Skip("no symlinks here:", err)
+	}
+	src := filepath.Join(h, "src")
+	skill(t, filepath.Join(src, "neat-freak"), "neat-freak", "Tidy docs and memory")
+	ok(t)(InstallSkills(src, []string{"neat-freak"}, []string{"claude", "dsh"}))
+	ok(t)(SetSkillRouter(true))
+	if !routerOurs(filepath.Join(dir, RouterSkill)) {
+		t.Fatal("dsh isn't given the router")
+	}
+	p := filepath.Join(dir, "neat-freak")
+	if !stubOf(p) {
+		t.Fatal("dsh reading Claude Code's folder: no stub of neat-freak to type it by")
+	}
+	md := read(t, filepath.Join(p, "SKILL.md"))
+	if m := parseMeta([]byte(md)); m.Name != "neat-freak" || !m.Manual || m.Description != "Tidy docs and memory" {
+		t.Fatalf("neat-freak's stub front matter: %+v\n%s", m, md)
+	}
+	if read(t, filepath.Join(h, ".claude", "commands", "neat-freak.md")) == "" {
+		t.Fatal("Claude Code lost its command of neat-freak")
+	}
+	// each agent's sync asks the same, so neither undoes the other's
+	if r := ok(t)(Sync()); len(r.Changed) != 0 || len(r.Problems) != 0 {
+		t.Fatalf("a second sync: changed %v, problems %+v", r.Changed, r.Problems)
+	}
+	// Crush reads Claude Code's folder and puts every description it finds
+	// in its prompt: no stubs
+	holdCLI(t, h, "crush")
+	ok(t)(Sync())
+	if targetByID("crush") == nil {
+		t.Fatal("no crush target")
+	}
+	if _, err := os.Lstat(p); err == nil && stubOf(p) {
+		t.Fatal("with Crush reading Claude Code's folder, the stub stays")
+	}
+}
+
 // Unticked from every skill the router listed, the agent's entry goes.
 func TestSkillRouterLastSkillUnticked(t *testing.T) {
 	h := sandbox(t)
@@ -437,6 +547,108 @@ func TestRouterDescFits(t *testing.T) {
 	few, unnamed := routerDesc([]string{"pdf"}, func(int) string { return "Read PDFs. Use for any .pdf file" })
 	if !strings.Contains(few, "pdf (Read PDFs)") || unnamed != 0 {
 		t.Fatalf("one skill: %q, %d unnamed", few, unnamed)
+	}
+}
+
+func routerDescSnippet(t *testing.T, description, name string) string {
+	t.Helper()
+	_, rest, ok := strings.Cut(description, name+" (")
+	if !ok {
+		t.Fatalf("%s has no description in %q", name, description)
+	}
+	snippet, _, ok := strings.Cut(rest, ")")
+	if !ok {
+		t.Fatalf("%s has an unclosed description in %q", name, description)
+	}
+	return snippet
+}
+
+// The 40-rune tier left 148 characters unused for this issue's 14-skill
+// example, cutting every useful phrase after "first". Keep more of each
+// description while retaining the whole list under Codex's limit.
+func TestRouterDescUsesSpacePastFortyRunes(t *testing.T) {
+	names := make([]string, 14)
+	for i := range names {
+		names[i] = fmt.Sprintf("demo-%02d", i+1)
+	}
+	const summary = "Reads test results and reports the first failing check before printing the full diagnostic details"
+	description, unnamed := routerDesc(names, func(int) string { return summary })
+	if unnamed != 0 || descLen(description) > routerDescMax {
+		t.Fatalf("description is %d units with %d unnamed: %q", descLen(description), unnamed, description)
+	}
+	for _, name := range names {
+		snippet := routerDescSnippet(t, description, name)
+		if got := len([]rune(snippet)); got <= 41 {
+			t.Errorf("%s has %d runes of summary, want more than the old 40-rune tier: %q", name, got, snippet)
+		}
+		if !strings.Contains(snippet, " failing") {
+			t.Errorf("%s did not keep the complete word after the old 40-rune tier: %q", name, snippet)
+		}
+		if !strings.HasSuffix(snippet, "…") || snippet == summary {
+			t.Errorf("%s summary should be bounded and visibly truncated: %q", name, snippet)
+		}
+	}
+}
+
+// Many short summaries should remain whole while a few long ones use the
+// available shared budget instead of forcing every entry down to 20 runes.
+func TestRouterDescPreservesShortSummariesAmongLongOnes(t *testing.T) {
+	const shortCount = 35
+	const longCount = 8
+	const shortSummary = "Run checks"
+	longSummary := strings.Repeat("Review diagnostic evidence before choosing the next action ", 4)
+	names := make([]string, shortCount+longCount)
+	for i := 0; i < shortCount; i++ {
+		names[i] = fmt.Sprintf("s%02d", i)
+	}
+	for i := shortCount; i < len(names); i++ {
+		names[i] = fmt.Sprintf("l%02d", i-shortCount)
+	}
+	description, unnamed := routerDesc(names, func(i int) string {
+		if i < shortCount {
+			return shortSummary
+		}
+		return longSummary
+	})
+	if unnamed != 0 || descLen(description) > routerDescMax {
+		t.Fatalf("description is %d units with %d unnamed: %q", descLen(description), unnamed, description)
+	}
+	for i, name := range names {
+		snippet := routerDescSnippet(t, description, name)
+		if i < shortCount {
+			if snippet != shortSummary {
+				t.Errorf("%s short summary = %q, want %q", name, snippet, shortSummary)
+			}
+			continue
+		}
+		if got := len([]rune(snippet)); got <= 21 {
+			t.Errorf("%s has %d runes of summary, want more than the old 20-rune tier: %q", name, got, snippet)
+		}
+		if !strings.HasSuffix(snippet, "…") {
+			t.Errorf("%s long summary should be visibly truncated: %q", name, snippet)
+		}
+	}
+}
+
+func TestRouterDescKeepsEightyRuneLimit(t *testing.T) {
+	name := "single"
+	full := strings.Repeat("x", 100)
+	description, unnamed := routerDesc([]string{name}, func(int) string { return full })
+	snippet := routerDescSnippet(t, description, name)
+	if unnamed != 0 || len([]rune(snippet)) != 81 || !strings.HasSuffix(snippet, "…") {
+		t.Fatalf("snippet = %d runes, %d unnamed: %q", len([]rune(snippet)), unnamed, snippet)
+	}
+}
+
+func TestRouterDescUnicodeFitsCharacterBudgetPastByteLimit(t *testing.T) {
+	names := make([]string, 14)
+	for i := range names {
+		names[i] = fmt.Sprintf("demo-%02d", i+1)
+	}
+	const summary = "检查"
+	description, unnamed := routerDesc(names, func(int) string { return strings.Repeat(summary, 40) })
+	if unnamed != 0 || descLen(description) > routerDescMax || len(description) <= routerDescMax {
+		t.Fatalf("description has %d UTF-8 bytes, %d UTF-16 units and %d unnamed: %q", len(description), descLen(description), unnamed, description)
 	}
 }
 
@@ -591,7 +803,7 @@ func TestRouterRulesLibraryFolder(t *testing.T) {
 		skill(t, skillDir(n), n, "Does "+n)
 	}
 	tg := &Target{Agent: &agent.Agent{ID: "claude"}, Skills: filepath.Join(h, ".claude", "skills"), Settings: filepath.Join(h, ".claude", "settings.json")}
-	got := routerRules(tg, map[string]bool{"a": true, "b": true})
+	got := routerRules(tg, RouterSkill, map[string]bool{"a": true, "b": true})
 	want := []string{
 		"Read(/" + claudePath(filepath.Join(realDir(tg.Skills), RouterSkill)) + "/**)",
 		"Read(/" + claudePath(realDir(skillsDir())) + "/**)",
@@ -600,7 +812,7 @@ func TestRouterRulesLibraryFolder(t *testing.T) {
 		t.Fatalf("%q, want %q", got, want)
 	}
 	tg.Agent.ID = "codex"
-	if got := routerRules(tg, map[string]bool{"a": true}); got != nil {
+	if got := routerRules(tg, RouterSkill, map[string]bool{"a": true}); got != nil {
 		t.Fatalf("codex: %q", got)
 	}
 	if got := claudePath(`C:\Users\a\.claude`); got != "/c/Users/a/.claude" && filepath.Separator == '\\' {

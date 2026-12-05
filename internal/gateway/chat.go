@@ -188,6 +188,22 @@ func readChat(body []byte, facts bool) (*Request, error) {
 				msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: think})
 			}
 			msg.Parts = append(msg.Parts, chatParts(m.Content)...)
+			if sig := textSignature(m.ReasoningDetails); sig != "" {
+				// Gemini's signature on the turn's text, given in
+				// reasoning_details (textSigDetail): on the text it signed,
+				// or a text of its own when the client kept none
+				at := -1
+				for j, p := range msg.Parts {
+					if p.Kind == Text {
+						at = j
+					}
+				}
+				if at >= 0 {
+					msg.Parts[at].Signature = sig
+				} else {
+					msg.Parts = append(msg.Parts, Part{Kind: Text, Signature: sig})
+				}
+			}
 			for _, tc := range m.ToolCalls {
 				msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: tc.ID, Name: tc.Function.Name, Args: parseArgs(tc.Function.Arguments),
 					Signature: googleSignature(tc.ExtraContent)})
@@ -431,9 +447,12 @@ var failedAsText = map[string]bool{"devin": true, "qoder": true, "qoder-cn": tru
 // (#388), the model named as the provider names it (OpenCode Go's
 // deepseek-v4.1-flash, whose host doesn't say so), Command Code's
 // plugin, which replays it for a Go key as the built-in did to
-// /alpha/generate, and Qoder's, which sends it on as Qoder's own client
-// does (uk.jent on Discord; plugin 0.2.42). Each of these is sent
-// noReasoning on a tool turn that has none (chatWantsReasoning).
+// /alpha/generate, Qoder's, which sends it on as Qoder's own client
+// does (uk.jent on Discord; plugin 0.2.42), and an official Moonshot or
+// Kimi API host (kimiOfficialHost): its thinking models keep a turn's
+// reasoning_content on the turns after (Preserved Thinking). Each of
+// these is sent noReasoning on a tool turn that has none
+// (chatWantsReasoning).
 //
 // Devin's plugin reads it too (0.1.36, plugins#703) and gives it to a
 // model that isn't Claude as the turn's thinking: swe-2 thinks on a tool
@@ -451,10 +470,35 @@ func chatReplaysReasoning(host, model string) bool {
 // chatWantsReasoning is whether a Chat upstream that has a turn's
 // reasoning back (chatReplaysReasoning) wants some on every tool turn,
 // noReasoning when the client kept none: DeepSeek refuses a request
-// without it (#1462), and Command Code's and Qoder's plugins read the
-// space as none.
+// without it (#1462), Command Code's and Qoder's plugins read the space
+// as none, and an official Moonshot or Kimi host asks for the field
+// back in the same words (thinkingBackRefusal).
 func chatWantsReasoning(host, model string) bool {
-	return strings.Contains(host, "deepseek") || strings.Contains(strings.ToLower(model), "deepseek") || host == provider.CommandCodePlanID || host == "qoder" || host == "qoder-cn"
+	return strings.Contains(host, "deepseek") || strings.Contains(strings.ToLower(model), "deepseek") || host == provider.CommandCodePlanID || host == "qoder" || host == "qoder-cn" || kimiOfficialHost(host)
+}
+
+// kimiOfficialHost is one of the four official Moonshot or Kimi API
+// hosts, whatever its case or port. A hostname with one of their names
+// as a label or suffix, and a model whose name contains kimi served from
+// there, is not one.
+func kimiOfficialHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if name, port, err := net.SplitHostPort(h); err == nil {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 {
+			return false
+		}
+		h = name
+	} else if strings.Contains(h, ":") {
+		return false
+	}
+	h = strings.Trim(h, "[]")
+	switch h {
+	case "api.moonshot.ai", "api.moonshot.cn", "api.kimi.com", "api.kimi.ai":
+		return true
+	default:
+		return false
+	}
 }
 
 // joinTexts joins text parts once, at their joined size: a long turn
@@ -491,8 +535,9 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 	// api.minimax.cn is MiniMax China's host beside api.minimaxi.com.
 	inlineThink := strings.HasSuffix(host, "minimax.io") || strings.HasSuffix(host, "minimaxi.com") || strings.HasSuffix(host, "minimax.cn")
 	// Gemini wants each step's thought signature back on its first call
-	// (#687), and one it can't check for a step it didn't sign
-	gemini := geminiCompat(host, model)
+	// (#687), and one it can't check for a step it didn't sign; a route
+	// whose backend said it takes no google field gets none (#7935)
+	gemini := geminiCompat(host, model) && !r.googleRefused
 	// A tool message holds text only, so the images tools returned go to
 	// the model in a user message after the tool messages, as the start of
 	// the user's own message when one comes next: some models' chat
@@ -755,6 +800,9 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 		out["plugins"] = []map[string]any{{"id": "web"}}
 	}
 	b, _ := marshalBody(out, "messages")
+	if r.openCodeOut > 0 {
+		b = openCodeChatBody(b, r.openCodeOut)
+	}
 	return b
 }
 
@@ -1145,6 +1193,32 @@ func cacheKeyCamel(body []byte) []byte {
 // after one backend such as Poe turns google away.
 func thinkingConfigRefused(model string) string { return "thinking_config\x00" + model }
 
+// googleFieldsRefused is unfit's note that a Gemini-looking route's backend
+// takes no google field at all (Poe's "does not support these request
+// fields: google", #7821): it isn't Gemini's API, so its tool calls go
+// without the thought signatures Gemini reads from extra_content.google,
+// which the same backend turns away or fails on after a tool round
+// (#7935). Per model, as thinkingConfigRefused is. A refusal of
+// thinking_config alone (extra_body, thinking) isn't this: a proxy in
+// front of Gemini that won't take one still needs the signatures, which
+// Gemini 3 turns a tool round away without.
+func googleFieldsRefused(model string) string { return "google\x00" + model }
+
+// refusesGoogleFields recognizes an upstream turning a request away for a
+// field named google, the way Poe refuses Gemini's fields behind a local
+// router (#7821, #7935). Google's own API never says it has no google
+// field.
+func refusesGoogleFields(status int, body []byte) bool {
+	if !badRequest(status) {
+		return false
+	}
+	var fault any
+	if decodeJSON(body, &fault) != nil {
+		fault = string(body)
+	}
+	return unsupportedOptionalField(fault, "google")
+}
+
 // gemini3Levels are the levels Gemini 3 thinks at, of which a model may
 // take only some (gemini-3.8-flash has no minimal): those it is asked at
 // where its own aren't known.
@@ -1254,6 +1328,10 @@ type cUsage struct {
 	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
 	// Credit is what WorkBuddy says the request cost in its plan's credits
 	Credit *float64 `json:"credit"`
+	// Quota is the quota WorkBuddy says it counted the request against;
+	// its model is Usage.Counted (quotaModel). Raw, so a quota of another
+	// shape spoils none of the counts above. It is read, never told.
+	Quota json.RawMessage `json:"quota,omitempty"`
 	// what a plugin's step collected of its conversation's earlier steps,
 	// which their own replies couldn't count (the Cursor plugin's usage
 	// events that showed late, yetone/magpie#1053): billed with the step,
@@ -1264,6 +1342,16 @@ type cUsage struct {
 		CachedTokens     int `json:"cached_tokens"`
 		CacheWriteTokens int `json:"cache_write_tokens"`
 	} `json:"magpie_deferred,omitempty"`
+	// MagpieEstimated: how much of prompt_tokens and completion_tokens
+	// above a plugin estimated, because its vendor gave no count for the
+	// step yet (the Cursor plugin's tool steps with its "Estimate tool
+	// steps" option, plugins#1615): told to the client, which reads
+	// prompt_tokens as how full its context is, and never booked, as the
+	// vendor's real count comes later as a step's magpie_deferred
+	MagpieEstimated *struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+	} `json:"magpie_estimated,omitempty"`
 	// MagpieCacheUnknown: a plugin's usage saying its vendor gave no cache
 	// counts, as aUsage's CacheUnknown, so the zero is not a miss: Trae's
 	// token_usage naming no cache field (yetone/magpie#3991, #3979).
@@ -1309,9 +1397,13 @@ func (u cUsage) counted() (Usage, bool) {
 	if c := u.Credit; c != nil && *c >= 0 {
 		out.Credits = c
 	}
+	out.Counted = quotaModel(u.Quota)
 	if d := u.MagpieDeferred; d != nil && d.PromptTokens+d.CompletionTokens > 0 {
 		out.Deferred = &Usage{Input: max(d.PromptTokens-d.CachedTokens-d.CacheWriteTokens, 0), Output: d.CompletionTokens,
 			CacheRead: d.CachedTokens, CacheWrite: d.CacheWriteTokens}
+	}
+	if e := u.MagpieEstimated; e != nil && e.PromptTokens+e.CompletionTokens > 0 {
+		out.Estimated = &Usage{Input: max(e.PromptTokens, 0), Output: max(e.CompletionTokens, 0)}
 	}
 	return out, whole
 }
@@ -1615,7 +1707,7 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		var prompt Usage
 		if ch.Usage != nil && ch.Usage.PromptTokens > 0 {
 			u := ch.Usage.streamed(&d.prompt)
-			prompt = Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite}
+			prompt = Usage{Input: u.Input, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, Estimated: u.Estimated}
 		}
 		emit(Event{Kind: KStart, MsgID: ch.ID, Model: ch.Model, Usage: prompt})
 	}
@@ -1826,6 +1918,7 @@ type chatEncoder struct {
 	created int64
 	started bool
 	tool    int
+	sigs    int // reasoning_details entries given
 	col     collector
 }
 
@@ -1873,6 +1966,13 @@ func (e *chatEncoder) event(ev Event) {
 	case KThink:
 		if ev.Text != "" {
 			e.chunk(map[string]any{"reasoning_content": ev.Text}, nil, nil)
+		}
+	case KTextSig:
+		// Gemini's signature on its text, in reasoning_details for the
+		// client to send back with the turn (textSigDetail)
+		if ev.Text != "" {
+			e.chunk(map[string]any{"reasoning_details": []any{textSigDetail(ev.Text, e.sigs)}}, nil, nil)
+			e.sigs++
 		}
 	case KToolStart:
 		e.tool++
@@ -1923,11 +2023,17 @@ func renderChat(res Result, model string) []byte {
 	msg := map[string]any{"role": "assistant", "content": nil}
 	var calls []map[string]any
 	var think string
+	var details []any
 	for _, p := range res.Parts {
 		switch p.Kind {
 		case Text:
+			if p.Signature != "" {
+				// Gemini's signature on its text, in reasoning_details for
+				// the client to send back with the turn (textSigDetail)
+				details = append(details, textSigDetail(p.Signature, len(details)))
+			}
 			if p.Text == "" && p.Signature != "" {
-				continue // only Gemini's signature on its text, which is Gemini's
+				continue // only the signature
 			}
 			if msg["content"] == nil {
 				msg["content"] = p.Text
@@ -1950,6 +2056,9 @@ func renderChat(res Result, model string) []byte {
 	}
 	if think != "" {
 		msg["reasoning_content"] = think
+	}
+	if len(details) > 0 {
+		msg["reasoning_details"] = details
 	}
 	id := res.ID
 	if id == "" {

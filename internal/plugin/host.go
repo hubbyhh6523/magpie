@@ -79,6 +79,9 @@ type message struct {
 	// Loads is a "load" event's models and how busy each is, a percent;
 	// -1 clears one (magpie.load in host.js)
 	Loads map[string]float64 `json:"loads"`
+	// Tags is a "tag" event's models and the tag each shows now, "" for
+	// none; nil gives the model its listed tag back (magpie.tag in host.js)
+	Tags map[string]*string `json:"tags"`
 	// Usage is a "usage" event's request, one the plugin sent its vendor
 	// on its own (magpie.usage in host.js)
 	Usage *OwnCall `json:"usage"`
@@ -865,6 +868,21 @@ func savedAgain(provider, account string) {
 	tellChanged()
 }
 
+// addedOrRemoved is changedBy(true) for the host's word that the account
+// at key of the plugin provider named was signed in to or out of: one
+// signed in to is asked its list (listScope.ask), though its provider
+// acts only when asked (ListingAskedOnly). A sign-out asks the provider's
+// other accounts nothing.
+func addedOrRemoved(provider, account string) {
+	var ask []string
+	filememo.Look(AuthPath())
+	if _, ok := authRaw()[account]; ok && provider != "" {
+		ask = append(ask, provider)
+	}
+	forgetListing(true, nil, ask...)
+	tellChanged()
+}
+
 func tellChanged() {
 	changedNow()
 	onChangeMu.Lock()
@@ -908,7 +926,14 @@ func tell(f func()) {
 // as they are now. A host answering calls (a reply streaming, a sign-in
 // waiting for its browser) finishes them first, while the calls made
 // from now on go to the new one: a plugin updating never cuts a reply.
-func Restart() {
+func Restart() { RestartFor() }
+
+// RestartFor is Restart for a change of the plugins in specs alone (an
+// install, an update, a removal, a switch): the next listing asks only
+// their providers, and every other plugin's keep the lists they told
+// (listScope). No spec is every plugin, as Restart. Each update had
+// every plugin listed again, every vendor asked.
+func RestartFor(specs ...string) {
 	// the next host loads the plugins as they are now: what this magpie
 	// installed is not another magpie's change (checkList)
 	seeList(true)
@@ -919,7 +944,11 @@ func Restart() {
 	if h != nil {
 		h.retire()
 	}
-	changed()
+	if len(specs) == 0 {
+		specs = nil
+	}
+	forgetListing(false, specs)
+	tellChanged()
 }
 
 // retireWait is how long a retired host may go on answering its calls.
@@ -1255,6 +1284,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		output.ErrRead()
 	}()
 
+	forgetTags() // a tag is what the running plugin says, before it says any
 	go h.read(output.Out)
 	go h.reap()
 	go h.writerLoop()
@@ -1269,12 +1299,22 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		Gateway string         `json:"gateway,omitempty"`
 	}
 	var items []item
+	var held []Loaded
 	for _, e := range l.Plugins {
 		// a plugin that is only gateway middleware or an agent runs in
 		// magpie (internal/middleware, internal/agentplug), not here
-		if !e.Off && !InMagpieOnly(Target(e.Spec)) {
-			items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options), Gateway(Target(e.Spec))})
+		if e.Off || InMagpieOnly(Target(e.Spec)) {
+			continue
 		}
+		// one of the user's own whose files can't be read now (onPath)
+		// would hold Bun's import of it, and every plugin with it: it is
+		// left out until it can be read, which changes pathsStamp and
+		// starts the host again
+		if why := Held(Target(e.Spec)); why != "" {
+			held = append(held, Loaded{Spec: e.Spec, Error: why})
+			continue
+		}
+		items = append(items, item{e.Spec, Target(e.Spec), hostOptions(Target(e.Spec), e.Options), Gateway(Target(e.Spec))})
 	}
 	var res struct {
 		Plugins []Loaded `json:"plugins"`
@@ -1285,6 +1325,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	if catalogPath == "" {
 		catalogPath = catalog.CachePath()
 	}
+	opts := settings.Load().PluginOptions
 	err = h.call(ictx, "init", map[string]any{
 		"authPath":      AuthPath(),
 		"modelsDevPath": catalogPath,
@@ -1292,7 +1333,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		"directory":     settings.Dir(),
 		"config":        l.Config,
 		"prefer":        l.Prefer,
-		"options":       settings.Load().PluginOptions,
+		"options":       opts,
 		"plugins":       items,
 		"loadMillis":    pluginLoadWait.Milliseconds(),
 		"listMillis":    pluginListWait.Milliseconds(),
@@ -1308,7 +1349,10 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 		h.stop()
 		return nil, crashed, fmt.Errorf("starting plugins: %w", err)
 	}
+	res.Plugins = append(res.Plugins, held...)
 	h.loaded = res.Plugins
+	noteLoaded(res.Plugins)
+	noteHanded(opts)
 	noteTools(res.Plugins)
 	noteSearches(res.Plugins)
 	for _, p := range res.Plugins {
@@ -1423,8 +1467,15 @@ func drainStderr(r io.Reader) {
 	io.Copy(io.Discard, r)
 }
 
+// readBuf is the size of the reader on the host's stdout. host.js sends a
+// reply's bytes in frames of at most 64 KiB (MAX_FRAME), ~88 KB once in
+// base64 and a chunk line, so one ReadSlice holds every frame; a longer
+// line is read in parts by readLine. It was 1 MiB, held by every host for
+// as long as it ran, and written through by a stream's frames.
+const readBuf = 128 << 10
+
 func (h *host) read(out io.Reader) {
-	r := bufio.NewReaderSize(out, 1<<20)
+	r := bufio.NewReaderSize(out, readBuf)
 	for {
 		line, err := readLine(r, h.lineLimit())
 		if len(line) > 0 {
@@ -1514,7 +1565,7 @@ func (h *host) dispatch(m message) {
 			if m.Again {
 				savedAgain(m.Provider, m.Account)
 			} else {
-				changedBy(true)
+				addedOrRemoved(m.Provider, m.Account)
 			}
 		case "recovered":
 			// the host read plugin-auth.json from its last good
@@ -1532,7 +1583,9 @@ func (h *host) dispatch(m message) {
 				tell(func() { f(m.Provider, m.Account, m.Said) })
 			}
 		case "load":
-			noteLoads(m.Provider, m.Loads, time.Now())
+			noteLoads(m.Provider, m.Account, m.Loads, time.Now())
+		case "tag":
+			noteTags(m.Provider, m.Tags)
 		case "usage":
 			onUsageMu.Lock()
 			f := onUsage
@@ -1909,6 +1962,7 @@ func (h *host) releaseSlot(c *call) {
 	<-h.slots
 	if c.stream {
 		<-h.streams
+		noteFetch() // a request ended: the plugins are quiet from now (updatewait.go)
 	}
 }
 
@@ -2219,6 +2273,7 @@ func Fetch(ctx context.Context, r FetchRequest) (*http.Response, error) {
 	if err != nil {
 		return nil, err
 	}
+	noteFetch()
 	line, err := fetchLine(id, r)
 	if err != nil {
 		c.settle(err)

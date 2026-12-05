@@ -137,14 +137,18 @@ type Project struct {
 // given the shared one. A project folder inside a repository but not at
 // its root isn't read by dsh: run there, it looks in the repository's
 // root (#5172). Bub reads <workspace>/.agents/skills (iter_skill_roots,
-// bub/skills.py 0.6.2). MiMo Code, Crush,
-// ZCode and oh-my-pi say of no project folder magpie can rely on.
+// bub/skills.py 0.6.2). oh-my-pi's native discovery walks project ancestors
+// for .omp/skills (loadSkills, can1357/oh-my-pi e045d0a1); unlike its shared
+// .agents/skills support, the native folder does not need version 11 or
+// skills.enableAgentsProject. MiMo Code, Crush and ZCode say of no project
+// folder magpie can rely on.
 var projectSkillsDirs = map[string]string{
 	"claude":      ".claude/skills",
 	"codex":       ".agents/skills",
 	"gemini":      ".agents/skills",
 	"opencode":    ".agents/skills",
 	"pi":          ".agents/skills",
+	"omp":         ".omp/skills",
 	"cursor":      ".agents/skills",
 	"copilot":     ".agents/skills",
 	"agy":         ".agents/skills",
@@ -193,6 +197,7 @@ func (l *Library) syncProjects(res *Result) {
 }
 
 func (l *Library) syncProject(p *Project, res *Result) {
+	l.pruneSkillsOff(p)
 	if fi, err := os.Stat(p.Dir); err != nil || !fi.IsDir() {
 		if len(p.Skills) > 0 || len(p.Servers) > 0 || len(p.Subagents) > 0 || len(p.Plugins) > 0 || len(p.Hooks) > 0 || len(p.ClaudePlugins) > 0 || len(p.Pi) > 0 || len(p.ServersOff) > 0 || len(p.SkillsOff) > 0 || p.Instr != "" && len(p.InstrAgents) > 0 || p.holds() {
 			res.Problems = append(res.Problems, Problem{Agent: p.Dir, What: "project:", Error: "the folder is gone"})
@@ -450,11 +455,7 @@ func (p *Project) writeIgnore() error {
 	if err != nil {
 		return err
 	}
-	nl := "\n"
-	if strings.Contains(string(b), "\r\n") {
-		nl = "\r\n"
-	}
-	out := strings.ReplaceAll(stripIgnore(strings.ReplaceAll(string(b), "\r\n", "\n")), "\n", nl)
+	out := stripIgnore(string(b))
 	if out == string(b) {
 		return nil
 	}
@@ -504,23 +505,37 @@ func notGlobal(dir string) error {
 	if realDir(dir) == realDir(home()) {
 		return fmt.Errorf("the home folder's skills are every project's: give skills to the agents themselves instead")
 	}
-	for _, t := range everyTarget() {
+	// each path followed once, not once for each pair: every agent's
+	// folder against every project folder name was ~16% of
+	// internal/library's link lookups (#6903)
+	skillsDirs := map[string]string{} // the real path, by the name in dir
+	for _, d := range projectSkillsDirs {
+		skillsDirs[d] = realDir(filepath.Join(dir, filepath.FromSlash(d)))
+	}
+	mcpFiles := map[string]string{}
+	for _, f := range projectMCPFiles {
+		mcpFiles[f.rel] = realDir(filepath.Join(dir, filepath.FromSlash(f.rel)))
+	}
+	targets := everyTarget()
+	for _, t := range targets {
 		if t.Skills == "" {
 			continue
 		}
-		for _, d := range projectSkillsDirs {
-			if realDir(filepath.Join(dir, filepath.FromSlash(d))) == realDir(t.Skills) {
+		r := realDir(t.Skills)
+		for d, real := range skillsDirs {
+			if real == r {
 				return fmt.Errorf("%s in there is %s's own skills folder", d, t.Agent.Name)
 			}
 		}
 	}
-	for _, t := range everyTarget() {
+	for _, t := range targets {
 		if t.MCP == nil {
 			continue
 		}
-		for _, f := range projectMCPFiles {
-			if realDir(filepath.Join(dir, filepath.FromSlash(f.rel))) == realDir(t.MCP.Path) {
-				return fmt.Errorf("%s in there is %s's own MCP file", f.rel, t.Agent.Name)
+		r := realDir(t.MCP.Path)
+		for rel, real := range mcpFiles {
+			if real == r {
+				return fmt.Errorf("%s in there is %s's own MCP file", rel, t.Agent.Name)
 			}
 		}
 	}
@@ -726,6 +741,9 @@ type ProjectView struct {
 	// read-only (#7245)
 	Own     map[string][]OwnResource `json:"own,omitempty"`
 	Missing bool                     `json:"missing,omitempty"` // the folder is gone
+	// DshRoot is where dsh reads project skills when this folder is below
+	// that root, so the page can explain why its local skills don't reach it
+	DshRoot string `json:"dshRoot,omitempty"`
 	// Problems are, by skill ("" for the project's own), what couldn't be done
 	Problems map[string]string `json:"problems,omitempty"`
 }
@@ -784,6 +802,7 @@ func projectViews(l *Library, problems []Problem) []ProjectView {
 			v.Missing = true
 		} else {
 			v.Own = p.ownResources()
+			v.DshRoot = dshProjectRoot(p.Dir)
 		}
 		for _, x := range problems {
 			if x.Agent == p.Dir {

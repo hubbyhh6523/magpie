@@ -151,6 +151,14 @@ func TestQuotaCell(t *testing.T) {
 	if got := provider.StatuslineCard(provider.Quota{Provider: "autoclaw-plugin", Windows: []provider.QuotaSpan{{Name: "积分余额", Display: "1,234 积分", Text: true}, {Name: "5 hours", Used: 40}}}, now); got != "autoclaw-plugin 积分余额 1,234 积分 5h 40%" {
 		t.Fatalf("status line: %q", got)
 	}
+	// a window counted in amounts says its count: a ChatGPT seat's spend
+	// limit in USD (#8431), and a vendor's own display as before
+	if got := quotaCell(quotaSpan{Name: "Spending limit", Used: 12.34, Amount: 12.34, Limit: 100, Unit: "USD"}, now); got != "Spending limit 12% (12.34 / 100 USD)" {
+		t.Fatalf("spend limit: %q", got)
+	}
+	if got := quotaCell(quotaSpan{Name: "Credits", Used: 10, Display: "50 / 500"}, now); got != "Credits 10% (50 / 500)" {
+		t.Fatalf("display: %q", got)
+	}
 	// a wallet's balance is its figure in its unit, not 0% (#3950)
 	bal := 6291.0
 	if got := quotaCell(quotaSpan{Name: "积分", Balance: &bal, Unit: "积分"}, now); got != "积分 6,291 积分 left" {
@@ -264,5 +272,20 @@ func TestAccountRowsChatGPTAPIPlanFromItsTwin(t *testing.T) {
 	}
 	if rows[1].Plan != "plus" || rows[1].Resets != nil {
 		t.Fatalf("the lone row: %+v", rows[1])
+	}
+}
+
+// plugins#1923: a kept window that has reset since its reading says so,
+// never "0%", and the line says the allowance is unknown
+func TestQuotaCellNotReadSince(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.Local)
+	reset := now.Add(-30 * time.Minute)
+	got := quotaCell(quotaSpan{Name: "5 hours", NotReadSince: &reset}, now)
+	if !strings.HasPrefix(got, "5h ") || !strings.Contains(got, "reset Dec 4 11:30, not read since") || strings.Contains(got, "%") {
+		t.Fatalf("%q", got)
+	}
+	asOf := now.Add(-time.Hour)
+	if got := quotaReadingCell(&asOf, nil, []quotaSpan{{Name: "5 hours", NotReadSince: &reset}}); !strings.Contains(got, "current allowance unknown") {
+		t.Fatalf("reading cell: %q", got)
 	}
 }

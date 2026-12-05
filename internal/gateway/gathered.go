@@ -17,8 +17,8 @@ import (
 // so Grok answered without searching, and the response's tools and usage
 // details). A subscription magpie signs in to itself (Codex's ChatGPT
 // backend, Qoder) is translated as before: its own code fits its requests,
-// and no report asks for more. Messages isn't gathered, as its stream has
-// no event that holds the whole reply.
+// and no report asks for more. Remote Messages replies are assembled by
+// gatherMessages from their blocks.
 func gathers(p provider.Provider, proto provider.Protocol, body []byte) bool {
 	return proto == provider.Responses && p.IsPlugin() && p.Account.Stream && !streamOf(body)
 }
@@ -128,7 +128,7 @@ func (g *gathered) finish(w http.ResponseWriter, p provider.Provider, sse bool, 
 		msg := failed
 		switch {
 		case streamErr != "":
-			msg = p.Name + ": " + streamErr
+			msg = nameOnce(p, streamErr)
 		case cut != "":
 			msg = cut
 		case msg == "":

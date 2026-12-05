@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/tidwall/gjson"
 )
 
 // A conversation's socket to the ChatGPT backend is kept between its
@@ -79,11 +78,11 @@ type codexKept struct {
 	fields map[string]string
 	input  []itemSum
 	output []itemSum
-	// sealed says which of output are reasoning items, which a Copilot
-	// turn may come back without: Copilot's reasoning ids are Base64,
-	// + and / in them, and plainItemIDs leaves such reasoning out of the
-	// next turn. Copilot keeps the response's reasoning itself, so a
-	// turn that carries on from it without that item is still a delta.
+	// sealed says which of output are reasoning items, which a turn may
+	// come back without: another API's client keeps no Responses reasoning
+	// item, and Copilot leaves one out whose Base64 id has + or / in it.
+	// The backend keeps the response's reasoning itself, so a turn that
+	// carries on from it without those items is still a delta.
 	sealed  []bool
 	replyID string
 	copilot bool // Copilot's socket (copilotCreate)
@@ -127,7 +126,7 @@ func codexKeepKey(req *http.Request, body []byte) string {
 	sid, tid := req.Header.Get("Session-Id"), req.Header.Get("Thread-Id")
 	if sid == "" && tid == "" {
 		// Codex's prompt_cache_key is its thread's id
-		if sid = gjson.GetBytes(body, "prompt_cache_key").String(); sid == "" {
+		if sid = topGet(body, "prompt_cache_key").String(); sid == "" {
 			return ""
 		}
 	}
@@ -331,7 +330,7 @@ func codexSocketItemBare(v any) any {
 
 // delta is body as its new input after previous_response_id, when s
 // carries on from k's last turn.
-func (k *codexKept) delta(body []byte, s *codexTurnShape) ([]byte, bool) {
+func (k *codexKept) delta(body []byte, s *codexTurnShape, translated bool) ([]byte, bool) {
 	if k.replyID == "" || k.fields == nil || len(s.fields) != len(k.fields) {
 		return nil, false
 	}
@@ -354,12 +353,12 @@ func (k *codexKept) delta(body []byte, s *codexTurnShape) ([]byte, bool) {
 			n++
 			continue
 		}
-		if k.copilot && i < len(k.sealed) && k.sealed[i] {
+		if (translated || k.copilot) && i < len(k.sealed) && k.sealed[i] {
 			continue
 		}
 		return nil, false
 	}
-	in := gjson.GetBytes(body, "input")
+	in := topGet(body, "input")
 	if !in.IsArray() || in.Index <= 0 {
 		return nil, false
 	}
@@ -396,7 +395,7 @@ func withField(body []byte, key string, raw []byte) []byte {
 
 // codexReplyItem is a response.output_item.done frame's item's digest.
 func codexReplyItem(frame []byte) (itemSum, bool) {
-	it := gjson.GetBytes(frame, "item")
+	it := topGet(frame, "item")
 	if !it.IsObject() {
 		return itemSum{}, false
 	}

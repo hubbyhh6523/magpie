@@ -129,16 +129,14 @@ func resetCalls() {
 	callSwept = time.Time{}
 	callGeneration++
 	resetOCCalls()
-	// ZCode's listing and WorkBuddy's gateway ids name another HOME's files
-	// and models.json: a read after a Reset() would otherwise hand back
-	// sources that are not here. Both are stamped, so the stale stamp alone
-	// would miss; clearing them makes a new HOME read its own
+	// ZCode's listing names another HOME's files: a read after a Reset()
+	// would otherwise hand back sources that are not here. It is stamped,
+	// so the stale stamp alone would miss; clearing it makes a new HOME read
+	// its own. WorkBuddy's gateway ids are kept by models.json's path
+	// (filememo), which a new HOME changes.
 	zcCallList.Lock()
 	zcCallList.stamp, zcCallList.files = "", nil
 	zcCallList.Unlock()
-	wbGateway.Lock()
-	wbGateway.byPath = nil
-	wbGateway.Unlock()
 }
 
 func pruneCalls(files []file) {
@@ -205,10 +203,12 @@ func pruneCalls(files []file) {
 	for _, f := range files {
 		shards[hashHead(f.path)+".gob"] = true
 	}
+	// what a file gone on its own held stays in Usage (kept_gone.go)
+	hold := keepGone(root, on, shards)
 	sweepCallPacks(root, on)
 	entries, _ := os.ReadDir(root)
 	for _, e := range entries {
-		if e.IsDir() {
+		if e.IsDir() || hold[e.Name()] {
 			continue
 		}
 		orphan := strings.HasSuffix(e.Name(), ".gob") && !shards[e.Name()] ||
@@ -315,6 +315,7 @@ var lineCallReaders = map[string]lineCallReader{
 	"pi":           {piCallsBegin, readPiCallLine, piCallsKept}, // #1951
 	"raft":         {piCallsBegin, readPiCallLine, piCallsKept},
 	"cindy":        {piCallsBegin, readPiCallLine, piCallsKept},
+	"stepcode":     {piCallsBegin, readPiCallLine, stepcodeCallsKept},
 	"omp":          {piCallsBegin, readPiCallLine, piCallsKept},
 	"grok":         {grokCallsBegin, grokCallLine, grokCallsKept}, // #4423
 	"workbuddy":    {buddyCallsBegin, buddyCallLine, buddyCallsKept},
@@ -614,6 +615,7 @@ type callDiskState struct {
 	PiCwd               string
 	PiSince             time.Time
 	PiProvider, PiModel string
+	PiStepTimes         bool
 	// Grok Build's carry (grokCallCarry), flat: GrokOn when there is one
 	GrokOn    bool
 	GrokSince time.Time
@@ -633,7 +635,7 @@ func diskCallState(s *callFile) callDiskState {
 		d.Dsh, _ = json.Marshal(s.Dsh)
 	}
 	if p := s.Pi; p != nil {
-		d.PiOn, d.PiHeader, d.PiCwd, d.PiSince, d.PiProvider, d.PiModel = true, p.Header, p.Cwd, p.Since, p.Provider, p.Model
+		d.PiOn, d.PiHeader, d.PiCwd, d.PiSince, d.PiProvider, d.PiModel, d.PiStepTimes = true, p.Header, p.Cwd, p.Since, p.Provider, p.Model, p.StepTimes
 	}
 	if g := s.Grok; g != nil {
 		d.GrokOn, d.GrokSince, d.GrokModel, d.GrokAsked = true, g.Since, g.Model, g.Asked
@@ -654,7 +656,7 @@ func (s callDiskState) restore() *callFile {
 		}
 	}
 	if s.PiOn {
-		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel}
+		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel, s.PiStepTimes}
 	}
 	if s.GrokOn {
 		st.Grok = &grokCallCarry{Since: s.GrokSince, Model: s.GrokModel, Asked: s.GrokAsked}
@@ -693,7 +695,17 @@ func (k *frameBuffer) frame() *callFrame {
 	return &k.f
 }
 
-func loadCalls(f file) *callFile {
+func loadCalls(f file) *callFile { return readCallFrames(f, false) }
+
+// loadGoneCalls is what magpie last read of a session file that is gone,
+// by whichever parser read it: nothing reads the file again, so a shard an
+// older callParseVersions wrote is the only record of what it spent, and
+// its numbers beat none (keepGone).
+func loadGoneCalls(f file) *callFile { return readCallFrames(f, true) }
+
+// readCallFrames reads f's cached calls; anyParser takes frames an older
+// parser of f's agent wrote too.
+func readCallFrames(f file, anyParser bool) *callFile {
 	var in io.Reader
 	if sf, err := os.Open(callCachePath(f.path)); err == nil {
 		defer sf.Close()
@@ -737,7 +749,7 @@ func loadCalls(f file) *callFile {
 			return nil
 		}
 		frame := k.frame()
-		if decodeFrame(data, frame) != nil || frame.State.Path != f.path || frame.State.Agent != f.agent || frame.State.Parser != callParseVersions[f.agent] {
+		if decodeFrame(data, frame) != nil || frame.State.Path != f.path || frame.State.Agent != f.agent || !anyParser && frame.State.Parser != callParseVersions[f.agent] {
 			return nil
 		}
 		if st != nil && frame.State.Off < st.Off {

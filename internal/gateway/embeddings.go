@@ -45,7 +45,7 @@ func (s *Server) retrieve(path, operation string) http.HandlerFunc {
 			writeError(w, provider.Chat, 400, "name the model: \"model\" is a magpie model id, as /v1/models lists them")
 			return
 		}
-		s.serveRetrieval(w, r, path, operation, start, asked, &jsonRetrieval{req: req})
+		s.serveRetrieval(w, r, path, operation, start, asked, &jsonRetrieval{req: req, embeds: path == "/embeddings"})
 	}
 }
 
@@ -76,8 +76,13 @@ type countedRetrieval interface {
 	counted(b []byte) Usage
 }
 
-// jsonRetrieval is an embeddings or rerank body: a JSON object.
-type jsonRetrieval struct{ req map[string]json.RawMessage }
+// jsonRetrieval is an embeddings or rerank body: a JSON object. embeds
+// is an embeddings one, which Vertex AI's Gemini embedding models are
+// asked in their own shape (vertex_embeddings.go).
+type jsonRetrieval struct {
+	req    map[string]json.RawMessage
+	embeds bool
+}
 
 func (j *jsonRetrieval) mask(ctx context.Context, w http.ResponseWriter) (http.ResponseWriter, func(), maskHits, string, error) {
 	// masked once, as the settings say: a document a reranker gives back
@@ -105,6 +110,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	usage.Saw(agentOf(r))
 	// a model the user disabled (#1867), or a group of them all
 	if msg, off := idOff(asked); off {
+		msg = toldOff(r, asked, msg)
 		call.Status, call.Error = 403, msg
 		writeError(w, provider.Chat, 403, msg)
 		s.record(call)
@@ -114,6 +120,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	p, model, ok := resolveRetrievalModel(asked, kind)
 	if _, _, isGroup := mediaMembers(asked, kind); ok && !isGroup {
 		if msg, off := modelOff(p, model, asked); off {
+			msg = toldOff(r, asked, msg)
 			call.Status, call.Error = 403, msg
 			writeError(w, provider.Chat, 403, msg)
 			s.record(call)
@@ -121,8 +128,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		}
 	}
 	if !ok {
-		msg := unknownModel(asked, "")
-		if off, isOff := provider.SwitchedOff(asked); isOff {
+		msg := unknownModel(r, asked, "")
+		if off, isOff := provider.SwitchedOff(asked); isOff && nameTold(r, asked) {
 			msg = switchedOff(off, asked)
 		}
 		call.Status, call.Error = 404, msg
@@ -145,7 +152,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 	if isGroup {
 		// a model a pause rule holds for now is left out, as for a chat
 		var paused []provider.Paused
-		if ms, paused = provider.PausedOut(g.Live(), ms, agentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
+		if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
 			msg := pausedError(asked, paused)
 			call.Status, call.Error = 503, msg
 			writeError(w, provider.Chat, 503, msg)
@@ -247,6 +254,7 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		// the record names the try that had it last, not the first
 		// planned (noteMaskedUntil)
 		masked, noted := noteMaskedUntil(r, what, hits, sent, side.id(), tries[0].p.ID, asked)
+		noteRulesAlone(r, hits)
 		side.masked(masked)
 		defer func() { noted(call.Provider, went) }()
 	}
@@ -297,6 +305,8 @@ func (s *Server) serveRetrieval(w http.ResponseWriter, r *http.Request, path, op
 		ctx, cancel := context.WithTimeout(r.Context(), retrieveTimeout)
 		// the headers the user gave the model
 		ctx = provider.WithModel(ctx, c.p.ID, c.model)
+		// asked by its id: a retrieval body never carries an upstream name
+		ctx = provider.WithSentName(ctx, c.p.ID, c.model)
 		// the headers of the vendor's reply passed on (#4145)
 		var heard heardHeaders
 		ctx = withReplySink(ctx, c.p.ID, heard.put)
@@ -457,6 +467,9 @@ func (s *Server) retrieveOpen(ctx context.Context, p provider.Provider, proto pr
 		req.Header.Set("User-Agent", "magpie/"+Version)
 		passOnCaller(ctx, req)
 		passOnUA(req, callerUA(ctx))
+		if err := passOnHold(ctx, req, p); err != nil {
+			return nil, nil, "", http.StatusForbidden, err
+		}
 	}
 	if err := p.Sign(ctx, req, proto, body); err != nil {
 		return nil, nil, "", 502, err

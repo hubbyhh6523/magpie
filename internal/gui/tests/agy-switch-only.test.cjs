@@ -5,13 +5,19 @@
 // provider/switchonly. Ticked, the Agents rows of agy and of the
 // Antigravity app, not connected, say the account agy is signed in to and
 // switch it as Claude Code's row does: login/switch for agy-cli, the line
-// saying it switches accounts only. Unticked, they have no switch: a pick
-// there would move magpie's order alone. In every language, at a narrow
+// saying it switches accounts only. Unticked, the switch is there too
+// (wangmaoning on X couldn't find it), naming no account, since magpie's
+// order isn't agy's sign-in: a pick asks to turn Only switch on, and only
+// then switches. In every language, at a narrow
 // width too, in Chromium and WebKit; no click moves the page. Ticked,
 // Switch agy's account automatically shows under it, off by default, and
 // switching it on posts provider/autoswitch; unticked, it isn't there.
 // A switch it holds back while agy or the app runs is said under it, and
 // a switch refused for the same reason is said in the reader's language.
+// A pick from the rows something running holds back (jimlee0824v2 on X:
+// the turn toast at every switch, in English) is made around the idle
+// Antigravity app or kept for later, said whole in the reader's language;
+// a turn refused elsewhere is said in it too.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -54,6 +60,15 @@ function server(lang, w, posts) {
       posts.push([url.pathname, body]);
       // what fail() answers for a provider.AgyRunning (api.go)
       if (url.pathname === "/api/login/switch" && w.busy) return route.fulfill({ status: 400, json: { error: "quit the Antigravity app, agy (pid 4312) first: …", code: "agy_running", said: K.refusedBoth, pids: "4312", plugin: "" } });
+      // what fail() answers for a provider.AgyTurnError
+      if (url.pathname === "/api/login/switch" && w.turn) return route.fulfill({ status: 400, json: { error: K.turn, code: "agy_turn", said: K.turn } });
+      // a pick held back (provider.AgyPick): made around the app, or later
+      if (url.pathname === "/api/login/switch" && w.pick) {
+        const agyPick = w.pick;
+        w.pick = undefined;
+        if (agyPick.restarted) w.active = body.user;
+        return json({ ...providersOf(w), agyPick });
+      }
       if (url.pathname === "/api/login/switch") w.active = body.user;
       if (url.pathname === "/api/provider/switchonly") w.switchOnly = body.switchOnly;
       if (url.pathname === "/api/provider/autoswitch") w.autoSwitch = body.autoSwitch;
@@ -78,7 +93,18 @@ const K = {
   note: "magpie only switches {agent}'s own sign-in between these accounts; no requests go through magpie.",
   waits: "{from} has used its allowance. magpie signs agy in to {to} once agy and the Antigravity app have quit",
   waitsPlugin: "{from} has used its allowance. magpie signs agy in to {to} when the Antigravity CLI plugin's agy has ended, within ten minutes",
+  offLine: "Not connected · once connected, start it with magpie's command",
+  turnOn: "Turn on",
   refusedBoth: "Quit the Antigravity app and agy (pid {pids}) first: while they run they keep the account they started on and write it back over a switch. Nothing was changed",
+  turn: "agy or the Antigravity app is in the middle of a turn; switch once it has finished",
+  restarted: "agy is now signed in as {user}. The Antigravity app was idle, so magpie quit it and opened it again on this account",
+  notReopened: "agy is now signed in as {user}. magpie quit the Antigravity app, which was idle, but it didn't open again: open it yourself",
+  stillOpen: "The Antigravity app is still open; it may be asking something in its window. magpie signs agy in to {user} once it has quit",
+  pickTurn: "A turn is under way in agy or the Antigravity app. magpie signs agy in to {user} once it has finished",
+  pickAgy: "agy (pid {pids}) is running on its account. magpie signs agy in to {user} once it has quit",
+  pickPlugin: "The Antigravity CLI plugin's agy (pid {plugin}) is still on agy's account. magpie signs agy in to {user} once it has ended, within ten minutes",
+  pickApp: "The Antigravity app is running on agy's account. magpie signs agy in to {user} once it has quit",
+  then: "Then, once it is idle, the Antigravity app is quit and opened again on this account.",
 };
 const row = (id) => `.row.agent[data-id="${id}"]`;
 
@@ -110,7 +136,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         for (const k of Object.values(K)) await tr(k);
         const prow = page.locator(".row.provider", { hasText: "Antigravity CLI" }).first();
         await prow.waitFor({ timeout: 60000 });
-        await prow.click();
+        await prow.click({ timeout: 30000 });
         await page.locator(".editor .acc").first().waitFor();
         const only = page.locator(".editor .accts .switch-only label");
         assert.equal((await only.textContent()).trim(), await tr(K.only, { agent: "agy" }));
@@ -151,7 +177,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         const { page, errors, tr } = await open(engine, lang, width, w, "providers", t);
         const prow = page.locator(".row.provider", { hasText: "Antigravity CLI" }).first();
         await prow.waitFor({ timeout: 60000 });
-        await prow.click();
+        await prow.click({ timeout: 30000 });
         const wait = page.locator(".editor .accts .auto-switch .as-wait");
         await wait.waitFor();
         assert.equal(await wait.textContent(), await tr(K.waits, { from: "work@example.com", to: "home@example.com" }));
@@ -181,7 +207,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.ok(wide <= 0, `the page scrolls sideways by ${wide}px`);
         const top = await scrolled();
         const who = page.locator(`${row("antigravity")} .ag-st button.ag-who`);
-        await who.click();
+        await who.click({ timeout: 30000 });
         const menu = page.locator(".proto-menu");
         await menu.waitFor();
         assert.equal(await menu.locator(".pm-head").textContent(), await tr(K.head));
@@ -195,17 +221,110 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.deepEqual(await scrolled(), top, "the page doesn't move");
         assert.deepEqual(errors, []);
       });
+
+      test(`${engine} ${lang} ${width}px: a pick something running holds back is made later or around the idle app, said whole in the reader's language`, async (t) => {
+        const w = { active: "work@example.com", switchOnly: true };
+        const { page, errors, posts, tr } = await open(engine, lang, width, w, "agents", t);
+        await page.locator(`${row("antigravity")} .ag-st button.ag-who`).waitFor({ timeout: 60000 });
+        const said = async (s, kind) => {
+          await page.waitForFunction((s) => document.querySelector("#status")?.textContent === s, s);
+          const r = await page.evaluate(() => {
+            const e = document.querySelector("#status"), b = e.getBoundingClientRect();
+            return { cls: e.className, l: b.left, r: b.right, t: b.top, b: b.bottom, sw: e.scrollWidth, cw: e.clientWidth, sh: e.scrollHeight, ch: e.clientHeight, vw: innerWidth, vh: innerHeight };
+          });
+          assert.ok(r.cls.split(" ").includes(kind), `${kind}: ${r.cls}`);
+          assert.ok(r.l >= 0 && r.r <= r.vw && r.t >= 0 && r.b <= r.vh, `the line is on screen: ${JSON.stringify(r)}`);
+          assert.ok(r.sw <= r.cw + 1 && r.sh <= r.ch + 1, `the line isn't cut: ${JSON.stringify(r)}`);
+        };
+        const pick = async (user) => {
+          await page.locator(`${row("antigravity")} .ag-st button.ag-who`).click({ timeout: 30000 });
+          const menu = page.locator(".proto-menu");
+          await menu.waitFor();
+          await menu.locator(".pm-item", { hasText: user }).click();
+        };
+        const home = { user: "home@example.com" };
+        // a turn under way: kept, and the rows stay on the account agy is on
+        w.pick = { to: "home@example.com", waiting: true, turn: true, quits: true };
+        await pick("home@example.com");
+        await said(await tr(K.pickTurn, home), "ok");
+        for (const id of ["agy", "antigravity"]) assert.equal(await page.locator(`${row(id)} .ag-who .v`).textContent(), "work@example.com", id);
+        // the app alone, open on agy's account: then it is quit and reopened
+        w.pick = { to: "home@example.com", waiting: true, app: true, quits: true };
+        await pick("home@example.com");
+        await said(`${await tr(K.pickApp, home)} ${await tr(K.then)}`, "ok");
+        // agy and the plugin's agy
+        w.pick = { to: "home@example.com", waiting: true, pids: [4312, 4313], quits: true };
+        await pick("home@example.com");
+        await said(await tr(K.pickAgy, { ...home, pids: "4312, 4313" }), "ok");
+        w.pick = { to: "home@example.com", waiting: true, plugin: [60], quits: true };
+        await pick("home@example.com");
+        await said(await tr(K.pickPlugin, { ...home, plugin: "60" }), "ok");
+        // asked to quit, and still open
+        w.pick = { to: "home@example.com", waiting: true, app: true, stillOpen: true, quits: true };
+        await pick("home@example.com");
+        await said(await tr(K.stillOpen, home), "ok");
+        // the idle app quit, agy switched, the app opened again
+        w.pick = { to: "home@example.com", restarted: true, reopened: true };
+        await pick("home@example.com");
+        await said(await tr(K.restarted, home), "ok");
+        for (const id of ["agy", "antigravity"]) await page.waitForFunction((s) => document.querySelector(s)?.textContent === "home@example.com", `${row(id)} .ag-who .v`);
+        w.pick = { to: "work@example.com", restarted: true };
+        await pick("work@example.com");
+        await said(await tr(K.notReopened, { user: "work@example.com" }), "ok");
+        // a turn refused, on a path that doesn't wait, in the reader's language
+        w.turn = true;
+        await page.evaluate(() => accountAction("login/switch", { agent: "agy-cli", user: "home@example.com" }, ""));
+        await said(await tr(K.turn), "err");
+        assert.equal(posts.filter(([p]) => p === "/api/login/switch").length, 8);
+        assert.deepEqual(errors, []);
+      });
+
+      test(`${engine} ${lang} ${width}px: with Only switch off, agy's rows offer the switch, and a pick turns it on first`, async (t) => {
+        const w = { active: "work@example.com" };
+        const { page, errors, posts, tr, scrolled } = await open(engine, lang, width, w, "agents", t);
+        for (const id of ["agy", "antigravity"]) {
+          const who = page.locator(`${row(id)} .ag-st button.ag-who`);
+          await who.waitFor({ timeout: 60000 });
+          // magpie's first account isn't agy's sign-in: none is named
+          assert.equal(await who.locator(".v").textContent(), await tr(K.head), id);
+          assert.equal(await who.getAttribute("title"), null, id);
+          const b = await who.boundingBox();
+          assert.ok(b.x >= 0 && b.x + b.width <= width, `${id}'s switch fits across ${width}`);
+        }
+        assert.equal(await page.locator(`${row("agy")} .ag-st-t`).textContent(), await tr(K.offLine));
+        const wide = await page.evaluate(() => document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth);
+        assert.ok(wide <= 0, `the page scrolls sideways by ${wide}px`);
+        const top = await scrolled();
+        const pick = async () => {
+          await page.locator(`${row("antigravity")} .ag-st button.ag-who`).click({ timeout: 30000 });
+          const menu = page.locator(".proto-menu");
+          await menu.waitFor();
+          assert.equal(await menu.locator(".pm-head").textContent(), await tr(K.head));
+          assert.deepEqual(await menu.locator(".pm-item .pm-name").allTextContents(), ["work@example.com", "home@example.com", await tr(K.only, { agent: "agy" }), await tr(K.manage)]);
+          await menu.locator(".pm-item", { hasText: "home@example.com" }).click();
+          const ask = page.locator("dialog.action-confirm");
+          await ask.waitFor();
+          assert.equal(await ask.locator("h2").textContent(), await tr(K.only, { agent: "agy" }));
+          assert.equal(await ask.locator("p").textContent(), await tr(K.tip));
+          assert.equal((await ask.locator("button.primary").textContent()).trim(), await tr(K.turnOn));
+          const ab = await ask.boundingBox();
+          assert.ok(ab.x >= 0 && ab.x + ab.width <= width, `the question fits across ${width}`);
+          return ask;
+        };
+        // Cancel: nothing posted, nothing switched
+        let ask = await pick();
+        await ask.locator("button", { hasText: await tr("Cancel") }).click();
+        await ask.waitFor({ state: "detached" });
+        assert.deepEqual(posts, []);
+        // Turn on: Only switch first, then agy's sign-in
+        ask = await pick();
+        await ask.locator("button.primary").click();
+        await page.waitForFunction(() => document.querySelector('.row.agent[data-id="agy"] .ag-who .v')?.textContent === "home@example.com");
+        assert.deepEqual(posts, [["/api/provider/switchonly", { id: "agy-cli", switchOnly: true }], ["/api/login/switch", { agent: "agy-cli", user: "home@example.com" }]]);
+        for (const id of ["agy", "antigravity"]) assert.equal(await page.locator(`${row(id)} .ag-st-t`).textContent(), await tr(K.onlyLine), id);
+        assert.deepEqual(await scrolled(), top, "the page doesn't move");
+        assert.deepEqual(errors, []);
+      });
     }
   }
-
-  test(`${engine}: with Only switch off, agy's rows have no account switch`, async (t) => {
-    const { page, errors } = await open(engine, "en", 1100, { active: "work@example.com" }, "agents", t);
-    await page.locator(`${row("antigravity")} .ag-st`).waitFor({ timeout: 60000 });
-    // the rows are drawn again once the providers are read: two frames on
-    await page.waitForResponse((r) => r.url().endsWith("/api/providers")).catch(() => {});
-    await page.evaluate(() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok))));
-    assert.equal(await page.locator(`${row("agy")} .ag-who`).count(), 0);
-    assert.equal(await page.locator(`${row("antigravity")} .ag-who`).count(), 0);
-    assert.deepEqual(errors, []);
-  });
 }

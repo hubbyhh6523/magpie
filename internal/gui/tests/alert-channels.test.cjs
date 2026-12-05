@@ -16,6 +16,8 @@ const { watchSettingsReads, settingsDrawn, reach } = require("./reader.cjs");
 
 const assets = path.resolve(__dirname, "../assets");
 const TOKEN = "7123456789:AAHfakeTokenForTestsOnly_abcdefghij";
+// the browser's zone, sent with the daily time (plugins#1346)
+const ZONE = "Europe/Berlin";
 const HOOK = "https://discord.com/api/webhooks/1311234567890123456/fakeWebhookTokenForTestsOnly-abcdefghijklmnop";
 
 function server(lang, posts) {
@@ -82,7 +84,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     for (const width of [900, 380]) {
       test(`${engine} ${lang} ${width}px: Telegram and Discord are set, tried and removed beside Bark`, async (t) => {
         const browser = await (engine === "webkit" ? webkit.launch() : chromium.launch({ channel: "chromium" }));
-        const page = await (await browser.newContext({ viewport: { width, height: 700 }, reducedMotion: "reduce" })).newPage();
+        const page = await (await browser.newContext({ viewport: { width, height: 700 }, reducedMotion: "reduce", timezoneId: ZONE })).newPage();
         t.after(async () => {
           if (process.env.ARTIFACT_DIR) {
             await fs.mkdir(process.env.ARTIFACT_DIR, { recursive: true });
@@ -126,6 +128,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(posts.length, 0, "saved with no chat");
         assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.type), "text", "the empty chat is asked for");
         await chat.fill("123456789");
+        await page.evaluate(() => window.barkPaint(prefs));
+        assert.ok(await chat.evaluate((i) => i === document.activeElement), "settings repaint keeps the chat ID focused");
+        // Bark's own row, not set, keeps its device key the same way
+        const barkKey = page.locator("#barkBox .bark-key-input");
+        await barkKey.fill("devkey");
+        await page.evaluate(() => window.barkPaint(prefs));
+        assert.ok(await barkKey.evaluate((i) => i === document.activeElement && i.value === "devkey"), "settings repaint keeps Bark's device key focused");
+        await barkKey.fill("");
         await chat.press("Enter");
         assert.deepEqual(await posted(1), { path: "channels", telegramToken: TOKEN, telegramChat: "123456789" });
 
@@ -140,7 +150,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await page.locator("#barkDailyRow").waitFor({ state: "visible" });
         assert.equal((await page.locator("#barkDailyRow .name").textContent()).trim(), w.daily);
         await page.locator("#barkDailySegs .opt").nth(1).click();
-        assert.deepEqual(await posted(2), { path: "bark", daily: "21:00" });
+        assert.deepEqual(await posted(2), { path: "bark", daily: "21:00", zone: ZONE });
         await page.locator("#barkDailySegs input.at").waitFor();
 
         await page.locator("#telegramBox .bark-test").click();

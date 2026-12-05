@@ -24,22 +24,22 @@ var settingFields = []string{
 	// models
 	"ListOff", "Models", "NoModels", "BestInFamily", "FreeOnly", "PickedFrom", "Delisted", "DelistedAt",
 	"RefreshEvery", "AutoInclude", "Unlisted", "HiddenDrawers", "HiddenVideomakers", "Contexts", "Family",
-	"AccountModels", "AccountModelsAll",
+	"AccountModels", "AccountModelsAll", "AccountModelsSeen",
 	// on or off
 	"Off",
 	// routing
 	"Fallback", "Routing", "Sink", "UseFirst", "NoStandIn", "Affinity", "AgentAccounts",
 	// limits and rests
 	"MaxConcurrency", "MaxAccounts", "AccountConcurrency", "AccountWeights", "QueueLimit", "QueueWait",
-	"FirstToken", "MaxRPM", "MaxImages", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff",
+	"FirstToken", "MaxRPM", "MaxSessions", "MaxImages", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff",
 	"AccountCaps", "AccountWindowCaps", "AccountWindowAmounts", "CapStop", "CapCareful", "KeySpendCaps",
 	// prices and balances
 	"PriceRate", "CountFree", "Billing", "RateWindows", "KeyOwnBalances", "KeyPriceRates", "TopUpRate",
-	"RateReadHours", "KeyRateFactors", "BalanceURL", "BalancePath", "BalanceMethod", "NoBalanceProbe", "BalanceToken",
+	"RateReadHours", "KeyRateFactors", "EndpointPriceRates", "BalanceURL", "BalancePath", "BalanceMethod", "QuotaGroups", "NoBalanceProbe", "BalanceToken",
 	"KeyBalanceAuth",
 	// requests
-	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff",
-	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "Patience",
+	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff", "Flex",
+	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "StreamOff", "Patience",
 	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted",
 	// the connection
 	"InsecureTLS", "HTTP1", "Resolve", "Proxy", "AccountProxies",

@@ -182,6 +182,7 @@ const (
 var cliForRoute = map[string]string{
 	"GET /api/claude/screens":              "magpie claude-code screen",
 	"GET /api/agent-models/{id}":           "magpie models",
+	"POST /api/agents/uninstall/{id}":      "magpie agents uninstall",
 	"GET /api/settings":                    "magpie settings list",
 	"POST /api/settings":                   "magpie settings set",
 	"POST /api/settings/account-discovery": "magpie accounts discovery",
@@ -210,6 +211,7 @@ var cliForRoute = map[string]string{
 	"POST /api/settings/https/ca":          "magpie https ca",
 	"POST /api/settings/https/import":      "magpie https import",
 	"POST /api/settings/https/remove":      "magpie https remove",
+	"POST /api/settings/https/trust":       "magpie https trust",
 	"POST /api/settings/mtls":              "magpie mtls on",
 	"POST /api/settings/mtls/issue":        "magpie mtls issue",
 	"POST /api/settings/mtls/revoke":       "magpie mtls revoke",
@@ -231,8 +233,10 @@ var cliForRoute = map[string]string{
 	"GET /api/usage":                       "magpie usage",
 	"GET /api/usage/quotas":                "magpie quota",
 	"GET /api/usage/quotas/history":        "magpie quota history",
+	"POST /api/usage/plugin-action":        "magpie quota action",
 	"GET /api/usage/requests.csv":          "magpie usage --csv",
 	"POST /api/usage/workbuddy-checkin":    "magpie accounts checkin",
+	"POST /api/agents/signin/{id}":         "magpie accounts signin",
 	"POST /api/settings/agent-compact":     "magpie model compact",
 	"POST /api/settings/agent-compact-pct": "magpie model compact-pct",
 	"POST /api/settings/agent-contexts":    "magpie model window",
@@ -325,8 +329,12 @@ var notYet = map[string]string{
 	"POST /api/settings/log/reveal":              W,  // api.go
 	"POST /api/settings/minimax-checkin":         S2, // api.go
 	"POST /api/settings/panel-shortcut":          W,  // api.go
+	"POST /api/settings/page-reader":             S2, // api.go
+	"POST /api/settings/panel-art":               W,  // api.go: the tray panel's Artifacts tab, turned off from the tab's menu
 	"POST /api/settings/plain-names":             S2, // api.go
 	"POST /api/settings/plugin-checkin":          S2, // api.go
+	"POST /api/settings/relay-checkin":           S2, // api.go
+	"POST /api/settings/checkin-at":              S2, // api.go
 	"POST /api/settings/plugin-option":           S2, // api.go
 	"POST /api/settings/port":                    S2, // api.go
 	"POST /api/settings/qoder-checkin":           S2, // api.go
@@ -338,6 +346,7 @@ var notYet = map[string]string{
 	"POST /api/settings/redact-rule":             S2, // api.go
 	"POST /api/settings/redact-rules":            S2, // api.go
 	"POST /api/settings/reveal":                  W,  // api.go
+	"POST /api/settings/savings":                 S2, // api.go: what the routing groups saved, also turned off from a small card's ×
 	"POST /api/settings/search-all":              S2, // api.go
 	"POST /api/settings/search-keys":             S2, // api.go
 	"POST /api/settings/search-quota":            S2, // api.go
@@ -362,6 +371,7 @@ var notYet = map[string]string{
 	"GET /api/plugins/builtin":                   P,  // builtins.go
 	"POST /api/plugins/builtin":                  P,  // builtins.go
 	"GET /api/catalog/models":                    P,  // catalog_models.go: the model editor's Same as picker
+	"GET /api/openrouter/endpoints":              P,  // openrouter_upstream.go: the model editor's Upstream menu
 	"GET /api/library/browser":                   L,  // browser.go
 	"POST /api/library/browser/setup":            L,  // browser.go
 	"POST /api/library/browser/drag":             L,  // browser.go
@@ -382,6 +392,11 @@ var notYet = map[string]string{
 	"POST /api/gateway/pause":                    A,  // gatewaypause.go
 	"POST /api/gateway/restart":                  A,  // gateway_takeover.go
 	"POST /api/gateway/take-over":                A,  // gateway_takeover.go
+	"GET /api/groups/savings":                    U,  // group_savings.go: what each group's routing saved in 7 days, on its Routing card
+	"POST /api/groups/draft":                     W,  // group_draft.go: Smart create's draft, shown with its routing preview and saved only on Allow; `magpie group` saves one
+	"GET /api/groups/draft":                      W,  // group_draft.go: how far a Smart create draft under way has got, polled while it waits
+	"GET /api/groups/saved":                      U,  // group_savings.go: what every group saved over a period, in the sidebar, the tray panel and over the Routing groups page
+	"GET /api/groups/saved/proof":                U,  // group_savings.go: how one group's saved figure was worked out, unfolded under its row on the Routing groups page
 	"GET /api/importapps":                        P,  // importapps.go
 	"GET /api/importapps/discovery":              P,  // importapps.go
 	"POST /api/importapps":                       P,  // importapps.go
@@ -394,11 +409,13 @@ var notYet = map[string]string{
 	"GET /api/masking/value":                     U,  // masking.go
 	"POST /api/masking/allow":                    S2, // masking.go
 	"POST /api/masking/clear":                    U,  // masking.go
+	"POST /api/masking/import":                   S2, // masking.go
 	"POST /api/masking/preview":                  U,  // masking.go
 	"POST /api/masking/values":                   U,  // masking.go
 	"GET /api/library/bili":                      L,  // library.go
 	"GET /api/library/bili/settings":             L,  // library.go
 	"GET /api/library/icon":                      W,  // library.go
+	"GET /api/library/mcp-icon/{name}":           W,  // library.go
 	"GET /api/library/market/servers":            L,  // library.go
 	"GET /api/library/market/skills":             L,  // library.go
 	"GET /api/library/market/pi":                 L,  // library.go
@@ -407,12 +424,20 @@ var notYet = map[string]string{
 	"GET /api/library/mcp-signin/{id}":           L,  // library.go
 	"GET /api/library/pi":                        L,  // library.go
 	"GET /api/library/rtk":                       L,  // library.go
+	"GET /api/library/share/state":               L,  // library_share.go: what is shared from here; the market has no command yet
 	"GET /api/library/skill":                     L,  // library.go
+	"GET /api/library/check/skills":              L,  // library.go: the skill check's findings; no command yet
 	"POST /api/library/bili":                     L,  // library.go
 	"POST /api/library/bili/install":             L,  // library.go
 	"POST /api/library/bili/settings":            L,  // library.go
+	"POST /api/library/bili/update":              L,  // library.go
 	"POST /api/library/market/about":             L,  // library.go
+	"POST /api/library/check/market":             L,  // library.go: a market skill's check before it is added
+	"GET /api/library/check/servers":             L,  // library.go: the MCP server check's findings; no command yet
+	"POST /api/library/check/market-server":      L,  // library.go: a market MCP server's check before it is added
+	"POST /api/library/market/translate":         L,  // library.go: Discover's descriptions in the GUI's language
 	"POST /api/library/mcp-account":              L,  // library.go
+	"POST /api/library/mcp-icon":                 W,  // library.go: the picture comes from the window's file picker
 	"POST /api/library/mcp-signin":               L,  // library.go
 	"POST /api/library/mcp-signin/{id}/callback": L,  // library.go: the pasted callback URL finishes a sign-in whose loopback the browser can't reach
 	"POST /api/library/mcp-signin/{id}/cancel":   L,  // library.go
@@ -429,8 +454,12 @@ var notYet = map[string]string{
 	"POST /api/library/rtk/install":              L,  // library.go
 	"POST /api/library/rtk/path":                 L,  // library.go
 	"POST /api/library/rtk/upgrade":              L,  // library.go
+	"POST /api/library/share/{action}":           L,  // library_share.go: share, unshare, the market and likes; no command yet
 	"POST /api/library/skills/check":             L,  // library.go
+	"POST /api/library/plugins/check":            L,  // library.go: which plugins changed at their sources, for the page's Update available
 	"POST /api/library/skills/probe":             L,  // library.go
+	"GET /api/library/download":                  W,  // library.go: the bar of a download the window started
+	"POST /api/library/download/cancel":          W,  // library.go: that bar's x
 	"POST /api/library/plugins/probe":            L,  // library.go
 	"POST /api/library/subagents/probe":          L,  // library.go
 	"POST /api/library/commands/probe":           L,  // library.go
@@ -447,6 +476,8 @@ var notYet = map[string]string{
 	"POST /api/memory/promote":                   L,  // memory.go
 	"POST /api/memory/skill":                     L,  // memory.go
 	"POST /api/memory/decline":                   L,  // memory.go
+	"GET /api/memory/claudemem":                  L,  // memory_claudemem.go
+	"POST /api/memory/claudemem":                 L,  // memory_claudemem.go
 	"POST /api/memory/dream":                     L,  // memory_distill.go
 	"POST /api/memory/dream/run":                 L,  // memory_distill.go
 	"POST /api/memory/dream/undo":                L,  // memory_distill.go
@@ -454,10 +485,12 @@ var notYet = map[string]string{
 	"GET /api/plugin-pages":                      W,  // pluginpage.go
 	"GET /api/plugin-panels":                     W,  // pluginpage.go
 	"POST /api/plugin-pages/image":               W,  // pageimage.go
+	"POST /api/image":                            W,  // pageimage.go: the window's own pictures (Routing's savings card)
 	"POST /api/plugin-pages/arrange":             W,  // pluginpage.go: the sidebar's order of plugin pages, dragged
 	"POST /api/plugin-pages/options":             W,  // pluginpage.go
 	"POST /api/plugin-pages/read":                W,  // pluginpage.go
 	"GET /api/plugins/agents":                    P,  // plugins.go
+	"GET /api/plugins/changes":                   P,  // plugins.go: each version's notes (plugins#1736)
 	"GET /api/plugins/git":                       P,  // plugins.go
 	"GET /api/plugins/github":                    P,  // plugins.go
 	"GET /api/plugins/listings":                  P,  // plugins.go
@@ -504,6 +537,10 @@ var notYet = map[string]string{
 	"POST /api/qianwen/{id}/signin":              P,  // providers.go
 	"POST /api/qianwen/{id}/signin/cancel":       P,  // providers.go
 	"POST /api/qianwen/{id}/signout":             P,  // providers.go
+	"POST /api/opencode/signin":                  P,  // providers.go
+	"GET /api/opencode/signin":                   P,  // providers.go
+	"POST /api/opencode/signin/cancel":           P,  // providers.go
+	"POST /api/opencode/signout":                 P,  // providers.go
 	"POST /api/mistral/signin":                   P,  // providers.go
 	"GET /api/mistral/signin/{id}":               P,  // providers.go
 	"POST /api/mistral/signin/{id}/cancel":       P,  // providers.go
@@ -555,6 +592,7 @@ var notYet = map[string]string{
 	"POST /api/usage/deleted":                    U,  // usage.go
 	"POST /api/usage/minimax-checkin":            U,  // usage.go
 	"POST /api/usage/plugin-checkin":             U,  // usage.go
+	"POST /api/usage/relay-checkin":              U,  // usage.go
 	"POST /api/usage/qoder-checkin":              U,  // usage.go
 	"POST /api/usage/quotas/refresh":             U,  // usage.go
 	"POST /api/usage/requests/export":            U,  // usage.go

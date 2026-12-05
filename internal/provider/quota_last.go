@@ -98,6 +98,9 @@ func keepLast(q SubscriptionQuota, user string) SubscriptionQuota {
 		e.Q.AsOf = nil
 		e.Q.ReadDeferred = false
 		e.Q.ReadError = ""
+		// a stand-in for a failed reading shows no plugin card actions:
+		// the plugin names them again on its next reading
+		e.Q.Actions = nil
 		if c.m == nil {
 			c.m = map[string]lastQuota{}
 		}
@@ -155,7 +158,7 @@ func hadReading(provider, user string) bool {
 // vendor's HTTP call, so its error carries errNotAsked wrapped: "Get
 // \"https://…\": not read yet: …".
 func readDeferred(err string) bool {
-	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone} {
+	for _, e := range []error{errNotAsked, errClaudeNotAsked, errClaudeSaved, errLeftAlone, errAgyNotAsked} {
 		if strings.Contains(err, e.Error()) {
 			return true
 		}
@@ -183,7 +186,7 @@ func (c *lastQuotasT) reading(key string) (SubscriptionQuota, bool) {
 		if holdEnded(out, time.Time{}, now) {
 			out.Held = false
 		}
-		out.Windows = elapsed(out.Windows, now)
+		out.Windows = elapsed(out.Windows, *out.AsOf, now)
 	}
 	return out, ok
 }

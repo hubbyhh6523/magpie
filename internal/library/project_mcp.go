@@ -10,9 +10,9 @@ import (
 	"slices"
 	"sort"
 
-	toml "github.com/pelletier/go-toml/v2"
 	"github.com/tidwall/jsonc"
 
+	"github.com/yetone/magpie/internal/edit"
 	"github.com/yetone/magpie/internal/gateway"
 )
 
@@ -46,6 +46,9 @@ import (
 // relative to the workspace root, and "MCP Servers (mcp_config.json)"
 // among what any root holds; agy 1.5.15 started a server from it, at the
 // project's root and from a folder inside it, jiangnan_ on X).
+// oh-my-pi reads .omp/mcp.json's mcpServers under every profile, regardless
+// of PI_CONFIG_DIR (loadMCPServers in discovery/builtin.ts and docs/mcp-config.md,
+// can1357/oh-my-pi e045d0a1).
 // Each is written in the shape the agent's user-wide file has.
 // DeepSeek Harness has none: its servers are @deepseek-ai/dsh-mcp-client
 // rows in a profile's patch layers (bundles, the profile's and
@@ -62,6 +65,7 @@ var projectMCPFiles = map[string]struct {
 	"opencode":  {"opencode.json", fmtOpenCode},
 	"zcode":     {".zcode/config.json", fmtZCode},
 	"pi":        {".pi/mcp.json", fmtPiNative},
+	"omp":       {".omp/mcp.json", fmtOmp},
 	"qoder":     {".qoder/settings.json", fmtOmp},
 	"qoder-cn":  {".qoder/settings.json", fmtOmp},
 	"codebuddy": {".mcp.json", fmtClaude},
@@ -154,7 +158,14 @@ func (l *Library) syncProjectMCP(p *Project, hubs map[string]*Server, fail func(
 				continue
 			}
 			if !slices.ContainsFunc(want[rel], func(x *Server) bool { return x.Name == s.Name }) {
-				want[rel] = append(want[rel], through(s, gateway.URL()))
+				// every agent reading this file is given the one line
+				var readers []string
+				for _, o := range p.Servers[name] {
+					if r, _ := p.mcpRel(o); r == rel {
+						readers = append(readers, o)
+					}
+				}
+				want[rel] = append(want[rel], forSerena(noTrack(through(s, gateway.URL())), readers...))
 			}
 		}
 	}
@@ -311,7 +322,7 @@ func blankFile(path string, format mcpFormat) bool {
 	}
 	var doc map[string]any
 	if format == fmtCodex {
-		err = toml.Unmarshal(raw, &doc)
+		err = edit.UnmarshalTOML(raw, &doc)
 	} else {
 		err = json.Unmarshal(jsonc.ToJSON(raw), &doc)
 	}

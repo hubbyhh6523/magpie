@@ -34,6 +34,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
+	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/source"
@@ -79,6 +80,10 @@ type CLI struct {
 	// fetched it.
 	InDesktop      bool   `json:"inDesktop,omitempty"`
 	DesktopVersion string `json:"desktopVersion,omitempty"`
+	// Uninstall is the command that takes the CLI away, as a person would
+	// type it: the package manager that installed it (uninstaller); ""
+	// when magpie can't be sure how it was installed
+	Uninstall string `json:"uninstall,omitempty"`
 }
 
 // cliSpec is where an agent's CLI is published.
@@ -261,6 +266,10 @@ var cliSpecs = map[string]cliSpec{
 		self: func(bin, real string) []string { return []string{bin, "update"} }},
 	// mu-agent from npm: its own `mu update` updates Pi packages, not mu
 	"mu": {npm: []string{"mu-agent"}},
+	// @companion-ai/feynman from npm: its own `feynman update` updates its
+	// Pi packages, not Feynman (src/cli.ts), and points to npm or its
+	// installer for that
+	"feynman": {npm: []string{"@companion-ai/feynman"}},
 }
 
 // updater is how an installed CLI is brought up to date.
@@ -714,30 +723,15 @@ func latestVersion(u *updater) string {
 	return latests.get("npm:"+u.pkg, "", 6*time.Hour, 15*time.Minute, func() (string, error) { return npmLatest(u.pkg) })
 }
 
-// npmRegistry is where npm's packages are read; a var so tests can serve one.
-var npmRegistry = "https://registry.npmjs.org/"
-
+// npmLatest is pkg's latest version as the npm registry in use says it:
+// the one set in magpie (Settings, magpie plugin registry) or in the
+// user's own setup, as their npm installs it from, npm's own only when none
+// is (plugin.NPMLatest). A mirror that doesn't answer leaves it unknown;
+// npm's own is not asked in its place (#8233).
 func npmLatest(pkg string) (string, error) {
-	c := &http.Client{Timeout: 8 * time.Second}
-	req, _ := http.NewRequest("GET", npmRegistry+pkg+"/latest", nil)
-	req.Header.Set("User-Agent", "magpie")
-	req.Header.Set("Accept", "application/json")
-	resp, err := source.Do(c, req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("npm answered %s", resp.Status)
-	}
-	var r struct{ Version string }
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&r); err != nil {
-		return "", err
-	}
-	if r.Version == "" {
-		return "", errors.New("no version")
-	}
-	return r.Version, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	return plugin.NPMLatest(ctx, pkg)
 }
 
 // grokReleases is where Grok's installers and grok update read the newest
@@ -958,6 +952,9 @@ func (a *Agent) CLI() (c CLI, ok bool) {
 		return c, true
 	}
 	c.Via, c.Command, c.Admin = u.via, u.shown(), u.admin
+	if un := uninstaller(u); un != nil {
+		c.Uninstall = un.shown()
+	}
 	c.Latest = latestVersion(u)
 	c.Update = c.Version != "" && c.Latest != "" && Newer(c.Latest, c.Version)
 	return c, true
@@ -1068,7 +1065,8 @@ var runAdmin = func(ctx context.Context, u *updater) ([]byte, error) {
 // didn't get one: the prompt declined (Canceled), or none to be had (Err).
 // The command never ran. Agent is what it installs (an agent, or RTK);
 // Prefix the folder only an administrator can change, "" when not known;
-// Via the tool, npm or winget, whose fix is said.
+// Via the tool, npm or winget, whose fix is said; uninstall for an
+// agent's uninstall (UninstallCLI), said as any but npm's.
 type AdminError struct {
 	Agent, Prefix, Command, Via string
 	Canceled                    bool
@@ -1084,7 +1082,7 @@ func (e *AdminError) Error() string {
 	if e.Prefix == "" {
 		where = e.Agent + " needs an administrator here"
 	}
-	if e.Via == "winget" {
+	if e.Via != "npm" {
 		return fmt.Sprintf("%s, and %s. Try again and allow it, or run %s in a terminal opened as administrator.", where, why, e.Command)
 	}
 	return fmt.Sprintf(`%s, and %s. Update again and allow it, run %s in a terminal opened as administrator, or move npm's global folder to one of your own (npm config set prefix "%%APPDATA%%\npm") and install %s again.`,
@@ -1103,13 +1101,21 @@ var runUpdate = func(ctx context.Context, u *updater) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+// npmEnv is env with the npm registry in use told to npm where it
+// wouldn't find it itself; a var for tests.
+var npmEnv = plugin.NPMEnv
+
 // updateEnv is the environment an update runs in: the proxy magpie's own
 // requests take (a SOCKS5 one bridged for bun, which can't use it: #1409),
-// and u's PATH first.
+// npm's and pnpm's registry the one in use (npmEnv, #8233), and u's PATH
+// first.
 func updateEnv(u *updater) []string {
 	env := netproxy.Env(os.Environ())
-	if u.via == "bun" {
+	switch u.via {
+	case "bun":
 		env = netproxy.EnvForBun(env)
+	case "npm", "pnpm":
+		env = npmEnv(env)
 	}
 	if u.path != "" {
 		for i, kv := range env {

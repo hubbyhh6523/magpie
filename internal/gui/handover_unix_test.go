@@ -52,6 +52,8 @@ func TestHandoverSuccessor(t *testing.T) {
 // as the app does, to restart; what it set is put back after.
 func handoverSandbox(t *testing.T, up string) *gateway.Server {
 	t.Helper()
+	resetReaching()
+	t.Cleanup(resetReaching)
 	if err := provider.Save(provider.Provider{ID: "plan", Name: "Plan", Key: "upstream", Chat: up + "/v1", Models: []string{"m1"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -117,19 +119,29 @@ func slowUpstream(t *testing.T, release <-chan struct{}) *httptest.Server {
 	return up
 }
 
-// servedByPid is the pid of the magpie answering at addr, 0 when none.
+// servedByPid is the pid of the magpie answering at addr within 2s, 0
+// when none: for a poll. A check that something answers uses answeredBy.
 func servedByPid(addr string) int {
-	c := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	pid, _ := answeredBy(addr, 2*time.Second)
+	return pid
+}
+
+// answeredBy is the pid that answers GET / on addr, or why none did within
+// wait.
+func answeredBy(addr string, wait time.Duration) (int, error) {
+	c := &http.Client{Timeout: wait, Transport: &http.Transport{DisableKeepAlives: true}}
 	r, err := c.Get("http://" + addr + "/")
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	defer r.Body.Close()
 	var info struct {
 		Pid int `json:"pid"`
 	}
-	json.NewDecoder(r.Body).Decode(&info)
-	return info.Pid
+	if err := json.NewDecoder(r.Body).Decode(&info); err != nil {
+		return 0, err
+	}
+	return info.Pid, nil
 }
 
 // xuanwo on X: a restart to update on a Mac or Linux hands the gateway to
@@ -210,8 +222,18 @@ func TestRestartHandsTheGatewayOver(t *testing.T) {
 		}
 	}()
 
+	// a loop that reaches other computers (#8280)
+	var loop aLoop
+	keepReaching(loop.run)
+	waitFor(t, "the loop never ran", func() bool { return loop.running.Load() == 1 })
+
 	if !beginHandover("", startExe, false, "", false) {
 		t.Fatal("the restart didn't hand over")
+	}
+	// ended as the handover begins, from the copy the update moved aside,
+	// not once the new one has taken the gateway
+	if ctx := *loop.ctx.Load(); ctx.Err() == nil {
+		t.Fatal("a loop reaching other computers runs on into the handover")
 	}
 	quit := make(chan struct{})
 	leave(func() { close(quit) })
@@ -233,9 +255,15 @@ func TestRestartHandsTheGatewayOver(t *testing.T) {
 		t.Fatal("quit with a reply streaming")
 	case <-time.After(3 * time.Second):
 	}
+	// an answer is waited for: a busy CI runner kept one past the 2s the
+	// polls above give, and that read as "reached pid 0" (#8419)
 	for range 5 {
-		if pid := servedByPid(addr); pid != child.Process.Pid {
-			t.Fatalf("a request after the handover reached pid %d", pid)
+		pid, err := answeredBy(addr, 30*time.Second)
+		if err != nil {
+			t.Fatalf("a request after the handover got no answer: %v", err)
+		}
+		if pid != child.Process.Pid {
+			t.Fatalf("a request after the handover reached pid %d, not the new magpie's %d", pid, child.Process.Pid)
 		}
 	}
 	stop()
@@ -303,8 +331,8 @@ func TestHandoverNotMadeRestartsAsBeforeOnceIdle(t *testing.T) {
 			if relaunched.Load() {
 				t.Fatal("restarted with a reply streaming")
 			}
-			if servedByPid(gw.Addr()) != os.Getpid() {
-				t.Fatal("the gateway isn't this one's while the restart waits")
+			if pid, err := answeredBy(gw.Addr(), 30*time.Second); pid != os.Getpid() {
+				t.Fatalf("the gateway isn't this one's while the restart waits: pid %d, %v", pid, err)
 			}
 			release <- struct{}{}
 			rest, err := io.ReadAll(stream)

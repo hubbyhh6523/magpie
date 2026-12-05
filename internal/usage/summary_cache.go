@@ -116,6 +116,22 @@ func topOf(s Summary, n int) Summary {
 	return s
 }
 
+// CloneSummary is s with slices of its own, for a cache that hands one
+// summary to several readers, each of whom owns what it is given.
+func CloneSummary(s Summary) Summary { return cloneSummary(s) }
+
+// SummaryStateKey is what a summary of a period read in zone (nil, this
+// computer's) depends on besides the log: settings (the user's clears
+// among them), providers, prices, the catalog, the usage names, the
+// agents counted, the day and the zone. A cache that keeps a summary
+// while the log grows keys on it, so no other change waits behind it.
+func SummaryStateKey(zone *time.Location) string {
+	if zone == nil {
+		zone = Zone("")
+	}
+	return usagePriceCacheKey(Clock().In(zone))
+}
+
 // The exported result remains owned by its caller.
 func cloneSummary(s Summary) Summary {
 	s.Series = slices.Clone(s.Series)
@@ -140,16 +156,14 @@ func usagePriceCacheKey(now time.Time) string {
 	st := settings.Load()
 	prices, _ := json.Marshal(st.ModelPrices)
 	aliases := provider.UsageRenames().Key()
-	// and the names models' usage is counted under, which the groups key on
-	fmt.Fprint(h, string(prices), string(aliases), provider.UsageNamesKey())
-	for _, current := range provider.All() {
-		fmt.Fprintf(h, "%q:%q:%v:%t:%t:%t;", current.ID, current.Where(), current.Catalogs(), current.IsPlugin(), current.Account == nil, current.Key != "")
-		if current.Account != nil {
-			// a plan prices calls too: Codex's auto-review is free on a
-			// paid ChatGPT plan only (provider.ChatGPTReviewFree)
-			fmt.Fprintf(h, "%q;", current.Account.Plan)
-		}
-		fmt.Fprint(h, liveListKey(current.ID))
+	// the providers, their plans and the names models' usage is counted
+	// under (which the groups key on), kept while nothing they come from
+	// changed: built at each Usage poll, they were a fifth of what a page
+	// left open allocated
+	providers, ids := provider.UsagePriceKey()
+	fmt.Fprint(h, string(prices), string(aliases), providers)
+	for _, id := range ids {
+		fmt.Fprint(h, liveListKey(id))
 	}
 	meta += fmt.Sprintf("|%x", h.Sum(nil))
 	// and the clients the user counts as agents (#1958)

@@ -45,6 +45,11 @@ func ParseSocket(v string) (string, bool) {
 // (SocketRelay): one that refuses the socket is spoken HTTP for hours,
 // and a delta it doesn't answer as one is sent whole.
 func (p Provider) SocketMode() string {
+	if p.AsksWhole() {
+		// its replies are asked whole (StreamOff), which the socket never
+		// gives
+		return ""
+	}
 	switch p.Socket {
 	case SocketOff:
 		return ""
@@ -79,9 +84,10 @@ func openAIHost(host string) bool {
 
 // TakesSocket says p can have its turns go over the Responses WebSocket
 // (Socket): a provider of a key with a Responses URL. A signed-in account
-// or a plugin's provider has its own way there.
+// or a plugin's provider has its own way there, and Mistral's Responses
+// API has no socket (MistralResponses).
 func (p Provider) TakesSocket() bool {
-	return p.Account == nil && p.Responses != "" && !p.IsVertex()
+	return p.Account == nil && p.Responses != "" && !p.IsVertex() && !p.MistralResponses()
 }
 
 type socketKey struct{}
@@ -122,7 +128,7 @@ func (p Provider) socketAt() (socketAt, bool) {
 	if mode == "" || !p.TakesSocket() {
 		return socketAt{}, false
 	}
-	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(p.Responses), "/"))
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(p.Base(Responses)), "/"))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
 		return socketAt{}, false
 	}

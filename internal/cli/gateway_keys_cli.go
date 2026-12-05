@@ -55,6 +55,10 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 		access.MigrateLegacyLANKeyBestEffort()
 		return gatewayKeyConcurrency(out, args[1:])
 	}
+	if action == "sessions" {
+		access.MigrateLegacyLANKeyBestEffort()
+		return gatewayKeySessions(out, args[1:])
+	}
 	if action == "tier" {
 		access.MigrateLegacyLANKeyBestEffort()
 		return gatewayKeyTier(out, args[1:])
@@ -115,6 +119,9 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 	var own string
 	if (action == "add" || action == "rotate") && len(args) == 4 && args[2] == "--key" {
 		own = args[3]
+		if err := notFlag(own, "a key"); err != nil {
+			return err
+		}
 		if own == "-" {
 			b, err := io.ReadAll(io.LimitReader(os.Stdin, 4096))
 			if err != nil {
@@ -128,7 +135,7 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 		args = args[:2]
 	}
 	if (action == "list" && len(args) != 1) || (action != "list" && len(args) != 2) {
-		return fmt.Errorf("usage: magpie gateway-key list | add <name> [--key <value> | --key -] [--read-only] | rotate <id> [--key <value> | --key -] | remove <id> | limit <id> [list | off | reset [<n>] | remove <n> | [add] day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name>] [--tokens N] [--cost USD] [--cache-reads] [--model <provider>/<model>|<provider>/* ...]] | models <id> [all | none | <provider>/<model>|<provider>/*|re:<regexp> ...] | aliases <id> [none | <name>=<provider>/<model> ...] | accounts <id> [all | <provider>/<account>|<provider>/<key id> ...] | quotas <id> [on | off] | concurrency <id> [<n> | off] | tier <id> [follow | standard | fast | ultrafast] | routing <id> [follow | smart | order | drain | pace-drain | rotate | usage | pace | weight | free | fast | cheap | expiring | fit | <plugin>/<name>] | redact <id> [follow | on | off] | mcp <id> [all | none | <server>|<server>/<tool> ...] | access <id> [read-only | full] | move <id> <place> | issue --ttl <duration> [--name <name>] [--models a,b] [--accounts a,b] [--tokens N] [--cost USD] [--read-only] [--from <id>] | issuer <id> [on | off] | oidc [list | add --key <id> --repo owner/name … | remove <rule id>]")
+		return fmt.Errorf("usage: magpie gateway-key list | add <name> [--key <value> | --key -] [--read-only] | rotate <id> [--key <value> | --key -] | remove <id> | limit <id> [list | off | reset [<n>] | remove <n> | [add] day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name> [--stop-at <percent>]] [--tokens N] [--cost USD] [--cache-reads] [--model <provider>/<model>|<provider>/* ...]] | models <id> [all | none | <provider>/<model>|<provider>/*|re:<regexp> ...] | aliases <id> [none | <name>=<provider>/<model> ...] | accounts <id> [all | <provider>/<account>|<provider>/<key id> ...] | quotas <id> [on | off] | concurrency <id> [<n> | off] | sessions <id> [<n> | off] | tier <id> [follow | standard | fast | ultrafast] | routing <id> [follow | smart | order | drain | pace-drain | rotate | usage | pace | weight | free | fast | cheap | expiring | free-cheap | fit | <plugin>/<name>] | redact <id> [follow | on | off] | mcp <id> [all | none | <server>|<server>/<tool> ...] | access <id> [read-only | full] | move <id> <place> | issue --ttl <duration> [--name <name>] [--models a,b] [--accounts a,b] [--tokens N] [--cost USD] [--read-only] [--from <id>] | issuer <id> [on | off] | oidc [list | add --key <id> --repo owner/name … | remove <rule id>]")
 	}
 	switch action {
 	case "list", "add", "rotate", "remove":
@@ -188,6 +195,9 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 		in.Secret = own
 	}
 	if action == "add" {
+		if strings.HasPrefix(args[1], "-") {
+			return fmt.Errorf("usage: magpie gateway-key add <name> [--key <value> | --key -] [--read-only]")
+		}
 		in = access.Change{Name: args[1], Secret: own, ReadOnly: readOnly}
 	}
 	secret, err := access.Update(action+"-key", in)
@@ -206,7 +216,7 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 //
 //	magpie gateway-key limit <id> [list]                what it has used of each limit
 //	magpie gateway-key limit <id> off                   no limit
-//	magpie gateway-key limit <id> day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name>] [--tokens N] [--cost USD] [--cache-reads]
+//	magpie gateway-key limit <id> day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name> [--stop-at <percent>]] [--tokens N] [--cost USD] [--cache-reads]
 //	                                                    its only limit, or the one of several with that window
 //	magpie gateway-key limit <id> add <window> [--tokens N] [--cost USD] [--cache-reads] [--model openai/*]
 //	                                                    one more limit; a request passes only while every one has something left
@@ -217,8 +227,12 @@ func gatewayKeysTo(out io.Writer, args []string) error {
 // calls, "<provider>/<model>" or "<provider>/*" (zola_xynb on X): a cap for
 // one model or provider under one key, the key's other models served once
 // it is spent.
+//
+// --stop-at (an account limit's) stops the key once the account's window
+// is that much used, as last read (pppuuu on Discord), whatever the key
+// spent itself; with no reading of it the key is refused too.
 func gatewayKeyLimit(out io.Writer, args []string) error {
-	usage := fmt.Errorf("usage: magpie gateway-key limit <id> [off | reset [<n>] | remove <n> | [add] day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name>] [--tokens N] [--cost USD] [--cache-reads] [--model <provider>/<model>|<provider>/* ...]]")
+	usage := fmt.Errorf("usage: magpie gateway-key limit <id> [off | reset [<n>] | remove <n> | [add] day|week|month|total|<N>d|<N>h|account [--account <provider>/<account> --window <name> [--stop-at <percent>]] [--tokens N] [--cost USD] [--cache-reads] [--model <provider>/<model>|<provider>/* ...]]")
 	if len(args) == 0 {
 		return usage
 	}
@@ -364,6 +378,13 @@ func gatewayKeyLimit(out io.Writer, args []string) error {
 		} else {
 			fmt.Fprintf(w, "Cost\t$%.2f used, no cap (estimate%s)\n", st.Cost, unpriced)
 		}
+		if st.UsedPct > 0 {
+			if st.AccountUsedUnknown {
+				fmt.Fprintf(w, "Stop\tat %d%% of the account's window, whose use can't be read now (refused until it can)\n", st.UsedPct)
+			} else {
+				fmt.Fprintf(w, "Stop\tat %d%% of the account's window, %.0f%% used as last read\n", st.UsedPct, st.AccountUsed)
+			}
+		}
 		state := "open"
 		if st.Spent {
 			until := st.Reset.Format("2006-01-02 15:04")
@@ -371,6 +392,9 @@ func gatewayKeyLimit(out io.Writer, args []string) error {
 				until = "the limit is reset or raised"
 			} else if st.ResetUnknown {
 				until = "the account's window resets"
+			}
+			if st.Stopped && st.AccountUsedUnknown {
+				until = "the account's window can be read"
 			}
 			state = "spent: requests are refused until " + until
 			if len(st.Models) > 0 {
@@ -418,7 +442,7 @@ func onModels(l *access.Limit) string {
 }
 
 // parseKeyLimit reads a limit as typed: its window, then --tokens,
-// --cost and --cache-reads.
+// --cost and --cache-reads, and for an account's window --stop-at.
 func parseKeyLimit(window string, rest []string, usage error) (*access.Limit, error) {
 	lim := &access.Limit{Period: window}
 	if window == "day" || window == "week" || window == "month" || window == "total" || window == "account" {
@@ -472,6 +496,21 @@ func parseKeyLimit(window string, rest []string, usage error) (*access.Limit, er
 			}
 		case "--cache-reads":
 			lim.CacheReads = true
+		case "--stop-at":
+			// the account's window's share used at which the key stops
+			// (pppuuu on Discord): 80 or 80%
+			v, err := next()
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "%")))
+			if err != nil || n < 1 || n > 100 {
+				return nil, fmt.Errorf("--stop-at is a whole percent of the account's window from 1 to 100, like 80: %q", v)
+			}
+			if lim.Period != "account" {
+				return nil, fmt.Errorf("--stop-at is for an account limit: limit <id> account --account <provider>/<account> --window <name> --stop-at 80")
+			}
+			lim.UsedPct = n
 		case "--account", "--window":
 			v, err := next()
 			if err != nil {
@@ -500,6 +539,9 @@ func parseKeyLimit(window string, rest []string, usage error) (*access.Limit, er
 		}
 	}
 	if !lim.Limited() {
+		if lim.Period == "account" {
+			return nil, fmt.Errorf("say --tokens, --cost, --stop-at or more than one, or off for no limit")
+		}
 		return nil, fmt.Errorf("say --tokens, --cost or both, or off for no limit")
 	}
 	if lim.Period == "account" && (lim.Account == "" || lim.AccountWindow == "") {
@@ -669,6 +711,11 @@ func limitWords(k access.Key, now time.Time) string {
 		if st.CostLimit > 0 {
 			parts = append(parts, fmt.Sprintf("$%.2f/$%.2f", st.Cost, st.CostLimit))
 		}
+		if st.UsedPct > 0 && st.AccountUsedUnknown {
+			parts = append(parts, fmt.Sprintf("?/%d%% of the account", st.UsedPct))
+		} else if st.UsedPct > 0 {
+			parts = append(parts, fmt.Sprintf("%.0f%%/%d%% of the account", st.AccountUsed, st.UsedPct))
+		}
 		s := strings.Join(parts, " ") + " " + perPhrase(statusLimit(st)) + onModels(&access.Limit{Models: st.Models})
 		if st.Spent {
 			if st.ResetUnknown {
@@ -766,6 +813,9 @@ func gatewayKeyGroups(out io.Writer, args []string) error {
 		if len(args) < 2 {
 			return usage
 		}
+		if err := notFlag(args[1], "a name"); err != nil {
+			return err
+		}
 		g, err := access.SaveAccountGroup(access.AccountGroup{Name: args[1], Accounts: args[2:]})
 		if err != nil {
 			return err
@@ -775,6 +825,11 @@ func gatewayKeyGroups(out io.Writer, args []string) error {
 	case "set", "rename":
 		if len(args) < 2 || (args[0] == "rename" && len(args) != 3) {
 			return usage
+		}
+		if args[0] == "rename" {
+			if err := notFlag(args[2], "a name"); err != nil {
+				return err
+			}
 		}
 		g, err := access.FindAccountGroup(args[1])
 		if err != nil {
@@ -895,6 +950,52 @@ func gatewayKeyConcurrency(out io.Writer, args []string) error {
 	return err
 }
 
+// gatewayKeySessions shows or sets how many conversations a key may have
+// active at once (gakiclin1 on X); one more is turned away until one has
+// been idle access.SessionIdle:
+//
+//	magpie gateway-key sessions <id>           its limit, or none
+//	magpie gateway-key sessions <id> <n>|off   at most n at once, or none
+func gatewayKeySessions(out io.Writer, args []string) error {
+	usage := fmt.Errorf("usage: magpie gateway-key sessions <id> [<n> | off], n a whole number from 1 to %d", access.MaxKeySessions)
+	if len(args) == 0 || len(args) > 2 {
+		return usage
+	}
+	id := args[0]
+	if len(args) == 2 {
+		n := 0
+		if args[1] != "off" {
+			v, err := strconv.Atoi(args[1])
+			if err != nil || v < 1 || v > access.MaxKeySessions {
+				return usage
+			}
+			n = v
+		}
+		if _, err := access.Update("sessions-key", access.Change{Key: id, MaxSessions: n}); err != nil {
+			return err
+		}
+	}
+	keys, err := access.List()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(keys, func(k access.Key) bool { return k.ID == id })
+	if i < 0 {
+		return fmt.Errorf("Key not found")
+	}
+	k := keys[i]
+	if k.MaxSessions > 0 {
+		convs := "conversations"
+		if k.MaxSessions == 1 {
+			convs = "conversation"
+		}
+		_, err = fmt.Fprintf(out, "%s: at most %d %s at once; a new one past them is turned away until one has been idle %d minutes\n", k.Name, k.MaxSessions, convs, int(access.SessionIdle.Minutes()))
+	} else {
+		_, err = fmt.Fprintf(out, "%s: no limit on sessions at once\n", k.Name)
+	}
+	return err
+}
+
 // gatewayKeyTier shows or sets the service tier a key's OpenAI-API requests
 // are sent at whatever the client asked (JackyFill on X):
 //
@@ -929,7 +1030,7 @@ func gatewayKeyTier(out io.Writer, args []string) error {
 // justforlxz on X):
 //
 //	magpie gateway-key routing <id>             its routing
-//	magpie gateway-key routing <id> follow|smart|order|drain|pace-drain|rotate|usage|pace|weight|free|fast|cheap|expiring|fit|<plugin>/<name>
+//	magpie gateway-key routing <id> follow|smart|order|drain|pace-drain|rotate|usage|pace|weight|free|fast|cheap|expiring|free-cheap|fit|<plugin>/<name>
 func gatewayKeyRouting(out io.Writer, args []string) error {
 	if len(args) == 0 || len(args) > 2 {
 		return fmt.Errorf("usage: magpie gateway-key routing <id> [follow | smart | order | drain | pace-drain | rotate | usage | pace | weight | free | fast | cheap | expiring | fit | <plugin>/<name>]")

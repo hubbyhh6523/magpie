@@ -561,7 +561,8 @@ func ledgerMatched(since, until time.Time, f Filter, recs []Record, logs []sessi
 // over for the call's own cost.
 var ownPrice catalog.Price
 
-// Pricer uses the same effective price as the model CLI and session totals:
+// pricerWithWindows returns the effective price and its windows using the
+// same lookup as the model CLI and session totals:
 // explicit provider/model or provider-wide prices (including zero), then the
 // provider catalog, then the maker catalog. Settings are read once per query.
 //
@@ -587,7 +588,7 @@ var ownPrice catalog.Price
 // nothing (#4278). A call Kimi Code made on its own sign-in
 // ("kimi-code/k3-256k") is priced as one to the user's Kimi Code
 // membership (provider.KimiCodeSessionPrice, #3331).
-func Pricer() func(Record) *catalog.Price {
+func pricerWithWindows() func(Record) (*catalog.Price, []provider.RateWindow) {
 	// each price with the rate windows the same read of the prices saw
 	// for it: the windows are held once (BasePriceIn), each record's rate
 	// read at its own time (provider.RateAt), so a window that opens
@@ -599,12 +600,13 @@ func Pricer() func(Record) *catalog.Price {
 		price   *catalog.Price
 		windows []provider.RateWindow
 	}
-	prices := map[[8]string]priced{}
+	prices := map[[9]string]priced{}
 	s := settings.Load()
 	wires := s.Wires()
-	return func(r Record) *catalog.Price {
+	endpointOf := provider.EndpointRater()
+	priceAndWindows := func(r Record) (*catalog.Price, []provider.RateWindow) {
 		if r.OwnCost != nil {
-			return &ownPrice // CostAt answers its own cost (#1874)
+			return &ownPrice, nil // CostAt answers its own cost (#1874)
 		}
 		served := strings.TrimSpace(r.Served)
 		if served == r.Model {
@@ -616,11 +618,14 @@ func Pricer() func(Record) *catalog.Price {
 		key := r.ProviderKeyID
 		tier := r.billedTier()
 		agy := r.Provider == UnknownProvider && agyLocal(r.Agent)
-		k := [8]string{id, r.Model, served, r.SessionProvider, r.Effort, key, r.tierKey(tier, served), strconv.FormatBool(agy)}
+		// and an API that bills at its own rate (@iXerol on X) its calls
+		// apart from the provider's other APIs'
+		ep := endpointOf(id, r.Endpoint)
+		k := [9]string{id, r.Model, served, r.SessionProvider, r.Effort, key, r.tierKey(tier, served), strconv.FormatBool(agy), ep}
 		if c, ok := prices[k]; ok {
-			return atWindow(c.price, c.windows, r.Time)
+			return c.price, c.windows
 		}
-		a := priceAsk{ID: id, Model: r.Model, Served: served, SessionProvider: r.SessionProvider, Effort: r.Effort, Key: key, Unknown: r.Provider == UnknownProvider, Agy: agy}
+		a := priceAsk{ID: id, Model: r.Model, Served: served, SessionProvider: r.SessionProvider, Effort: r.Effort, Key: key, Endpoint: ep, Unknown: r.Provider == UnknownProvider, Agy: agy}
 		pr, ws := basePriceIn(s, wires, a)
 		noteAsk(a.ask(), priceAnswer(pr, ws))
 		if pr == nil {
@@ -631,6 +636,16 @@ func Pricer() func(Record) *catalog.Price {
 			pr = tierPriced(pr, tier, r.Time, served, r.Model)
 		}
 		prices[k] = priced{pr, ws}
+		return pr, ws
+	}
+	return priceAndWindows
+}
+
+// Pricer returns the effective price for each record, with its rate window applied.
+func Pricer() func(Record) *catalog.Price {
+	price := pricerWithWindows()
+	return func(r Record) *catalog.Price {
+		pr, ws := price(r)
 		return atWindow(pr, ws, r.Time)
 	}
 }
@@ -702,7 +717,10 @@ func (r Record) billedTier() string {
 // is priced the same.
 type priceAsk struct {
 	ID, Model, Served, SessionProvider, Effort, Key string
-	Unknown                                         bool
+	// Endpoint is the API the call went out on when its provider gave
+	// that API a price rate of its own (provider.EndpointRater), else ""
+	Endpoint string
+	Unknown  bool
 	// Agy is a call of the agy CLI's or the Antigravity app's own session
 	// log, which Antigravity counts Gemini 4 Carbon and Argon at their
 	// original price for (provider.AgyPriced)
@@ -738,15 +756,15 @@ func basePriceIn(s settings.Settings, wires map[string]string, a priceAsk) (*cat
 		if v, ok, ws = provider.UserBasePriceIn(s, a.ID, a.Model); !ok {
 			// the model that ran is priced as itself, what the vendor
 			// billed; with none, the asked-for one's price stands
-			if v, ok, ws = provider.BaseKeyPriceIn(s, a.ID, a.Key, a.Served); !ok {
-				v, ok, ws = provider.BaseKeyPriceIn(s, a.ID, a.Key, a.Model)
+			if v, ok, ws = provider.BaseCallPriceIn(s, a.ID, a.Key, provider.Protocol(a.Endpoint), a.Served); !ok {
+				v, ok, ws = provider.BaseCallPriceIn(s, a.ID, a.Key, provider.Protocol(a.Endpoint), a.Model)
 			}
 		}
 	} else {
-		v, ok, ws = provider.BaseKeyPriceIn(s, a.ID, a.Key, a.Model)
+		v, ok, ws = provider.BaseCallPriceIn(s, a.ID, a.Key, provider.Protocol(a.Endpoint), a.Model)
 	}
 	if !ok && a.Served != "" {
-		v, ok, ws = provider.BaseKeyPriceIn(s, a.ID, a.Key, a.Served)
+		v, ok, ws = provider.BaseCallPriceIn(s, a.ID, a.Key, provider.Protocol(a.Endpoint), a.Served)
 	}
 	if ok {
 		pr = &v

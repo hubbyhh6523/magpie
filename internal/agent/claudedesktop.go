@@ -131,6 +131,36 @@ func DesktopConfigs3p(home string) []string {
 	return out
 }
 
+// DesktopProfiles are the profiles of magpie's that Claude Desktop applies
+// on magpie's gateway, the isolated Desktop's (Claude Magpie) for twin and
+// the user's own Desktop's sets otherwise: a set on magpie whose
+// _meta.json applies magpie's profile. A remote MCP server goes to Desktop
+// in 3p mode only as one of the profile's managedMcpServers (the library's
+// desktop_managed.go): its claude_desktop_config.json runs commands alone.
+// A set off magpie, or applying a profile the user imported
+// (desktopAppliedGateway), has none: that profile is theirs.
+func DesktopProfiles(home string, twin bool) []string {
+	var ps []desktopPaths
+	if twin {
+		if p, ok := desktopIsolatedSet(desktopdir.OS, home, os.Getenv); ok && desktopIsolatedOn() {
+			ps = append(ps, p)
+		}
+	} else {
+		ps = desktopUsualSets(desktopdir.OS, home, os.Getenv)
+	}
+	var out []string
+	for _, p := range ps {
+		if id, _ := edit.GetJSON(p.meta, "appliedId"); id != desktopProfileID || !desktopWired(p) {
+			continue
+		}
+		if b, err := os.ReadFile(p.prof); err != nil || !desktopObjectBytes(b) {
+			continue
+		}
+		out = append(out, p.prof)
+	}
+	return out
+}
+
 func claudeDesktop(home string) *Agent {
 	sets := desktopdir.Sets(desktopdir.OS, home, os.Getenv)
 	ps := desktopSets(desktopdir.OS, home, os.Getenv)
@@ -555,6 +585,15 @@ func desktopSubagentEffortField(ps []desktopPaths) Field {
 func desktopWired(p desktopPaths) bool {
 	entries, _, err := desktopEntries(p.meta)
 	return err == nil && slices.ContainsFunc(entries, desktopOurs)
+}
+
+// desktopCodeOwn says Claude Desktop's Code tab may run on this
+// computer's ~/.claude off magpie, on the user's Anthropic sign-in:
+// Desktop has fetched its Claude Code in its own mode
+// (desktopdir.ClaudeCodeOwn), and none of its sets is on magpie, where its
+// Code tab goes through the gateway.
+func desktopCodeOwn(home string) bool {
+	return desktopdir.ClaudeCodeOwn(desktopdir.OS, home, os.Getenv) && !desktopWiredAny(desktopUsualSets(desktopdir.OS, home, os.Getenv))
 }
 
 // desktopWiredAny: any set of Desktop's folders is on magpie.

@@ -425,8 +425,20 @@ func turnOf(from provider.Protocol, body []byte) (turn int, within bool) {
 // owner ("tool results account changed"), a new Claude Code told the
 // whole conversation, the prompt cache rewritten each time.
 func turnIn(req *Request) (turn int, within bool) {
+	turn, within, _ = turnBegun(req)
+	return turn, within
+}
+
+// turnAt is where in a request's messages its user's turn began: the
+// message, and the part of it (a message mergeTurns joined after tool
+// results begins at its opens part).
+type turnAt struct{ msg, part int }
+
+// turnBegun is turnIn, and where the turn the request is in began: the
+// zero turnAt when the user said nothing yet.
+func turnBegun(req *Request) (turn int, within bool, at turnAt) {
 	answered, results := false, false
-	read := func(m Message) {
+	read := func(m Message, here turnAt) {
 		said, result := saysAnything(m), false
 		for _, p := range m.Parts {
 			switch p.Kind {
@@ -448,12 +460,13 @@ func turnIn(req *Request) (turn int, within bool) {
 		case said:
 			turn++
 			within = false
+			at = here
 		case answered:
 			within = turn > 0
 		}
 		answered = false
 	}
-	for _, m := range req.Messages {
+	for n, m := range req.Messages {
 		if m.Role == "assistant" {
 			answered = true
 			results = false
@@ -470,13 +483,13 @@ func turnIn(req *Request) (turn int, within bool) {
 		from := 0
 		for i, p := range m.Parts {
 			if p.opens && i > from {
-				read(Message{Role: m.Role, Parts: m.Parts[from:i]})
+				read(Message{Role: m.Role, Parts: m.Parts[from:i]}, turnAt{n, from})
 				from = i
 			}
 		}
-		read(Message{Role: m.Role, Parts: m.Parts[from:]})
+		read(Message{Role: m.Role, Parts: m.Parts[from:]}, turnAt{n, from})
 	}
-	return turn, within
+	return turn, within, at
 }
 
 // strictKeep is, for a conversation that stays strictly where it is
@@ -782,6 +795,12 @@ func affine(scope, mode string, rotate, spread, inOrder, hoursOver bool, in http
 			m := pl.order[0]
 			a.Main = &m
 		}
+	case pl.order[at].Rest != nil:
+		// before "reserve": a kept account that rests is made a reserve
+		// for it (keepAtOnce), and the conversation it answered, going
+		// to the reserve now, read "reserve", as if the reserve kept it
+		// (NiroD721 on X)
+		a.Why = "resting"
 	case at < len(pl.order) && pl.order[at].Reserve > 0:
 		// held back, its provider's accounts at once taken by those
 		// before it (keepAtOnce): asked when they all failed, it keeps no
@@ -789,8 +808,6 @@ func affine(scope, mode string, rotate, spread, inOrder, hoursOver bool, in http
 		// (01huadalang on Discord: a third ZCode account in use at once
 		// had the address banned). Strict, the user's own, keeps it
 		a.Why = "reserve"
-	case pl.order[at].Rest != nil:
-		a.Why = "resting"
 	case lastBehind(pl.order, at):
 		// a Codex account gone onto its credits, which the user set to
 		// spend only after everything else (creditsLast): whatever it
@@ -1298,8 +1315,9 @@ func sessionNamed(in http.Header) bool {
 // allowance runs out, as a user picking the mode with several accounts
 // expects (connor_yang on Discord: three sessions on two of three
 // accounts). In order, By weight, Free first, Speed first, Cheapest,
-// Small context first, Manual and a plugin's routing pick for their own
-// reasons, and keep their order; In turn spreads on its own.
+// Free, then cheapest, Small context first, Manual and a plugin's routing
+// pick for their own reasons, and keep their order; In turn spreads on
+// its own.
 func spreadsSessions(mode, routing string) bool {
 	if mode != provider.AffinitySession && mode != provider.AffinityStrict {
 		return false
@@ -1427,7 +1445,8 @@ var foreignReasoning = lazyre.New(`(?i)invalid_encrypted_content|invalid[ _]encr
 // conversation has moved, what was sealed before it moved is left out of
 // its later requests there up front, rather than refused and asked again
 // each turn. What the one it moved to sealed itself still goes along, for
-// its cache and its train of thought.
+// its cache and its train of thought, and so does what it sealed before,
+// when the conversation comes back to it (sealedWho).
 var refusedSeals = struct {
 	sync.Mutex
 	m map[string]sealsRefused // scope|conversation|who → what it refused
@@ -1574,6 +1593,121 @@ func withoutRefused(key, who string, body []byte) ([]byte, bool) {
 	q["input"], _ = json.Marshal(kept)
 	b, err := marshalJSON(q)
 	return b, err == nil
+}
+
+// sealedWho remembers who sealed each sealed item magpie has seen a
+// conversation carry: the key or account (candidate.vendor) whose reply
+// it came in. A conversation that moves comes back to an account with
+// that account's own seals in it beside another's, and only the other's
+// are what it refuses (@WestLinkin on X: Hermes on three ChatGPT
+// accounts in turn, its cache read from the opening alone each time a
+// conversation came back, as everything sealed was left out, the
+// account's own too). A carried seal is noted as its reply comes
+// (carryReasoning); a Responses client's, when the next request of the
+// conversation carries it, by who answered that conversation last
+// (attributeSeals). One not known is anybody's, so it goes when refused.
+var sealedWho = struct {
+	sync.Mutex
+	m map[[sha256.Size]byte]sealing
+}{m: map[[sha256.Size]byte]sealing{}}
+
+type sealing struct {
+	who string
+	at  time.Time
+}
+
+// sealedWhoMost bounds sealedWho: past it, those not seen for stickKeep go,
+// then any.
+const sealedWhoMost = 1 << 16
+
+// noteSealed notes that who sealed ss; a seal already known keeps its
+// sealer, and is seen again now.
+func noteSealed(who string, ss [][sha256.Size]byte) {
+	if who == "" || len(ss) == 0 {
+		return
+	}
+	now := time.Now()
+	sealedWho.Lock()
+	defer sealedWho.Unlock()
+	for _, h := range ss {
+		sg, ok := sealedWho.m[h]
+		if !ok {
+			sg.who = who
+		}
+		sg.at = now
+		sealedWho.m[h] = sg
+	}
+	if len(sealedWho.m) <= sealedWhoMost {
+		return
+	}
+	for h, sg := range sealedWho.m {
+		if now.Sub(sg.at) > stickKeep {
+			delete(sealedWho.m, h)
+		}
+	}
+	for h := range sealedWho.m {
+		if len(sealedWho.m) <= sealedWhoMost*3/4 {
+			break
+		}
+		delete(sealedWho.m, h)
+	}
+}
+
+// othersSeals is ss without what who is known to have sealed: what
+// another sealed, or nobody known.
+func othersSeals(who string, ss [][sha256.Size]byte) [][sha256.Size]byte {
+	sealedWho.Lock()
+	defer sealedWho.Unlock()
+	return slices.DeleteFunc(slices.Clone(ss), func(h [sha256.Size]byte) bool {
+		sg, ok := sealedWho.m[h]
+		return ok && sg.who == who
+	})
+}
+
+// attributeSeals notes, of a Responses request in the conversation key,
+// the seals not known yet as sealed by who answered the conversation
+// last, of cands: they came in its reply. Only a conversation more than
+// one key or account may answer is read for them.
+func attributeSeals(key string, cands []candidate, body []byte) {
+	if len(cands) < 2 || !bodyHas(body, "encrypted_content") {
+		return
+	}
+	sticks.Lock()
+	st, ok := stickOf(key)
+	sticks.Unlock()
+	if !ok {
+		return
+	}
+	i := slices.IndexFunc(cands, func(c candidate) bool { return c.who() == st.who && c.model == st.model })
+	if i < 0 {
+		i = slices.IndexFunc(cands, func(c candidate) bool { return c.who() == st.who })
+	}
+	if i < 0 {
+		return
+	}
+	noteSealed(cands[i].vendor(), seals(body))
+}
+
+// refuseOthers notes, when who refused sent in the conversation key as
+// sealed elsewhere, what withoutSeals would take out of it that who
+// didn't seal itself, as refused there; true when there was any, for
+// sent to be asked again without it (withoutRefused) and the account's
+// own seals still in, for its cache and its train of thought; all, when
+// that was all withoutSeals takes out, so asking without every seal
+// would ask the same again.
+func refuseOthers(key, who string, sent []byte) (any, all bool) {
+	left, ok := withoutSeals(sent)
+	if !ok {
+		return false, false
+	}
+	kept := map[[sha256.Size]byte]bool{}
+	for _, h := range seals(left) {
+		kept[h] = true
+	}
+	out := slices.DeleteFunc(seals(sent), func(h [sha256.Size]byte) bool { return kept[h] })
+	ss := othersSeals(who, out)
+	noteRefused(key, who, ss)
+	return len(ss) > 0, len(ss) == len(out)
 }
 
 // withoutSeals takes out of a Responses request's input what is sealed,

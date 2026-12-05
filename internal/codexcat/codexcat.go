@@ -398,6 +398,12 @@ func Entries(ms []catalog.Model, after int) []any {
 	return entriesAt(ms, after, NewSessionEffort())
 }
 
+// EntriesAt is Entries for a particular Codex home's default effort,
+// instead of the home this magpie was started with.
+func EntriesAt(ms []catalog.Model, after int, effort string) []any {
+	return entriesAt(ms, after, effort)
+}
+
 func entriesAt(ms []catalog.Model, after int, effort string) []any {
 	own := CacheEntries()
 	v1 := V1()
@@ -680,6 +686,59 @@ func Keep(cur, b []byte) []byte {
 		return b
 	}
 	out, err := json.MarshalIndent(now, "", " ")
+	if err != nil {
+		return b
+	}
+	return out
+}
+
+// WithBareSlugs adds to magpie's list for Codex, hidden, a copy of each
+// listed entry of a ChatGPT account's own model (codex/<slug>) under its
+// bare slug, where the list has none. Out of the account's allowance
+// magpie takes Codex over and names this list, and at the reset sets the
+// model back to the bare slug and names the Codex app's own list again.
+// The app keeps the app-server it started: one started during the
+// takeover (its "退出并重新打开" asks for that) holds this list, and named
+// the model it lacks "Custom" from the reset on (realLemonawa on X,
+// #3843). Hidden, the picker offers it once. b is returned as it was when
+// there is nothing to add or it can't be read.
+func WithBareSlugs(b []byte) []byte {
+	var l struct {
+		Models []map[string]any `json:"models"`
+	}
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if d.Decode(&l) != nil {
+		return b
+	}
+	have := make(map[string]bool, len(l.Models))
+	last := 0
+	for _, e := range l.Models {
+		slug, _ := e["slug"].(string)
+		have[slug] = true
+		if n, ok := e["priority"].(json.Number); ok {
+			if i, err := n.Int64(); err == nil && int(i) > last {
+				last = int(i)
+			}
+		}
+	}
+	n := len(l.Models)
+	for _, e := range l.Models[:n] {
+		slug, _ := e["slug"].(string)
+		bare, ok := strings.CutPrefix(slug, "codex/")
+		if v, _ := e["visibility"].(string); !ok || bare == "" || have[bare] || v == "hide" {
+			continue
+		}
+		last++
+		twin := maps.Clone(e)
+		twin["slug"], twin["visibility"], twin["priority"] = bare, "hide", last
+		l.Models = append(l.Models, twin)
+		have[bare] = true
+	}
+	if len(l.Models) == n {
+		return b
+	}
+	out, err := json.MarshalIndent(l, "", " ")
 	if err != nil {
 		return b
 	}
@@ -1229,6 +1288,14 @@ func ownEntry(raw map[string]any, id, name string, priority int) map[string]any 
 		e["effective_context_window_percent"] = effectivePct
 	}
 	e["slug"], e["display_name"], e["priority"], e["visibility"] = id, name, priority, "list"
+	// supported_in_api is Codex's word for a model it may use when it isn't
+	// signed in to ChatGPT: with an API key it keeps only those
+	// (ModelPreset::filter_by_auth in codex-rs protocol/src/openai_models.rs,
+	// and the guardian reviewer's catalog). The vendor's false is about its
+	// own API; here the model is in magpie's, which serves it to Codex,
+	// so it is true whatever the vendor wrote (#8381), as on every entry
+	// magpie makes itself: a relay's (listedEntry) and Codex's own.
+	e["supported_in_api"] = true
 	if s, _ := e["base_instructions"].(string); s == "" {
 		// an entry with model_messages alone carries its instructions
 		// there; one with neither, those official Codex sends its model
@@ -1364,6 +1431,19 @@ func listedEntry(m catalog.Model, priority int, work settings.Settings, autoRevi
 			e["input_modalities"] = append(slices.Clone(in), "image")
 		} else if !m.Images && has {
 			e["input_modalities"] = slices.DeleteFunc(slices.Clone(in), func(x any) bool { return x == "image" })
+		}
+	}
+	// Fast, where the user said the model serves it and the vendor's
+	// entry offers no such tier (#8107: a sub2api's service_tiers: []).
+	// Only offered: Codex sends it when the user picks it
+	if m.FastOffered {
+		ts, _ := e["service_tiers"].([]any)
+		if !slices.ContainsFunc(ts, func(t any) bool { o, _ := t.(map[string]any); return o["id"] == fastTier.ID }) {
+			e["service_tiers"] = append(slices.Clone(ts), map[string]any{"id": fastTier.ID, "name": fastTier.Name, "description": fastTier.Description})
+		}
+		sp, _ := e["additional_speed_tiers"].([]any)
+		if !slices.Contains(sp, any("fast")) {
+			e["additional_speed_tiers"] = append(slices.Clone(sp), "fast")
 		}
 	}
 	if _, own := OwnSlug(m); v1 && (m.Fast || m.Seals || own) {

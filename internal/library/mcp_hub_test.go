@@ -995,11 +995,6 @@ func TestHubKeepsThisComputersOwnServersHere(t *testing.T) {
 	}
 }
 
-// An entry of the agent's own under the name of a server the hub gives it
-// goes, as the router-off sync writes the Library's server over it: left
-// beside the magpie entry, the agent was given that server's tools twice,
-// and context went up with the router on (Col0urfu1_ on X). An own entry
-// of another name stays.
 func TestHubTakesOutTheAgentsOwnCopy(t *testing.T) {
 	h := hubSandbox(t)
 	claude := filepath.Join(h, ".claude.json")

@@ -14,6 +14,16 @@ var (
 	// a chat's numeric id (a group's and a channel's are negative) or a
 	// public chat's @name
 	telegramChat = lazyre.New(`^(-?[0-9]+|@[A-Za-z][A-Za-z0-9_]{3,})$`)
+	// Pushover's application token and user (or group) key: 30 letters and
+	// digits each, as pushover.net gives them
+	pushoverKey = lazyre.New(`^[A-Za-z0-9]{30}$`)
+	// a DingTalk robot's signing secret, as its security settings show it
+	// under 加签
+	dingtalkSecret = lazyre.New(`^SEC[A-Za-z0-9]+$`)
+	// a ServerChan SendKey, as its SDK tells the kinds apart: Server酱³'s
+	// sctp<uid>t…, Max's scx-<uid>-… (its uid with no leading 0) and
+	// Turbo's SCT…; nothing that would leave the key's place in the address
+	serverChanKey = lazyre.New(`^(sctp[0-9]+t[A-Za-z0-9]+|scx-[1-9][0-9]{0,19}-[A-Za-z0-9_-]+|SCT[A-Za-z0-9]+)$`)
 )
 
 // CheckTelegram says what is wrong with a Telegram bot's token and chat
@@ -35,6 +45,36 @@ func CheckTelegram(token, chat string) error {
 	return nil
 }
 
+// TelegramAPIDefault is Telegram's own Bot API server, the one an empty
+// TelegramAPI asks.
+const TelegramAPIDefault = "https://api.telegram.org"
+
+// NormalTelegramAPI is a Bot API server as it is kept: trimmed, with no
+// slash at its end, and "" for Telegram's own.
+func NormalTelegramAPI(addr string) string {
+	addr = strings.TrimRight(strings.TrimSpace(addr), "/")
+	if strings.EqualFold(addr, TelegramAPIDefault) {
+		return ""
+	}
+	return addr
+}
+
+// CheckTelegramAPI says what is wrong with a Bot API server's address (""
+// is Telegram's own), or nil: an http:// or https:// address with no login,
+// query or fragment, as a bot's /bot<token>/ path is put after it.
+func CheckTelegramAPI(addr string) error {
+	addr = NormalTelegramAPI(addr)
+	if addr == "" {
+		return nil
+	}
+	u, err := url.Parse(addr)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		strings.HasSuffix(addr, "?") || strings.HasSuffix(addr, "#") || strings.ContainsAny(addr, " \t\r\n") {
+		return errors.New("a Telegram Bot API server is an http:// or https:// address, like https://api.telegram.org or https://tg.example.com")
+	}
+	return nil
+}
+
 // CheckDiscord says what is wrong with a Discord webhook address ("" is
 // off), or nil. The address holds the webhook's token and is never named
 // in the error.
@@ -49,4 +89,56 @@ func CheckDiscord(hook string) error {
 		return errors.New("a Discord webhook is the address the channel's Integrations › Webhooks copies, like https://discord.com/api/webhooks/…")
 	}
 	return nil
+}
+
+// CheckPushover says what is wrong with a Pushover application's API token
+// and the user key it sends to (both "" is off), or nil. Neither is named in
+// the error.
+func CheckPushover(token, user string) error {
+	token, user = strings.TrimSpace(token), strings.TrimSpace(user)
+	if token == "" && user == "" {
+		return nil
+	}
+	if token == "" || user == "" {
+		return errors.New("a Pushover alert needs both your user key and an application's API token")
+	}
+	if !pushoverKey.MatchString(user) {
+		return errors.New("a Pushover user key is the 30 letters and digits pushover.net shows at the top of your dashboard")
+	}
+	if !pushoverKey.MatchString(token) {
+		return errors.New("a Pushover API token is the 30 letters and digits of an application you created on pushover.net")
+	}
+	return nil
+}
+
+// CheckDingTalk says what is wrong with a DingTalk robot's webhook address
+// and its signing secret ("" for none; both "" is off), or nil. Neither is
+// named in the error.
+func CheckDingTalk(hook, secret string) error {
+	hook, secret = strings.TrimSpace(hook), strings.TrimSpace(secret)
+	if hook == "" {
+		if secret != "" {
+			return errors.New("a DingTalk signing secret needs its robot's webhook")
+		}
+		return nil
+	}
+	u, err := url.Parse(hook)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || u.User != nil || u.Fragment != "" ||
+		!strings.HasSuffix(u.Path, "/robot/send") || u.Query().Get("access_token") == "" || strings.ContainsAny(hook, " \t\r\n") {
+		return errors.New("a DingTalk robot's webhook is the address its settings copy, like https://oapi.dingtalk.com/robot/send?access_token=…")
+	}
+	if secret != "" && !dingtalkSecret.MatchString(secret) {
+		return errors.New("a DingTalk signing secret starts with SEC, as the robot's security settings show it under 加签")
+	}
+	return nil
+}
+
+// CheckServerChan says what is wrong with a ServerChan SendKey ("" is
+// off), or nil. The key is never named in the error.
+func CheckServerChan(key string) error {
+	key = strings.TrimSpace(key)
+	if key == "" || serverChanKey.MatchString(key) {
+		return nil
+	}
+	return errors.New("a ServerChan SendKey starts with SCT, sctp or scx-, as sct.ftqq.com or sc3.ft07.com shows it")
 }

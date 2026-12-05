@@ -342,9 +342,9 @@ func ccCount(s *state, m *claudeContribution, at time.Time, model string, tokens
 	old, changed := m.accept(at, model, tokens)
 	if changed {
 		if old != nil {
-			s.unuse(dateOf(old.At), old.Model, old.Tokens)
+			s.unuseAt(old.At, old.Model, old.Tokens)
 		}
-		s.use(dateOf(at), model, tokens)
+		s.useAt(at, model, tokens)
 	}
 	if main && !m.Replied {
 		m.Replied, m.ReplyDay = true, dateOf(at)
@@ -354,7 +354,7 @@ func ccCount(s *state, m *claudeContribution, at time.Time, model string, tokens
 
 // A later block can contain new tools even though its message usage repeats.
 func ccTool(s *state, m *claudeContribution, at time.Time, id, name, skill string) {
-	if skill == routerSkill {
+	if isRouterSkill(skill) {
 		skill = ""
 	}
 	if id == "" {
