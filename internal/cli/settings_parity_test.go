@@ -232,6 +232,7 @@ var cliForRoute = map[string]string{
 	"POST /api/uninstall":                  "magpie uninstall",
 	"GET /api/usage":                       "magpie usage",
 	"GET /api/usage/quotas":                "magpie quota",
+	"GET /api/quotas":                      "magpie quota",
 	"GET /api/usage/quotas/history":        "magpie quota history",
 	"POST /api/usage/plugin-action":        "magpie quota action",
 	"GET /api/usage/requests.csv":          "magpie usage --csv",

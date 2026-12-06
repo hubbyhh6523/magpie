@@ -387,6 +387,18 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		}
 		writeJSON(rw, qs)
 	})
+	// The providers' balances and allowances as last read, for a small
+	// client that polls: the kept cards (quotas.json), so it asks no
+	// vendor and answers at once, where /api/usage/quotas asks every
+	// vendor behind a 12s timeout. A provider with no card yet is left
+	// out, so the caller shows no balance for it rather than an error.
+	mux.HandleFunc("GET /api/quotas", func(rw http.ResponseWriter, r *http.Request) {
+		qs := provider.InProviderOrder(provider.CachedCards(usage.Clock()))
+		if qs == nil {
+			qs = []provider.SubscriptionQuota{}
+		}
+		writeJSON(rw, qs)
+	})
 	// One card read again, from its refresh button (#840): ?provider= and,
 	// of a card with several accounts, &user=; the others are left as they
 	// were read. The answer is every card, as GET's.
