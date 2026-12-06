@@ -35,9 +35,9 @@ import (
 // package as Plugin and no endpoint: it is listed at the top of the
 // Plugins page's Discover (PluginPartners), never in the add sheet.
 
-// PartnersURL is where the list is kept; MAGPIE_PARTNERS moves it, and
-// MAGPIE_PARTNERS=off keeps to none.
-const PartnersURL = "https://usemagpie.ai/api/partners"
+// PartnersURL disables sponsored discovery in this fork. An explicit
+// MAGPIE_PARTNERS feed can still be used by the compatibility tests.
+const PartnersURL = "off"
 
 // KindPartner is a partner's Kind: the add sheet lists them apart.
 const KindPartner Kind = "partner"
@@ -615,7 +615,10 @@ func keptPartnerIcons() []string {
 // partnerPreset is the preset of a partner listed now or before, for a
 // provider added from it: one no longer listed isn't Sponsored.
 func partnerPreset(id string) *PresetDef {
-	if partnersSource() == "off" && !partnersHeldForTest.Load() {
+	// Keep cached definitions for services already added. Explicit off
+	// keeps its upstream meaning; the fork default only stops discovery.
+	// (partnersHeldForTest is a test's list, as before.)
+	if os.Getenv("MAGPIE_PARTNERS") == "off" && !partnersHeldForTest.Load() {
 		return nil
 	}
 	partnerMu.Lock()
@@ -628,7 +631,7 @@ func partnerPreset(id string) *PresetDef {
 	d := p.PresetDef
 	d.Sponsored = false
 	for _, l := range partnerState.Partners {
-		if l.ID == id && l.Live(time.Now()) {
+		if partnersSource() != "off" && l.ID == id && l.Live(time.Now()) {
 			d.Sponsored = true
 		}
 	}
