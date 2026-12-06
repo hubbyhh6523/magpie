@@ -11,7 +11,7 @@ import (
 
 // A plugin's row set aside with text and nothing counted (AutoClaw's
 // 积分余额, Cline's balance, Cursor's Auto + Composer note) is that text:
-// QuotaWindow.Text, carried to /api/quotas' span, so the GUI, TUI and CLI
+// QuotaWindow.Text, carried to /api/usage/quotas' span, so the GUI, TUI and CLI
 // don't read its used 0 as "100% left". A window that counts, a 0 with a
 // limit, and one not set aside (Cursor's On-demand "$0 / $20", a real 0%)
 // are readings and stay so.
