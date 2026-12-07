@@ -13,6 +13,16 @@ with the browser in the run's own zone (run it under a few `TZ`s);
 `MAGPIE_ASSETS` selects older assets to see it fail, `BROWSER`, `LANGS` and
 `WIDTHS` narrow a run, and `ARTIFACT_DIR` keeps a screenshot of each.
 
+`group-context-off.test.cjs` checks that a routing group's Context window
+hint counts the models the gateway sends to (GokoShiki on Discord): with
+its 128K member switched off and 256K the smallest one on it says 256,000,
+switching the member back on says 128,000, a Manual group counts its pick
+alone, and a group inside another counts every model it reaches (its
+`windows`), not the one length it is told. A nested group's chips say
+whether its window is its smallest or largest model's. In all five
+languages at 1100px and 400px on Chromium and WebKit; `MAGPIE_ASSETS`
+selects older assets to see it fail.
+
 `provider-model-context.test.cjs` checks the provider editor's exact context
 counts in model tooltips, including 128K, 200K, 256K, 300K, 960K and 1M,
 in all five languages at 1100px and 420px on Chromium and WebKit (#6635).
@@ -877,6 +887,15 @@ and a tooltip saying what a group is; its click opens an empty group's
 editor, brings it into view and focuses its name, and a draft is replaced
 only after Discard. No left-border accent.
 
+`group-toolbar-dock.test.cjs` checks that the Routing groups page's toolbar
+buttons follow the reader down (chen on Discord): beside the sidebar,
+scrolled out of sight, they show in the title bar between the page's name
+and its icons, and Hide plans, Select (its Remove and Done held in sight)
+and Smart create (the page goes up to its box) work from there; a narrow
+window holds the toolbar at the top. In all five languages at 1100px and
+420px, reduced motion too, on Chromium and WebKit; `MAGPIE_ASSETS` selects
+older assets to see it fail, `ARTIFACT_DIR` keeps screenshots.
+
 `routing-groups-page.test.cjs` checks that routing groups have a page of
 their own, after Routing in the sidebar: its toolbar holds the filter, how
 many groups there are and how many are on, Import, Select and New group as
@@ -1078,6 +1097,17 @@ Discord: in a 440px panel Codex began 78px and Claude Code 42px in). With
 panel-routing.test.cjs's requests at 380, 440 and 520px; the window's
 agent is still 2px from its stage's edge. Chromium and WebKit, in every
 language; `MAGPIE_ASSETS` selects older assets to see it fail.
+
+`panel-routing-balance.test.cjs` checks that the tray panel's Routing
+stage gives its agents a column as wide as its widest agent, with magpie
+one gap past it as the providers are one gap past magpie (Will on Discord:
+with Codex and Memory the agents' wires were about three times the
+providers', and "Remote Magpie (Mac mini)" was cut at its bracket at
+440px). The providers get the rest; a provider's name, with its computer's,
+is kept whole at 440px and wider, and narrower it is cut only once its
+account is gone. At 380, 440 and 520px; the window's Routing stage at 1100
+and 420px is as before. Chromium and WebKit, in every language; `MEASURE`
+prints the numbers, `MAGPIE_ASSETS` selects older assets to see it fail.
 
 `panel-routing-pick.test.cjs` switches a Manual routing group's model from
 the tray panel's Routing tab (#2489): only a Manual group of two or more
@@ -3315,4 +3345,18 @@ panel and the Usage page's request, in all five languages at 1100px and
 
 ```sh
 node --test internal/gui/tests/routing-fwd-client.test.cjs
+```
+
+`routing-card-rows.test.cjs` draws chen's routing group on the stage
+(Opencode's one account, Command Code's three, WorkBuddy's four on credits,
+WorkBuddy AI's four) and checks every member is the same card: its name and
+one figure on the first line, the bar, its other windows, and a third line
+only on the card the latest request was picked for, which keeps it while
+idle and loses it when the next request goes elsewhere. No card says a
+window, a figure or a reset twice. All five languages at 1600px and 420px
+on Chromium and WebKit; the API is faked, `MAGPIE_ASSETS` selects older
+assets to see it fail, and `ARTIFACT_DIR` keeps screenshots.
+
+```sh
+node --test internal/gui/tests/routing-card-rows.test.cjs
 ```

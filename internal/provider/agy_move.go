@@ -24,6 +24,26 @@ import (
 const (
 	agyCLIID      = "agy-cli"
 	agyCLIPackage = "@magpie-community/opencode-agy-cli-auth"
+	// 0.1.224: a list that isn't the account's says why, beside the
+	// fellBack mark (Symbol.for("magpie.fellBackWhy")): agy not found and
+	// where it looked, agy not signed in, `agy models` failing with agy's
+	// own last line, or agy still listing, instead of the host's "couldn't
+	// get its vendor's list" (DistantGuy on Discord); 0.1.223: a banned
+	// account's notice with its appeal link fails the turn (plugins#2084);
+	// 0.1.222: a launcher that can't run in an account home is not a
+	// refused sign-in (plugins#1718);
+	// 0.1.221: a client's read of agy's saved tool output
+	// (brain/<session>/.system_generated/steps/<n>/output.txt) is answered
+	// only from the sessions of the conversation asking, never another
+	// conversation's (plugins#2027), and the sessions the bridge opened
+	// are removed from agy's folder once past use (0.1.220, plugins#2024);
+	// 0.1.219: a reply that agy ends with its status notice ("⚠
+	// RESOURCE_EXHAUSTED (code 429): …") fails as the error that code
+	// names, with the 429's reset as Retry-After, instead of reaching the
+	// client as a 200 (0.1.216, plugins#1416), and a response agy-cli
+	// estimated is marked magpie_estimated / magpie_deferred so a turn
+	// books what agy counted, and a reused agy reads its step store
+	// again (plugins#1917);
 	// 0.1.218: what Google said of one account (disabled for its Terms
 	// of Service, a #3501 refusal) is no longer said of another once agy
 	// holds that one, and a request of the account agy holds now never
@@ -79,7 +99,7 @@ const (
 	// of its own, and a request of one never goes on in another's agy, so
 	// one account's 429 no longer rests the other (Archivemylife on X);
 	// 0.1.68: auth.import takes the old plugin's sign-ins
-	agyCLIMin = "0.1.218"
+	agyCLIMin = "0.1.224"
 )
 
 // AgyCLIID and AgyCLIPackage are the plugin Antigravity is signed in to

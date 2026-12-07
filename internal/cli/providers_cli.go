@@ -141,6 +141,10 @@ const providerUsage = `usage:
                                           how much an API key may spend, in USD as the Usage page prices its calls,
                                           a day (the default), a month or in all from now: at it, routing takes the
                                           key for used up and goes on to the other keys and the fallbacks
+  magpie provider budget <id> [day|week|month <amount>|off]
+                                          how much a provider of API keys may spend a day, a week or a month, every
+                                          key and model together, in USD (or ¥) as the Usage page prices its calls:
+                                          at one, routing skips the provider until that period renews
   magpie provider key-rate <id> [key [rate|default | factor <f>|default]]
                                           the price rate one API key bills at against the official price, as a relay
                                           bills its key groups apart (e.g. 0.5): the Usage page counts that key's calls
@@ -178,7 +182,7 @@ const providerUsage = `usage:
                                           past them goes to the next account, idle 30 minutes frees one
   magpie provider first-token <id> [seconds|off]
                                           how long a streamed reply may take to begin before the next account or key
-                                          is asked; the last is waited for (off: the group's, or none)
+                                          is asked; the last is asked again once, then waited for (off: the group's, or none)
   magpie provider at-once <id> [n|off|default]
                                           how many of its accounts or keys take requests at the same time, the first
                                           in the list; the next takes over when one runs out or fails (off: no limit,
@@ -621,6 +625,10 @@ func providerCmd(args []string) error {
 		if slices.ContainsFunc(rest[1:], func(kv string) bool { return strings.HasPrefix(kv, "models=") }) {
 			save = provider.SavePicks
 		}
+		var groupsByModel map[string][]string
+		if !slices.Equal(before.Models, p.Models) {
+			groupsByModel = routingGroupsByModel(before.ID)
+		}
 		if err := save(*p); err != nil {
 			return err
 		}
@@ -637,7 +645,7 @@ func providerCmd(args []string) error {
 		fmt.Println(green.Render("✓"), "saved", p.Name, muted.Render("("+p.ID+")"))
 		if !slices.Equal(before.Models, p.Models) {
 			// models= replaces the picks, as provider models does
-			printPicksChange(before, *p, nil)
+			printPicksChange(before, *p, nil, groupsByModel)
 			if err := joinPicks(*p, &before); err != nil {
 				return err
 			}
@@ -799,6 +807,8 @@ func providerCmd(args []string) error {
 		return keyAccessKeyCmd(rest)
 	case "spend-cap", "spend-caps":
 		return spendCapCmd(rest)
+	case "budget", "budgets":
+		return budgetCmd(rest)
 	case "key-rate", "key-rates":
 		return keyRateCmd(rest)
 	case "endpoint-rate", "endpoint-rates":
@@ -912,11 +922,12 @@ func providerCmd(args []string) error {
 			if err != nil {
 				return err
 			}
+			groupsByModel := routingGroupsByModel(p.ID)
 			p.Models, p.NoModels, p.BestInFamily, p.FreeOnly = picks, none, best, free
 			if err := provider.Save(*p); err != nil {
 				return err
 			}
-			printPicksChange(before, *p, rest[1:])
+			printPicksChange(before, *p, rest[1:], groupsByModel)
 			if err := joinPicks(*p, &before); err != nil {
 				return err
 			}
@@ -3002,10 +3013,26 @@ func editPicks(p provider.Provider, args []string) ([]string, error) {
 	return picks, nil
 }
 
+// routingGroupsByModel records the groups routing to a provider's models
+// before a save rebuilds found groups and pattern matches (#9080)
+func routingGroupsByModel(pid string) map[string][]string {
+	out := map[string][]string{}
+	find := provider.GroupFinder()
+	for _, g := range provider.Groups() {
+		_, members, _ := find(provider.GroupPrefix + g.ID)
+		for _, m := range members {
+			if m.Provider.ID == pid && !slices.Contains(out[m.Model], g.ID) {
+				out[m.Model] = append(out[m.Model], g.ID)
+			}
+		}
+	}
+	return out
+}
+
 // printPicksChange says what a change to a provider's picks did: how many
 // models were exposed before and after, and which went or came. A list
 // that replaced the old one says so, and how to add one instead.
-func printPicksChange(before, after provider.Provider, args []string) {
+func printPicksChange(before, after provider.Provider, args []string, groupsByModel map[string][]string) {
 	asked := after.Models
 	if q, err := provider.Find(after.ID); err == nil {
 		after = *q // as saved: a remote magpie's pick its list dropped is set aside (goneKeptAside)
@@ -3052,6 +3079,11 @@ func printPicksChange(before, after provider.Provider, args []string) {
 	}
 	if replaced && len(gone) > 0 && len(after.Models) > 0 {
 		fmt.Println(muted.Render("  the ids given are now the whole list · to add one and keep the rest: magpie provider models " + after.ID + " +<model>"))
+	}
+	for _, id := range gone {
+		for _, group := range groupsByModel[id] {
+			fmt.Println(" ", amber.Render("!"), after.ID+"/"+id, "is a member of group", provider.GroupPrefix+group, "and will stop being routed to")
+		}
 	}
 	avail := map[string]bool{}
 	for _, m := range after.Available() {

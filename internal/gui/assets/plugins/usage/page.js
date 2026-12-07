@@ -678,13 +678,23 @@ function renderUsageLoading() {
 // total never reads as if those cost nothing — and with none priced, the
 // count alone. note is that count in words ("" when everything was
 // priced), title the tooltip.
-function costHead(c, note, title) {
+// models, those it couldn't price ([{model, n}]), makes the note a way to
+// price them (unpricedPick)
+function costHead(c, note, title, models) {
   const cost = $("#usageCost");
   cost.replaceChildren();
   cost.title = "";
   if (!c && !note) return;
   if (c) cost.append(el("b", "", c));
-  cost.append(el("span", note ? "unpriced" : "", note || t("effective prices")));
+  const s = el("span", note ? "unpriced" : "", note || t("effective prices"));
+  if (note && models?.length) {
+    s.classList.add("pick");
+    s.setAttribute("role", "button");
+    s.tabIndex = 0;
+    unpricedPick(s, models);
+    s.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); s.click(); } };
+  }
+  cost.append(s);
   cost.title = title;
 }
 // a request magpie sent a provider by itself to test it (SourceProbe)
@@ -761,7 +771,8 @@ function keyCards(list) {
   for (const p of list) {
     if (!plan(p)) continue;
     const of = list.filter((b) => b.provider === p.provider && (b.from || "") === (p.from || "") && bal(b));
-    const b = of.find((x) => p.user && x.user === p.user)
+    // a key's by its fingerprint: two keys can be named alike (#9103)
+    const b = of.find((x) => p.user && (p.key && x.key ? x.key === p.key : x.user === p.user))
       || (!p.user && of.length === 1 && list.filter((x) => x.provider === p.provider && plan(x)).length === 1 ? of[0] : null);
     if (!b || b.error || b.asOf || gone.has(b)) continue;
     gone.add(b);
@@ -805,7 +816,7 @@ function rowBalance(p) {
 // Usage's (app.js)
 function markBalances() {
   const byId = new Map((providers?.providers || []).map((p) => [p.id, p]));
-  for (const row of document.querySelectorAll("#providers .row.provider[data-id], #offProviders .row.provider[data-id]")) {
+  for (const row of document.querySelectorAll(PV_ROWS + "[data-id]")) {
     const sub = row.querySelector(".who > .sub"), p = byId.get(row.dataset.id);
     if (!sub || !p) continue;
     const amount = rowBalance(p), had = sub.querySelector(":scope > .pv-bal");
@@ -1146,6 +1157,7 @@ function holdsLine(h, prov) {
 const holdsWhy = {
   low: () => t("Under {n}% of it is used: a rounded share that small is too coarse to scale up", { n: 5 }),
   clock: () => t("Its reset time isn't known, so neither is when it began"),
+  span: () => t("How long it runs isn't known, so neither is when it began"),
   log: () => t("It began before magpie's request log, so some of its calls weren't seen"),
   none: () => t("magpie hasn't routed a call through this account in it yet"),
   credits: () => t("A call in it may have been paid from credits or extra usage, not from the window"),
@@ -1157,6 +1169,22 @@ function holdsUnknownLine(why) {
   const line = el("span", "quota-holds-why", t("Whole: not enough data"));
   line.title = t("The whole window can't be estimated from magpie's calls yet") + "\n" + holdsWhy[why]();
   return line;
+}
+
+// magpie's own requests (#1839): the ones it made by itself, not an agent —
+// a routing group's classifier, a web search, an image description — which
+// go to the same keys and accounts as the agents' and count against them,
+// told apart wherever usage is shown: a mark on magpie's rows, and how many
+// of a model's, a key's or an account's calls were its own. Only usage
+// says them (here and ownline.js), and this file is loaded beside app.js in
+// every window, so they live with it, out of the core's budget.
+function ownWhy() {
+  return t("Requests magpie made by itself, not an agent: a routing group's classifier, a web search or an image description. They count against the key or account like any other request.");
+}
+function ownBadge() {
+  const b = el("span", "own-badge", t("magpie's own"));
+  b.title = ownWhy();
+  return b;
 }
 
 // The Agents list folds the clients that are small and idle into one
@@ -1206,7 +1234,7 @@ function renderUsage() {
   view.classList.remove("loading");
   view.removeAttribute("aria-busy");
   renderPeriod();
-  costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced));
+  costHead(fmtCost(u), u.unpriced ? unpricedCalls(u.unpriced) : "", unpricedCallsWhy(u.unpriced), (u.models || []).filter((g) => g.unpriced && (g.asked || g.model)).map((g) => ({ model: g.asked || g.model, n: usageTokens(g) })));
 
   const stats = $("#stats");
   stats.replaceChildren();
@@ -1575,6 +1603,32 @@ async function setModelPrice(model) {
   cells[0].focus(NO_SCROLL);
 }
 
+// unpricedPick: the "N models unpriced" under a cost, a way to price them
+// (oTcqqywFcEVlCqT on X: 31 of them, and only a right-click on a Models
+// bar, for the six bars shown, could). models is [{model, n}], most tokens
+// first: one opens its price, more a list of them to pick from, each to
+// Set price… Each is priced at the id it is given, the one its page looks
+// the price up by: the Overview's a model's own, namespace and all
+// (qa-a/paperclip-qa, #9116), the Sessions page's the id after its last
+// "/". The same id twice, the same model from two providers, is one.
+function unpricedPick(b, models) {
+  const byId = new Map();
+  for (const m of models) {
+    const id = m.model;
+    if (id) byId.set(id, (byId.get(id) || 0) + (m.n || 0));
+  }
+  const list = [...byId].sort((x, y) => y[1] - x[1]);
+  if (!list.length) return;
+  b.setAttribute("aria-haspopup", list.length > 1 ? "menu" : "dialog");
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (list.length === 1) return setModelPrice(list[0][0]);
+    if (b.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(b, list.map(([id, n]) => ({ v: id, name: id, literalName: true, note: n ? t("{n} tokens", { n: fmtN(n) }) : "" })), "",
+      (id) => setModelPrice(id), "Set a price", "sess-menu", "left", false, list.length > 8 ? "Search models" : "");
+  };
+}
+
 // countable is whether the Usage page's Agents list offers to count a
 // client as an agent: one magpie doesn't know, not magpie's own (#1839)
 // nor the calls that named no client.
@@ -1647,8 +1701,8 @@ async function hideUsageAgent(id, hide) {
 // card's own menu (quotaCardMenus). Only from what is shown: routing, caps
 // and the counting never hear of it; the tray panel's Allowances tab
 // (panelPageCut) and the menu bar (trayShown, onkashiko on X) leave it out
-// too. Each is kept by its tray card id and its kind
-// (cardHideKey), in magpie's settings (usageCardsHidden), so every window
+// too. Each is kept by its tray card id (a key's by its fingerprint,
+// #9103) and its kind (cardHideKey), in magpie's settings (usageCardsHidden), so every window
 // and magpie web agree; one line at the section's end says how many, and
 // has them back.
 let quotaHidOpen = false; // the hidden cards listed under their line
@@ -1659,7 +1713,19 @@ const cardHideKey = (q) => trayCardID(q) + "|" + cardHideKind(q);
 // the keys a card as drawn stands for: a plan's card carrying its key's
 // balance (keyCards) hides both
 const cardHideKeys = (q) => [cardHideKey(q), ...(q.balanceCard ? [q.balanceCard + "|balance"] : [])];
-const hiddenCards = () => new Set(state.settings?.usageCardsHidden || []);
+// trayCardWas: a key's card as a magpie before kept it, by the key's name
+// (provider.QuotaCardWas, #9103)
+const trayCardWas = (q) => q.key && q.user ? q.provider + "|" + q.user : "";
+// the keys kept, a key's card kept by its name before read as its
+// fingerprint's too; was gets those names
+function hiddenCards(was) {
+  const hid = new Set(state.settings?.usageCardsHidden || []);
+  if (hid.size) for (const q of quotas || []) for (const kind of ["plan", "balance"]) {
+    const w = trayCardWas(q) && trayCardWas(q) + "|" + kind;
+    if (w && hid.has(w)) { hid.add(trayCardID(q) + "|" + kind); was?.add(w); }
+  }
+  return hid;
+}
 const cardPeeked = (q) => !!usagePeek && (trayCardID(q) === usagePeek || q.provider === usagePeek);
 // spendCards: a card for each provider the period's calls went to that
 // has none of its own, no balance or plan to read (Puremilk_chun on X: a
@@ -2184,8 +2250,10 @@ async function hideQuotaRows(keys, hide) {
 // hideQuotaCards hides cards from the Overview, or has them back: drawn at
 // once, put back if the save fails
 async function hideQuotaCards(keys, hide) {
-  const prev = state.settings || {};
-  const cur = (prev.usageCardsHidden || []).filter((k) => !keys.includes(k));
+  const prev = state.settings || {}, was = new Set();
+  // a key's card kept by its name is kept by its fingerprint from now on,
+  // so Unhide has it back and another key of that name keeps its own
+  const cur = [...hiddenCards(was)].filter((k) => !was.has(k) && !keys.includes(k));
   const cardsHidden = hide ? [...cur, ...keys] : cur;
   usagePeek = "";
   state.settings = { ...prev, usageCardsHidden: cardsHidden };
@@ -5332,20 +5400,23 @@ function renderSessions() {
   // the range's totals, of every session under the filters
   const used = rows.filter((r) => byAgent(r) && byModel(r) && byFolder(r));
   const tot = { input: 0, output: 0, cache_read: 0, cache_write: 0, cost: 0, unpriced: 0 };
-  const unpriced = new Set();
+  const unpriced = new Map();
   for (const r of used) {
     for (const k of ["input", "output", "cache_read", "cache_write", "cost"]) tot[k] += r[k];
-    if (!r.priced) unpriced.add(r.model);
+    if (!r.priced) unpriced.set(r.model, (unpriced.get(r.model) || 0) + usageTokens(r));
   }
   tot.unpriced = unpriced.size;
+  // priced from any provider by the id after its last "/", as a session's
+  // model is looked up (sessions' priceOf) and the bars' Set price… is
+  const unpricedList = [...unpriced].map(([model, n]) => ({ model: model.slice(model.lastIndexOf("/") + 1), n }));
   // active time isn't told apart by model
   const active = sessModel ? null : acts.filter((a) => byAgent(a) && byFolder(a)).reduce((n, a) => n + a.seconds, 0);
 
   const c = tot.cost ? fmtCost(tot) : "";
-  const unpricedNote = tot.unpriced ? t("Not counted: {models}, with no known price", { models: sessModelNames([...unpriced]) }) : t("Estimated at effective model prices. A model's price at one provider is set in that provider's Model settings and counts over its list price");
+  const unpricedNote = tot.unpriced ? t("Not counted: {models}, with no known price", { models: sessModelNames([...unpriced.keys()]) }) : t("Estimated at effective model prices. A model's price at one provider is set in that provider's Model settings and counts over its list price");
   // a session's models are counted, not its calls: the agents' files price by model
   const unpricedModels = tot.unpriced ? t(tot.unpriced === 1 ? "{n} model unpriced" : "{n} models unpriced", { n: tot.unpriced }) : "";
-  costHead(c, unpricedModels, unpricedNote);
+  costHead(c, unpricedModels, unpricedNote, unpricedList);
 
   // the overview is read again for the filters as they are now; until it is
   // in, the last one stands, dimmed
@@ -5404,6 +5475,10 @@ function renderSessions() {
         const s = el("small", "parts");
         s.append(...usageParts(sub));
         e.append(s);
+      } else if (sub instanceof Node) {
+        const s = el("small", "");
+        s.append(sub);
+        e.append(s);
       } else if (sub) e.append(el("small", "", sub));
       stats.append(e);
     };
@@ -5413,7 +5488,14 @@ function renderSessions() {
       t("Tokens in and out per session: the middle session's, and what nine in ten stay under"), stale ? "stale" : "");
     // counted as the Overview's tokens tile is, by the same pick (#2591)
     tile(fmtN(usageTokens(tot)), usageTokensPick(), [t("{a} in · {b} out", { a: fmtN(tot.input), b: fmtN(tot.output) }), ...(usageWithCache && cacheOf(tot) ? [t("{a} cache", { a: fmtN(cacheOf(tot)) })] : [])]);
-    tile(c || "—", t("cost"), unpricedModels || t("at effective prices"), unpricedNote);
+    // the models it couldn't price, each to set a price for
+    let priceThem = "";
+    if (unpricedModels) {
+      priceThem = el("button", "kpi-unpriced", unpricedModels);
+      priceThem.type = "button";
+      unpricedPick(priceThem, unpricedList);
+    }
+    tile(c || "—", t("cost"), priceThem || t("at effective prices"), unpricedNote);
     // input leaves out what was read from the cache and written to it
     const prompt = tot.input + tot.cache_read + tot.cache_write;
     tile(fmtN(tot.cache_read), t("cache read"), tot.cache_read && prompt ? t("hit rate {p}", { p: hitPct(tot.cache_read / prompt) }) : "", tipOf(tot.cache_read && hitTip(tot.cache_read, prompt), tot.cache_write ? t("{n} written", { n: fmtN(tot.cache_write) }) : ""));

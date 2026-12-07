@@ -523,7 +523,8 @@ const (
 	// gives, and is sent again asking for the least it takes
 	failFloor = "floor"
 	// failSight: the model turned an image away (imageRefused), and is
-	// asked again with the request's images described (refuseSight)
+	// asked again with the request's images described (refuseSight), or
+	// with a tool's or an earlier turn's omitted, or the next is asked
 	failSight = "sight"
 	// failUpdate: the upstream turned away the configuration_update items
 	// a changed effort went as (#617), and the request is sent again
@@ -3123,6 +3124,10 @@ type left struct {
 	// credits in it expire, sooner than it renews (Allowance.Pace)
 	restarts              time.Time
 	dueRestart, dueExpiry bool
+	// dueShort: pace went by a short window beside the week, due is when
+	// it renews and dueLeft its own share left then (Allowance.PaceShort)
+	dueShort bool
+	dueLeft  float64
 	// the count used is the share of, when the vendor counts it so
 	// (Allowance.Count): amount of of, in unit
 	amount, of float64
@@ -3168,7 +3173,16 @@ func learns(c candidate, lefts map[allowanceKey]left) bool {
 // others (sink.go). A group's heads keep the group's order: a member's
 // trial is spent before the next member.
 func weigh(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
-	cs, wg := weighRouted(p, cs, model, from)
+	return weighAs(p, cs, model, from, false)
+}
+
+// weighAs is weigh, dry for a preview (PlanGroup): the routing's strategy
+// orders cs from its pool's state and changes none of it (routes.Peek),
+// another magpie's card isn't asked for again, and a strategy a plugin
+// registered isn't run — it may keep state of its own — so its pool is
+// left in its listed order.
+func weighAs(p provider.Provider, cs []candidate, model string, from provider.Protocol, dry bool) ([]candidate, weighing) {
+	cs, wg := weighRouted(p, cs, model, from, dry)
 	if p.Routing != provider.Manual && !strings.HasPrefix(p.ID, provider.GroupPrefix) {
 		cs, wg.behind = behindOthers(cs, time.Now())
 	}
@@ -3208,7 +3222,7 @@ func goesRound(routing string) bool {
 }
 
 // weighRouted is weigh by the routing alone.
-func weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol) ([]candidate, weighing) {
+func weighRouted(p provider.Provider, cs []candidate, model string, from provider.Protocol, dry bool) ([]candidate, weighing) {
 	var wg weighing
 	if len(cs) == 0 {
 		return cs, wg
@@ -3229,7 +3243,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			// model there, as last read from it (#6708, zzh11223311 on X);
 			// read again in the background only when there is another to
 			// weigh it against
-			a, m, free, ok = remoteSeat(c.p, c.model, len(cs) > 1)
+			a, m, free, ok = remoteSeat(c.p, c.model, len(cs) > 1 && !dry)
 		} else if c.p.Account == nil {
 			// a key that reads its own windows is weighed by them as an
 			// account is; any other key isn't known
@@ -3250,6 +3264,7 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			l := left{used: u, renews: r, fullest: a.Fullest(m, now), fullestName: a.FullestName(m, now), soon: a.Renewal(m, now), unreached: a.Unreached(m, now), lapse: a.Lapse(m, now), lapsing: a.Lapsing(m, now), pace: pc, due: due, amount: amt, of: of, unit: unit,
 				restarts: rs, dueRestart: !rs.IsZero() && due.Equal(rs), credits: spendsCredits(c.p, a)} // one not known counts as unused
 			l.dueExpiry = !l.dueRestart && !l.lapse.IsZero() && due.Equal(l.lapse)
+			l.dueLeft, l.dueShort = a.PaceShort(m, now)
 			l.weekLow = u >= lowShare && u < usedShare && a.CapUsed(m, now) < lowShare
 			l.first = l.credits && c.p.Account.UsageAgent() == "codex" && provider.CodexCreditsFirst(c.p.Account.User)
 			if b, bu, has := a.Left(m); has {
@@ -3267,6 +3282,9 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 	// the routing's strategy orders them (internal/routes): Smart, or one
 	// a plugin registered; one not registered leaves them in their order
 	st, ok := routes.Find(p.Routing)
+	if ok && dry {
+		st, ok = builtinStrategy(p.Routing)
+	}
 	if !ok {
 		return cs, wg
 	}
@@ -3357,7 +3375,11 @@ func weighRouted(p provider.Provider, cs []candidate, model string, from provide
 			wg.window[c.restID()] = seats[i].Window
 		}
 	}
-	order := routes.Apply(st, p.ID, seats)
+	pool := p.ID
+	if dry {
+		pool = routes.Peek(pool)
+	}
+	order := routes.Apply(st, pool, seats)
 	out := make([]candidate, 0, len(cs))
 	for _, i := range order {
 		out = append(out, cs[i])

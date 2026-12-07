@@ -248,11 +248,14 @@ var (
 	ErrDesktopNoApp      = errors.New("Claude Desktop (Claude.app) isn't installed")
 )
 
-// desktopClaudeApp is the user's Claude.app, "" when none is installed; a
+// desktopClaudeApp is the user's Claude.app, "" when none is installed,
+// never Claude Magpie's own copy of it, which Spotlight may find too; a
 // var for tests.
 var desktopClaudeApp = func() string {
+	home, _ := os.UserHomeDir()
+	mine := filepath.Join(home, "Applications", "Claude Magpie.app") + string(filepath.Separator)
 	for _, b := range macBundles(claudeDesktopApp) {
-		if bundleExecutable(b, claudeDesktopApp.id) != "" {
+		if !strings.HasPrefix(b, mine) && bundleExecutable(b, claudeDesktopApp.id) != "" {
 			return b
 		}
 	}
@@ -281,6 +284,23 @@ func desktopIsoHere(home string) string {
 // desktopIsoRemove takes the isolated Desktop's launcher away. The
 // launcher maker is gone, so there is never one to take away.
 func desktopIsoRemove(home string) (string, error) { return "", nil }
+
+// desktopTwinBundles is where an isolated Desktop an older magpie made
+// runs from besides Claude.app: Claude Magpie's copy of it, while that
+// app is there. Restart still has to find it there.
+func desktopTwinBundles() []string {
+	home, _ := os.UserHomeDir()
+	p := desktopIsoHere(home)
+	if p == "" {
+		return nil
+	}
+	return []string{filepath.Join(p, "Contents", "Helpers", "Claude.app")}
+}
+
+// KeepClaudeMagpieCurrent would make an older Claude Magpie.app again as
+// magpie starts serving. The launcher maker is gone, so an app already
+// there is left as it is.
+func KeepClaudeMagpieCurrent(context.Context) {}
 
 // saveDesktopIsolated keeps the user's choice; a var for tests.
 var saveDesktopIsolated = func(on bool) error {

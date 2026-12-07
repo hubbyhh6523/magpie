@@ -28,7 +28,7 @@ func renamesTold(t *testing.T) *[][2]string {
 // its id at relay4, beside picks of another provider's that stay.
 func pickedOnRelay4(s *settings.Settings) {
 	for _, p := range []*string{
-		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.RedactRouteTo,
+		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.SpeechToText, &s.TextToSpeech, &s.RedactRouteTo,
 		&s.CodexTitles, &s.CodexDescriptions, &s.CodexPredictions, &s.CodexSuggestions,
 		&s.CodexAutoReview, &s.CodexSubagentModel, &s.CodexCompactModel,
 		&s.AgySubagentModel, &s.DesktopSubagentModel, &s.DshCompactModel,
@@ -53,6 +53,7 @@ func pickedOnRelay4(s *settings.Settings) {
 	s.RelayCheckins = map[string]bool{"relay4": true, "other": true}
 	s.CheckinAtOf = map[string]string{"relay:relay4": "08:30", "relay:other": "09:00", "trae": "10:00"}
 	s.ClockZones = map[string]string{"checkinAtOf/relay:relay4": "Asia/Shanghai", "checkinAtOf/trae": "UTC"}
+	s.ProviderGroups = []settings.ProviderGroup{{ID: "g1", Name: "Relays", Members: []string{"other", "relay4"}, Folded: true}}
 }
 
 // wantOnRelay5 checks every setting pickedOnRelay4 wrote names relay5 now,
@@ -61,6 +62,7 @@ func wantOnRelay5(t *testing.T, s settings.Settings) {
 	t.Helper()
 	for name, got := range map[string]string{
 		"Vision": s.Vision, "Translate": s.Translate, "ImageGen": s.ImageGen, "VideoGen": s.VideoGen,
+		"SpeechToText": s.SpeechToText, "TextToSpeech": s.TextToSpeech,
 		"RedactRouteTo": s.RedactRouteTo, "CodexDescriptions": s.CodexDescriptions,
 		"CodexPredictions": s.CodexPredictions, "CodexSuggestions": s.CodexSuggestions,
 		"CodexAutoReview": s.CodexAutoReview, "CodexSubagentModel": s.CodexSubagentModel,
@@ -96,6 +98,7 @@ func wantOnRelay5(t *testing.T, s settings.Settings) {
 	check("RelayCheckins", s.RelayCheckins, map[string]bool{"relay5": true, "other": true})
 	check("CheckinAtOf", s.CheckinAtOf, map[string]string{"relay:relay5": "08:30", "relay:other": "09:00", "trae": "10:00"})
 	check("ClockZones", s.ClockZones, map[string]string{"checkinAtOf/relay:relay5": "Asia/Shanghai", "checkinAtOf/trae": "UTC"})
+	check("ProviderGroups", s.ProviderGroups, []settings.ProviderGroup{{ID: "g1", Name: "Relays", Members: []string{"other", "relay5"}, Folded: true}})
 }
 
 // A provider renamed is named by its new id in every setting that picked
@@ -189,6 +192,9 @@ func TestFoldMovesProviderRefs(t *testing.T) {
 	s.Vision = "nvidia-2/z-ai/glm-5.3"
 	s.DisabledModels = []string{"nvidia-2/deepseek-ai/deepseek-v4"}
 	s.TrayUsages = []string{"nvidia-2", "nvidia"}
+	// the copy's group on the Providers page is left: the one kept is in a
+	// group of its own already, and a provider is in one at most (#7230)
+	s.ProviderGroups = []settings.ProviderGroup{{ID: "a", Name: "A", Members: []string{"nvidia"}}, {ID: "b", Name: "B", Members: []string{"x", "nvidia-2"}}}
 	if err := settings.Save(s); err != nil {
 		t.Fatal(err)
 	}
@@ -204,6 +210,9 @@ func TestFoldMovesProviderRefs(t *testing.T) {
 	}
 	if !slices.Equal(got.TrayUsages, []string{"nvidia"}) {
 		t.Errorf("TrayUsages = %v", got.TrayUsages)
+	}
+	if want := []settings.ProviderGroup{{ID: "a", Name: "A", Members: []string{"nvidia"}}, {ID: "b", Name: "B", Members: []string{"x"}}}; !reflect.DeepEqual(got.ProviderGroups, want) {
+		t.Errorf("ProviderGroups = %+v", got.ProviderGroups)
 	}
 	if want := [][2]string{{"nvidia-2", "nvidia"}}; !slices.Equal(*told, want) {
 		t.Errorf("hooks told %v, want %v", *told, want)

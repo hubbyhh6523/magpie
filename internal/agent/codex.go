@@ -918,26 +918,26 @@ func codexIn(at place) *Agent {
 	// 出来模型了"), so they move as OpenAI's do. Disconnected, or with CC
 	// Switch back on that provider, bringBack gives them back to it. An id
 	// of magpie's length moves in place; any other is rewritten with a
-	// copy kept, the last 30 days of it as the packed ones below; older
-	// ones from Sessions.
+	// copy kept, as the packed ones below.
 	//
 	// Codex 0.166 resumes a thread only on the provider it is on now (the
 	// app: "This chat uses openai, but your current provider is magpie.
 	// Switch to openai to continue", 毅 on Discord), so a packed thread
-	// left on OpenAI could no longer be reopened at all. Those whose last
-	// turn was in the last 30 days move too, rewritten with a copy kept
-	// as bringBack's are (MovePackedCodexThreads), newest first and
-	// packedBudget bytes a sync: the rest of a big history follows over
-	// the next syncs, each asked for at once while some are left (one
-	// left for a sync hours away was refused all that while, Lice9735 on
-	// X), and older ones from Sessions (ResumeNow moves one
-	// as it is reopened).
+	// left on OpenAI could no longer be reopened at all. They move too,
+	// rewritten with a copy kept as bringBack's are
+	// (MovePackedCodexThreads), newest first and packedBudget bytes a
+	// sync: the rest of a big history follows over the next syncs, each
+	// asked for at once while some are left (one left for a sync hours
+	// away was refused all that while, Lice9735 on X). Of any age: those
+	// past 30 days stayed on OpenAI once, and the Codex app left them out
+	// of a project's chats and refused each one (xiaoguoba962464 on X:
+	// "看不到之前的一部分旧会话记录").
 	//
 	// A paginated thread (Codex 0.166 on) goes by its row in Codex's state
 	// database, not its files: Codex lists and resumes it on the provider
 	// the row names. Every one moves by that row alone, of any age, packed
-	// or not, any id's length (RetagPagedCodexThreads): the 30 days and
-	// the budget above left an API-key user's older OpenAI threads, and
+	// or not, any id's length (RetagPagedCodexThreads): a 30 days' bound
+	// and the budget above left an API-key user's older OpenAI threads, and
 	// the Codex app refused each one ("This chat uses openai, but your
 	// current provider is magpie", Parry_Moody and Cyrus on Discord).
 	// bringBack moves them back the same way.
@@ -1097,8 +1097,7 @@ func codexIn(at place) *Agent {
 	// custom to continue", yikelizi9438 on Discord, the Codex app on
 	// Windows). Those threads move to OpenAI, where Codex resumes them
 	// through magpie, as bringOver moves them onto magpie: in place when
-	// the id is OpenAI's length, the last 30 days of them rewritten with a
-	// copy kept otherwise. Each one moved is kept (codex.brought) for the
+	// the id is OpenAI's length, rewritten with a copy kept otherwise. Each one moved is kept (codex.brought) for the
 	// Disconnect, which puts the provider back, to give them back to it
 	// (giveBeside); OpenAI's own threads stay. None while a profile is
 	// chosen or names that provider, and none from a distro's Codex.
@@ -1609,9 +1608,8 @@ func codexIn(at place) *Agent {
 	// harris on Discord, the Codex app after CC Switch), and switching
 	// would refuse every thread of theirs instead. Those threads move to
 	// that provider, where Codex resumes them, as bringBeside moves that
-	// provider's onto OpenAI: in place when the id is OpenAI's length, the
-	// last 30 days of them rewritten with a copy kept otherwise, a
-	// paginated one by its row. Each one moved is kept (codex.lent) for
+	// provider's onto OpenAI: in place when the id is OpenAI's length,
+	// rewritten with a copy kept otherwise, a paginated one by its row. Each one moved is kept (codex.lent) for
 	// giveLent to give back once Codex is on OpenAI again. CC Switch's
 	// OpenAI mirror at the top is such a provider too: the Codex app
 	// names both by the name "OpenAI" and refused OpenAI's threads with
@@ -1723,7 +1721,9 @@ func codexIn(at place) *Agent {
 		}
 		return viaBase() && s[at.key("codex.failover")] == "1"
 	}
-	modelOptions := func(withMagpie bool) []Option {
+	// modelOptions is what a model field of Codex's offers, keep the value
+	// that field is set to
+	modelOptions := func(withMagpie bool, keep string) []Option {
 		var own []Option
 		// each of Codex's own says which way it goes, as Claude Code's do:
 		// to its provider directly, or through magpie while routed by the
@@ -1760,6 +1760,15 @@ func codexIn(at place) *Agent {
 			own = say(group(p, codexNamed(catalog.Codex())))
 		} else {
 			own = codexInMagpie(say(group("OpenAI", codexNamed(ownCodex()))))
+			// through magpie, Codex lists the account's models the user
+			// left in its list on the Agents page (CodexNativeHidden), and
+			// its picker here offers those alone, but for the one the field
+			// is set to: it offered every one via magpie while Codex's
+			// /model and the Codex app showed three, and the user took the
+			// ones ticked here for Codex's (n1ght-ow, #9219)
+			if off := provider.CodexNativeHidden(); through && len(off) > 0 {
+				own = slices.DeleteFunc(own, func(o Option) bool { return off[o.Value] && o.Value != keep })
+			}
 			// with magpie Codex's provider (magpie API, or a magpie model
 			// picked with no ChatGPT sign-in beside it), Codex's own models
 			// are reached through magpie on a ChatGPT account there: picked
@@ -2509,7 +2518,7 @@ func codexIn(at place) *Agent {
 				Key: "model", Label: "model",
 				Get:     func() string { return get("model") },
 				Set:     set,
-				Options: func(map[string]string) []Option { return modelOptions(true) },
+				Options: func(map[string]string) []Option { return modelOptions(true, get("model")) },
 			},
 			{
 				Key: "effort", Label: "effort",
@@ -2560,7 +2569,10 @@ func codexIn(at place) *Agent {
 					}
 					return dropSubEffort()
 				},
-				Options: func(map[string]string) []Option { return modelOptions(routed()) },
+				Options: func(map[string]string) []Option {
+					v, _ := subagent()
+					return modelOptions(routed(), v)
+				},
 			},
 			{
 				// the model magpie puts every subagent on, whatever the
@@ -2682,7 +2694,10 @@ func codexIn(at place) *Agent {
 					}
 					return nil
 				},
-				Options: func(map[string]string) []Option { return modelOptions(routed()) },
+				Options: func(map[string]string) []Option {
+					v, _ := memories()
+					return modelOptions(routed(), v)
+				},
 			},
 			{
 				// how Codex takes magpie's models: beside its ChatGPT
@@ -2734,7 +2749,7 @@ func codexIn(at place) *Agent {
 						{Value: "", Label: "ChatGPT", Note: "magpie's models join Codex's own; Codex stays signed in to ChatGPT, and while the Codex app blocks its account (out of allowance, no credits left) magpie is Codex's provider, so the app still sends"},
 						{Value: "chatgpt", Label: "Always ChatGPT", Note: "as ChatGPT, and kept so while the Codex app blocks its account: magpie never becomes Codex's provider. The Codex app may then send nothing till the account has room; Codex CLI goes on through magpie"},
 						{Value: "api", Label: "magpie API", Note: "magpie is Codex's provider, with magpie's models only; the Codex app keeps its ChatGPT account (its chats, projects and Chrome control) while the account has room"},
-						{Value: codexGatewayLogin, Label: "magpie gateway", Note: "magpie is Codex's provider, with magpie's models only, and the Codex app signs in through magpie's gateway too: ChatGPT accounts added in magpie only serve magpie's models. The app has none of its ChatGPT chats, projects or Chrome control"},
+						{Value: codexGatewayLogin, Label: "Always magpie", Note: "magpie is Codex's provider for good, with magpie's models only: nothing switches at the limit or the reset. The Codex app signs in through magpie's gateway too, and ChatGPT accounts added in magpie serve it through magpie's models and routing groups. The app has none of its ChatGPT chats, projects or Chrome control"},
 					}
 				},
 			},
@@ -2767,24 +2782,23 @@ func codexIn(at place) *Agent {
 	return a
 }
 
-// codexGatewayLogin is Codex's sign-in field set to magpie gateway: magpie
-// API with the Codex app on magpie's gateway rather than a ChatGPT account.
+// codexGatewayLogin is Codex's sign-in field set to Always magpie (labelled
+// "magpie gateway" before #6140): magpie API with the Codex app on magpie's
+// gateway rather than a ChatGPT account, so nothing switches at the limit
+// or the reset.
 const codexGatewayLogin = "gateway"
 
 // codexAPILogin is whether the sign-in field v has magpie as Codex's
-// provider whatever its sign-in: magpie API or magpie gateway.
+// provider whatever its sign-in: magpie API or Always magpie.
 func codexAPILogin(v string) bool { return v == "api" || v == codexGatewayLogin }
 
 // ccSwitchOfficial is the provider id CC Switch 3.17 to 3.20 gave the
 // official ChatGPT account through its local proxy.
 const ccSwitchOfficial = "cc-switch-official"
 
-// packedSince and packedBudget bound codexOnto's move of the threads it
-// rewrites: those with a turn in the last 30 days, 128 MB of them a call,
-// another asked for at once while some are left. packedBudget is a var
-// for a test.
-const packedSince = 30 * 24 * time.Hour
-
+// packedBudget bounds codexOnto's move of the threads it rewrites: 128 MB
+// of them a call, newest first, another asked for at once while some are
+// left. A var for a test.
 var packedBudget int64 = 128 << 20
 
 // codexThreadTableOurs says whether config.toml's provider id, decoded as
@@ -3183,9 +3197,8 @@ func codexStaleCache(path, tag string) error {
 // codexOnto moves the threads of the Codex home dir on the provider from
 // to the provider to, where Codex lists and resumes them: in place when
 // the ids are the same length (RelabelCodexThreads), a paginated one by
-// its row at any age (RetagPagedCodexThreads), and the rest whose last
-// turn is in the last packedSince rewritten with a copy kept, newest
-// first and packedBudget bytes a call. It says the ids it moved, and more
+// its row at any age (RetagPagedCodexThreads), and the rest, of any age,
+// rewritten with a copy kept, newest first and packedBudget bytes a call. It says the ids it moved, and more
 // when the budget left some for another call. bringOver, bringBeside and
 // lendOwn move with it.
 func codexOnto(dir, from, to string) (ids []string, more bool) {
@@ -3205,7 +3218,7 @@ func codexOnto(dir, from, to string) (ids []string, more bool) {
 	if len(from) != len(to) {
 		move = sessions.MoveRecentCodexThreads
 	}
-	packed, more, err := move(dir, from, to, time.Now().Add(-packedSince), packedBudget)
+	packed, more, err := move(dir, from, to, time.Time{}, packedBudget)
 	for _, m := range packed {
 		ids = append(ids, m.ID)
 	}
@@ -3386,11 +3399,34 @@ func TakeCodexLeftovers() (bool, error) {
 // be read. A model added, removed, shown, hidden or moved is another
 // list; its efforts, names and text changing are not, and wait for the
 // app-server's next launch.
+//
+// A model's speeds are what the app offers for it too: its Fast button
+// shows only for a model whose entry has a fast tier, read as the
+// app-server starts. Serves Fast ticked for a provider's model in magpie
+// gave its entry the tier, and the running app showed no Fast for it
+// (wxkwxk666 on X), so a model's speeds changing is another list.
 func deskNames(b []byte) string {
 	type entry struct {
 		Slug       string `json:"slug"`
 		Visibility string `json:"visibility"`
 		Priority   int    `json:"priority"`
+		Tiers      []struct {
+			ID string `json:"id"`
+		} `json:"service_tiers"`
+		Speeds []string `json:"additional_speed_tiers"`
+	}
+	// name is a model's slug, with its speeds after a tab when it has any
+	name := func(m entry) string {
+		var speeds []string
+		for _, t := range m.Tiers {
+			speeds = append(speeds, t.ID)
+		}
+		speeds = append(speeds, m.Speeds...)
+		if len(speeds) == 0 {
+			return m.Slug
+		}
+		slices.Sort(speeds)
+		return m.Slug + "\t" + strings.Join(slices.Compact(speeds), ",")
 	}
 	var l struct {
 		Models []entry `json:"models"`
@@ -3402,7 +3438,7 @@ func deskNames(b []byte) string {
 	var hidden []string
 	for _, m := range l.Models {
 		if m.Visibility == "hide" {
-			hidden = append(hidden, m.Slug)
+			hidden = append(hidden, name(m))
 		} else {
 			listed = append(listed, m)
 		}
@@ -3411,7 +3447,7 @@ func deskNames(b []byte) string {
 	slices.Sort(hidden)
 	names := make([]string, 0, len(l.Models)+1)
 	for _, m := range listed {
-		names = append(names, m.Slug)
+		names = append(names, name(m))
 	}
 	// the hidden ones after a line of their own: one shown or hidden is
 	// another list too

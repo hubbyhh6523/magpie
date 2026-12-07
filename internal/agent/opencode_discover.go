@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -151,7 +152,9 @@ func openCodeModelList(block any) []gateway.OpenCodeModel {
 
 func init() {
 	gateway.OpenCodeModels = func(two bool, api string) []gateway.OpenCodeModel {
-		if _, ok := openCodePackages[api]; !ok {
+		// each model's own is OpenCode 2's alone (opencode_protocol.go):
+		// OpenCode 1's list stays on Chat
+		if _, ok := openCodePackages[api]; !ok || api == openCodeEach && !two {
 			api = ""
 		}
 		block := magpieProviderJSONOn("opencode", "opencode", gateway.URL(), api)
@@ -169,11 +172,19 @@ func openCodePluginFor(block any) string {
 	b, _ := block.(map[string]any)
 	o, _ := b["options"].(map[string]any)
 	// the protocol the models' variants are for, which the plugin asks
-	// them on (opencode_protocol.go)
+	// them on (opencode_protocol.go): each model's own where one names a
+	// package of its own. With none, each model's own lists what Chat's
+	// does, and a sync writes the plugin again when the list changes
 	api := ""
 	for k, npm := range openCodePackages {
-		if npm == b["npm"] {
+		if npm == b["npm"] && k != openCodeEach {
 			api = k
+		}
+	}
+	ms, _ := b["models"].(orderedJSON)
+	for _, p := range ms {
+		if e, _ := p.v.(map[string]any); e != nil && e["provider"] != nil {
+			api = openCodeEach
 		}
 	}
 	data, _ := json.Marshal(map[string]any{
@@ -223,10 +234,20 @@ func openCodePluginGone(path string) error {
 // sync would have written it, with what of the user's a sync keeps (a
 // variant of theirs, a limit.output they typed: openCodeKept,
 // openCodeNativeKept); pure is magpie's own. Of each model magpie lists,
-// what stays is the fields of kept's that say other than pure's
-// (jsonDelta), which the plugin lays over magpie's. A model magpie doesn't
-// list was magpie's while magpie wrote the models whole, and goes the first
-// time (moved false); after that it is one the user added, and stays.
+// what stays is the fields that say other than pure's (jsonDelta), which
+// the plugin lays over magpie's.
+//
+// The first time (moved false) the file's models are magpie's, written
+// whole, and a value in them that isn't kept's is one magpie wrote before
+// (an older catalog's name or context), so the fields are kept's. After
+// that magpie writes none there, and every field is the user's: a name,
+// package or limit.context they put on one of magpie's models stays
+// (ManTouMT, #9121), with only limit.output kept's, where
+// a Max output they set in magpie is their word over the file's.
+//
+// A model magpie doesn't list was magpie's while magpie wrote the models
+// whole, and goes the first time; after that it is one the user added, and
+// stays.
 func (f ocFile) modelsLeft(key string, kept, pure any, moved bool) error {
 	raw, ok := edit.GetJSONRaw(f.path, key+".models")
 	if !ok {
@@ -251,7 +272,11 @@ func (f ocFile) modelsLeft(key string, kept, pure any, moved bool) error {
 			continue
 		}
 		if k, ok := keptBy[p.k]; ok {
-			cur = k
+			if moved {
+				cur = outputOf(cur, k)
+			} else {
+				cur = k
+			}
 		}
 		d, keep := jsonDelta(cur, base)
 		if !keep {
@@ -285,6 +310,24 @@ func (f ocFile) modelsLeft(key string, kept, pure any, moved bool) error {
 		return nil
 	}
 	return edit.SetJSON(f.path, edit.KV{Path: key + ".models", Value: out})
+}
+
+// outputOf is the model entry cur with kept's limit.output, where both
+// say one: the reply limit outputsKept settled on (the file's when it is
+// the user's, else magpie's).
+func outputOf(cur, kept any) any {
+	c, _ := cur.(map[string]any)
+	k, _ := kept.(map[string]any)
+	cl, _ := c["limit"].(map[string]any)
+	kl, _ := k["limit"].(map[string]any)
+	if cl == nil || kl == nil || cl["output"] == nil || kl["output"] == nil {
+		return cur
+	}
+	l := maps.Clone(cl)
+	l["output"] = kl["output"]
+	out := maps.Clone(c)
+	out["limit"] = l
+	return out
 }
 
 // modelsOf is the models of a provider block, by id, as JSON decodes them.

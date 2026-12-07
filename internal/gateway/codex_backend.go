@@ -1665,7 +1665,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				// and the Codex app was moved off a used-up account only at
 				// the next look, minutes on, Send greyed until it was
 				// restarted (unsplashz on Discord)
-				heardCodexLimits(acct, res)
+				heardCodexLimits(r.Context(), acct, res)
 				relayedAcct = acct.Account.User
 			}
 			// a web page or nothing at all, served 200, is the 502 it stands
@@ -2544,7 +2544,8 @@ func codexHeader(k string) bool {
 // makes on a hidden thread of its own goes without x-openai-subagent: its
 // x-codex-turn-metadata names the thread's source instead — "thread_title"
 // for the title of a new chat (#314), "guardian_review". A web search
-// magpie runs for a model that can't search is "web_search". DSH marks its
+// magpie runs for a model that can't search is "web_search", and an advisor
+// call magpie runs for Claude Code's advisor tool "advisor". DSH marks its
 // compaction with x-deepseek-harness-compact: "compact" too.
 func callKind(h http.Header) string {
 	v := strings.TrimSpace(h.Get("x-openai-subagent"))
@@ -2565,6 +2566,9 @@ func callKind(h http.Header) string {
 	}
 	if v == "" && h.Get("User-Agent") == RouterAgent {
 		v = "routing" // a group's classifier, asked before the turn (#1839)
+	}
+	if v == "" && h.Get("User-Agent") == AdvisorAgent {
+		v = usage.KindAdvisor // Claude Code's advisor, run by magpie (advise)
 	}
 	if v == "" && h.Get("x-openai-codex-luna-reserve") != "" {
 		v = "luna_reserve"
@@ -4241,13 +4245,16 @@ var compactWithin = 4 * time.Minute
 // (compactFails, #2274).
 func (s *Server) codexCompact(w http.ResponseWriter, r *http.Request, body []byte) {
 	key, model := compactKey(body), modelOf(body)
-	// Codex's compaction on the model a thread is leaving, under magpie's
-	// provider: one that fails is compacted locally, as Codex would have
-	// the turn's own model do it (previousModelCompaction), never the
-	// turn's failure. On CodexPath Codex's provider is its own "OpenAI",
-	// which asks the turn's model itself, a summary where magpie's local
-	// one is only what was asked and the last reply
-	prev := !strings.HasPrefix(r.URL.Path, CodexPath+"/") && previousModelCompaction(r, body)
+	// Codex's compaction on the model a thread is leaving: one that fails
+	// is compacted locally, as Codex would have the turn's own model do
+	// it (previousModelCompaction), never the turn's failure. On CodexPath
+	// too (canlee886 on X): Codex's own "OpenAI" provider asks the turn's
+	// model again only on some paths, and when that fails too it shows
+	// the old model's refusal. A ChatGPT account held at the cap the user
+	// set in magpie failed every turn of a thread switched to Grok, then
+	// to Azure, with "You've hit your usage limit", as the old model
+	// stays Codex's previous one until a compaction gets through
+	prev := previousModelCompaction(r, body)
 	if msg, held := s.compactFails.held(key, model); held && !prev {
 		log.Printf("codex compaction: %s", msg)
 		writeError(w, provider.Responses, http.StatusBadRequest, msg)
@@ -4783,9 +4790,11 @@ func itemUserWords(it map[string]any, text string) string {
 }
 
 type compactOutput struct {
-	Type    string `json:"type"`
-	Name    string `json:"name"` // a call's tool
-	Content []struct {
+	Type      string `json:"type"`
+	Name      string `json:"name"`      // a call's tool
+	CallID    string `json:"call_id"`   // a function_call's, the id its answer names (#4942)
+	Arguments string `json:"arguments"` // a function_call's, as the model wrote them
+	Content   []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`

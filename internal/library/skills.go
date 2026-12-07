@@ -379,7 +379,13 @@ func markedHash(p string) (string, bool) {
 // copyIn puts a copy of the library's skill at p, marked as magpie's, in
 // place of a link: made beside it and put in the place of what is there,
 // so the agent never finds half of one.
-func copyIn(p, name string) error {
+func copyIn(p, name string) error { return copyInAs(p, name, "") }
+
+// copyInAs is copyIn with the copy's SKILL.md naming it as instead, for an
+// agent that drops the skill by the name it gives (skill_specname.go);
+// "" keeps the library's. The mark says the name, the library's hash it
+// was made from, and the name line it had, for an edit taken back.
+func copyInAs(p, name, as string) error {
 	lib := skillDir(name)
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err
@@ -392,7 +398,17 @@ func copyIn(p, name string) error {
 		os.RemoveAll(next)
 		return err
 	}
-	if err := markCopy(next, "copied from "+lib+" by magpie, and copied again when it changes\n"); err != nil {
+	says := "copied from " + lib + " by magpie, and copied again when it changes\n"
+	if as != "" {
+		from := hashDir(realDir(lib))
+		was, err := giveName(next, as)
+		if err != nil {
+			os.RemoveAll(next)
+			return err
+		}
+		says += renameMark(as, from, was)
+	}
+	if err := markCopy(next, says); err != nil {
 		os.RemoveAll(next)
 		return err
 	}
@@ -833,6 +849,11 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 		if s == nil || !t.readsSharedDir() || isShared {
 			return false
 		}
+		// by a name the agent drops, it has the skill there for nothing:
+		// it gets a copy of its own, named as it takes (skill_specname.go)
+		if l.nameIn(t, sharers, s.Name) != "" {
+			return false
+		}
 		if skipsJunctions(id) && linked(filepath.Join(sharedSkillsDir(), s.Name)) {
 			return false
 		}
@@ -874,7 +895,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 	slash := slashFor(t, all, sharers, routed)
 	dropStubs(t, slash, res)
 	if !t.Gone {
-		defer l.placeRouter(t, routed, slash, a, res)
+		defer l.placeRouter(t, sharers, routed, slash, a, res)
 	}
 	var mine []string
 	for _, name := range a.Skills {
@@ -917,6 +938,10 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 		if routed[s.Name] {
 			continue
 		}
+		// one by a name the agent drops goes as a copy naming it as it
+		// takes (skill_specname.go)
+		as := l.nameIn(t, sharers, s.Name)
+		cp := cp || as != ""
 		// in a WSL distro, magpie's one copy there is what the agent's
 		// link leads to (wsl_skills.go): made, or made again, first
 		if t.Store != "" && !cp {
@@ -986,7 +1011,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 			// (Windows without the right to) and left a copy instead
 			again := cp && linked(p)
 			if ours(p, s.Name) && !linked(p) && l.libHash(s.Name) != "" {
-				current, err := copyIsFresh(p, l.libHash(s.Name), l.untouched[p])
+				current, err := copyHolds(p, l.libHash(s.Name), as, l.untouched[p])
 				if err != nil {
 					res.fail(id, "skill:"+s.Name, err)
 					continue
@@ -994,7 +1019,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 				again = !current
 			}
 			if ours(p, s.Name) && again {
-				if err := copyIn(p, s.Name); err != nil {
+				if err := copyInAs(p, s.Name, as); err != nil {
 					res.fail(id, "skill:"+s.Name, err)
 				} else {
 					res.changed(id)
@@ -1034,7 +1059,7 @@ func (l *Library) syncSkills(t *Target, res *Result, all []*Target) {
 		}
 		put := link
 		if cp {
-			put = copyIn
+			put = func(p, name string) error { return copyInAs(p, name, as) }
 		} else if t.Store != "" {
 			put = func(p, name string) error { return agent.WSLSymlink(t.Agent, filepath.Join(t.Store, name), p) }
 		}
@@ -1135,7 +1160,7 @@ type probeEntry struct {
 // probeLife is how long a probe's download is kept for an install from it.
 var probeLife = 15 * time.Minute
 
-// skillTemp starts the name of a download's folder in the temp dir.
+// skillTemp starts the name of a download's folder (downloadsDir).
 const skillTemp = "magpie-skill-"
 
 // keepProbe caches p's download under input for probeLife, in place of
@@ -1161,21 +1186,23 @@ func keepProbe(input string, p *Probe, tmp string) {
 	}
 }
 
-// sweepStaleDownloads removes the downloads a magpie that quit left in the
-// temp dir (#2321): a folder of ours over an hour old, longer than a probe
-// is kept or a fetch takes, so none in use.
+// sweepStaleDownloads removes the downloads a magpie that quit left
+// (#2321): a folder of ours over an hour old, longer than a probe is kept
+// or a fetch takes, so none in use. Those are in downloadsDir, and in the
+// temp dir from a magpie before it.
 func sweepStaleDownloads() {
-	dir := os.TempDir()
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range ents {
-		if !e.IsDir() || !strings.HasPrefix(e.Name(), skillTemp) {
+	for _, dir := range []string{downloadsDir(), os.TempDir()} {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
 			continue
 		}
-		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > time.Hour {
-			os.RemoveAll(filepath.Join(dir, e.Name()))
+		for _, e := range ents {
+			if !e.IsDir() || !strings.HasPrefix(e.Name(), skillTemp) {
+				continue
+			}
+			if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > time.Hour {
+				os.RemoveAll(filepath.Join(dir, e.Name()))
+			}
 		}
 	}
 }
@@ -1314,9 +1341,9 @@ func fetchWhole(ctx context.Context, src Source, name string) (string, error) {
 	case resp.StatusCode != 200:
 		return "", fmt.Errorf("GitHub answered %s", resp.Status)
 	}
-	tmp, err := os.MkdirTemp("", skillTemp)
+	tmp, err := newDownload()
 	if err != nil {
-		return "", err
+		return "", roomFor(src.Repo, err, 0)
 	}
 	// GitHub streams a tarball as it makes it, mostly without a length:
 	// the page's bar then shows it coming without filling
@@ -1325,6 +1352,10 @@ func fetchWhole(ctx context.Context, src Source, name string) (string, error) {
 		os.RemoveAll(tmp)
 		if ctx.Err() != nil {
 			return "", ctx.Err()
+		}
+		var room *NoRoomError
+		if errors.As(err, &room) {
+			return "", roomFor(src.Repo, err, 0) // measured with tmp gone
 		}
 		if errors.Is(err, errTooBig) || downloadTimedOut(err) {
 			// a repository that is mostly something else (an app with its
@@ -1352,14 +1383,41 @@ func downloadTimedOut(err error) bool {
 	return errors.As(err, &t) && t.Timeout()
 }
 
-// untar unpacks a GitHub tarball, whose one top folder is dropped.
-func untar(r io.Reader, dst string) error {
+// untar unpacks a GitHub tarball, whose one top folder is dropped. A disk
+// that runs out of space is a NoRoomError with the whole tarball's size,
+// read on from its list of files without writing them; one over maxFetch
+// is errTooBig, as it would have been.
+func untar(r io.Reader, dst string) (err error) {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return err
 	}
 	tr := tar.NewReader(gz)
 	total := int64(0)
+	defer func() {
+		if err == nil || !noSpace(err) {
+			return
+		}
+		room := &NoRoomError{Need: total}
+		for {
+			h, next := tr.Next()
+			if next == io.EOF {
+				break
+			}
+			if next != nil {
+				room.AtLeast = true
+				break
+			}
+			if h.Typeflag == tar.TypeReg {
+				if total += h.Size; total > maxFetch {
+					err = errTooBig
+					return
+				}
+			}
+		}
+		room.Need = total
+		err = room
+	}()
 	for {
 		h, err := tr.Next()
 		if err == io.EOF {
@@ -1392,7 +1450,7 @@ func untar(r io.Reader, dst string) error {
 			if h.Mode&0o111 != 0 {
 				mode = 0o755
 			}
-			f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			f, err := createFile(p, mode)
 			if err != nil {
 				return err
 			}
@@ -1705,7 +1763,15 @@ func InstallSkillsCtx(ctx context.Context, input string, paths, agents []string)
 	if !dlInstalling(ctx) {
 		return nil, ErrCancelled
 	}
-	return installChange(func(l *Library, in *installed) error { return installFrom(l, p, paths, agents, true, in) })
+	return installChange(func(l *Library, in *installed) error {
+		if err := installFrom(l, p, paths, agents, true, in); err != nil {
+			return err
+		}
+		// a folder picked whole is followed: its new skills come in with
+		// an update (takesAll)
+		l.tookWhole(p, paths)
+		return nil
+	})
 }
 
 // installed is what an install did with each skill picked: added, had
@@ -1920,13 +1986,8 @@ func installFrom(l *Library, p *Probe, paths, agents []string, shown bool, in *i
 // the repository or folder adds later. A folder's key is also how the
 // library remembers which folder its linked skills were added from.
 func (l *Library) offered(p *Probe, path string, shown bool) {
-	var k string
-	switch p.src.Kind {
-	case "github", "git":
-		k = repoKey(p.src.Repo, p.src.Ref)
-	case "folder":
-		k = folderKey(p.root)
-	default:
+	k, _, _, _, ok := probePlace(p)
+	if !ok {
 		return
 	}
 	l.seenAt(k, path)
@@ -2055,18 +2116,39 @@ func UpdateSkill(name string, replace bool) (*Result, error) {
 // repository once, and writes the agents once. A skill that couldn't be
 // fetched is said in Unupdated, as is one changed here since it was
 // fetched, which is left as it is; the others are updated all the same.
-func UpdateSkills() (*Result, error) { return updateSkills(nil) }
+// A skill added since to a folder the user took whole is taken in
+// (takesAll), said in Installed.
+func UpdateSkills() (*Result, error) { return updateSkills(nil, lookInWhole) }
 
 // UpdateSomeSkills is UpdateSkills for the skills named only: those a
-// check found GitHub to have changed.
+// check found GitHub to have changed. It adds nothing: a folder's new
+// skills come in with Update all, or by their IDs (UpdateSomeSkillsAdding).
 func UpdateSomeSkills(names []string) (*Result, error) {
+	return UpdateSomeSkillsAdding(names, nil)
+}
+
+// UpdateSomeSkillsAdding is UpdateSomeSkills that also takes in, in the
+// same change, the new skills of those IDs that a check found in a
+// folder the user took whole (NewSkill.Auto): the page's Update counts
+// them with the changed skills it names, and takes in those only.
+func UpdateSomeSkillsAdding(names, newIDs []string) (*Result, error) {
 	if len(names) == 0 {
 		return nil, fmt.Errorf("no skills to update")
 	}
-	return updateSkills(names)
+	var take func(*Library, *fetcher) []NewSkill
+	if len(newIDs) > 0 {
+		take = func(l *Library, _ *fetcher) []NewSkill {
+			return slices.DeleteFunc(newSkills(l), func(n NewSkill) bool { return !n.Auto || !slices.Contains(newIDs, n.ID) })
+		}
+	}
+	return updateSkills(names, take)
 }
 
-func updateSkills(names []string) (*Result, error) {
+// updateSkills fetches again the skills named (every one, for nil) and
+// takes in, in the same change, the new skills take gives: lookInWhole
+// for an update of every skill, nothing (nil) for one of the skills
+// named only, as a sync's fetch of the skills it brought is (#9244).
+func updateSkills(names []string, take func(*Library, *fetcher) []NewSkill) (*Result, error) {
 	mu.Lock()
 	l, err := load()
 	mu.Unlock()
@@ -2108,7 +2190,25 @@ func updateSkills(names []string) (*Result, error) {
 		}()
 	}
 	wg.Wait()
+	// and the skills added since to a folder the user took whole
+	// (takesAll), fetched as the others are, before the change begins
+	var (
+		adds  *newAdds
+		taken []NewSkill
+	)
+	if take != nil {
+		taken = take(l, f)
+	}
+	if len(taken) > 0 {
+		var err error
+		if adds, err = prepareNew(taken); err != nil {
+			for _, n := range taken {
+				failed = append(failed, Problem{What: "skill:" + n.Name, Error: err.Error()})
+			}
+		}
+	}
 	sort.Slice(failed, func(i, j int) bool { return failed[i].What < failed[j].What })
+	in := &installed{}
 	res, err := change(func(l *Library) error {
 		var names []string
 		checks.Lock()
@@ -2130,11 +2230,22 @@ func updateSkills(names []string) (*Result, error) {
 				failed = append(failed, Problem{What: "skill:" + up.name, Error: err.Error()})
 			}
 		}
+		// one that can't be added is said, and the updates are kept
+		if adds != nil {
+			if err := adds.install(l, in); err != nil {
+				for _, n := range taken {
+					if !slices.Contains(in.added, n.Name) {
+						failed = append(failed, Problem{What: "skill:" + n.Name, Error: err.Error()})
+					}
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	res.Installed, res.Skipped = in.added, in.skipped
 	res.Updated = []string{}
 	for _, up := range ups {
 		if !slices.ContainsFunc(failed, func(p Problem) bool { return p.What == "skill:"+up.name }) {
@@ -3354,18 +3465,19 @@ func staging() string { return filepath.Join(Dir(), ".installing") }
 func staged(dir string, fill func(stage string) error) error {
 	os.RemoveAll(staging())
 	if err := os.MkdirAll(staging(), 0o755); err != nil {
-		return err
+		return roomFor(filepath.Base(dir), err, 0)
 	}
 	stage := filepath.Join(staging(), filepath.Base(dir))
 	defer os.RemoveAll(stage)
 	if err := fill(stage); err != nil {
-		return err
+		os.RemoveAll(stage)
+		return roomFor(filepath.Base(dir), err, 0)
 	}
 	// across disks (a library's skills folder linked to another) a
 	// rename can't: copied in, and taken away again if that fails
 	var left *leftBehind
 	if err := move(stage, dir); err != nil && !errors.As(err, &left) {
-		return err
+		return roomIn(filepath.Dir(dir), filepath.Base(dir), err, 0)
 	}
 	return nil
 }

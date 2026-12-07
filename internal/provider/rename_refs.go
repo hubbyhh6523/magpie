@@ -131,7 +131,7 @@ func moveProviderRefs(s *settings.Settings, from, to string) bool {
 	}
 	// the models picked for a job: a model's id, a group's never moves
 	for _, p := range []*string{
-		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.RedactRouteTo,
+		&s.Vision, &s.Translate, &s.ImageGen, &s.VideoGen, &s.SpeechToText, &s.TextToSpeech, &s.RedactRouteTo,
 		&s.CodexTitles, &s.CodexDescriptions, &s.CodexPredictions, &s.CodexSuggestions,
 		&s.CodexAutoReview, &s.CodexSubagentModel, &s.CodexCompactModel,
 		&s.AgySubagentModel, &s.DesktopSubagentModel, &s.DshCompactModel,
@@ -191,6 +191,27 @@ func moveProviderRefs(s *settings.Settings, from, to string) bool {
 	}
 	for i := range s.UsageCleared {
 		one(&s.UsageCleared[i].Provider, exact)
+	}
+	// in the same group on the Providers page under its new id, unless a
+	// fold's target is in one already: a provider is in one group at most
+	grouped := false
+	for _, g := range s.ProviderGroups {
+		grouped = grouped || slices.Contains(g.Members, to)
+	}
+	for i := range s.ProviderGroups {
+		g := &s.ProviderGroups[i]
+		for k := 0; k < len(g.Members); k++ {
+			if exact(g.Members[k]) == g.Members[k] || g.Members[k] == to {
+				continue
+			}
+			if grouped {
+				g.Members = slices.Delete(g.Members, k, k+1)
+				k--
+			} else {
+				g.Members[k], grouped = to, true
+			}
+			changed = true
+		}
 	}
 	return changed
 }

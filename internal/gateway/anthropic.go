@@ -875,8 +875,10 @@ func hasSampling(body []byte) bool {
 
 // samplingDeprecated is a Claude refusing a sampling parameter, as Haiku
 // 5.5 does: "`temperature` is deprecated for this model." (and `top_p`,
-// `top_k`).
-var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) for this model")
+// `top_k`), or an upstream in OpenAI's words, as Copilot answers its Auto
+// pick: "Unsupported parameter: 'temperature' is not supported with this
+// model." (plugins#2053).
+var samplingDeprecated = lazyre.New("(?i)\\b(?:temperature|top_p|top_k)`?\\W+is (?:deprecated|not supported) (?:for|with) this model")
 
 // withoutSampling is body without temperature, top_p and top_k; false
 // when it has none of them.
@@ -1778,6 +1780,9 @@ type anthropicEncoder struct {
 	// the open text block is such a line's
 	cite  citer
 	cited bool
+	// req is the client's request, whose estimated prompt message_start
+	// tells when the upstream counted none by then (startUsage)
+	req *Request
 }
 
 // anthropicID is a reply's id as Anthropic's API gives one, msg_…: an
@@ -1861,7 +1866,7 @@ func (e *anthropicEncoder) start(ev Event) {
 	}
 	e.w.event("message_start", map[string]any{"type": "message_start", "message": map[string]any{
 		"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{},
-		"stop_reason": nil, "stop_sequence": nil, "usage": ev.Usage.anthropic()}})
+		"stop_reason": nil, "stop_sequence": nil, "usage": startUsage(ev.Usage, e.req)}})
 }
 
 func (e *anthropicEncoder) close() {

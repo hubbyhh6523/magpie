@@ -16,7 +16,7 @@ func init() {
 	for _, w := range []*wbSite{wbCN, wbAI} {
 		movers[w.id] = &mover{
 			pkg:    "@magpie-community/opencode-workbuddy-auth",
-			min:    "0.2.54", // 0.2.54: a browser sign-in that can't finish says why instead of waiting on "this finishes by itself": checks to copilot.tencent.com that get no answer end it after 3 in a row, naming the host and the proxy, and 5 minutes of WorkBuddy answering "not yet" says its page never finished this sign-in (Bjing on Discord); the reasons for earlier mins are in this line's git history
+			min:    "0.2.56", // 0.2.56: auth.same says one uid and one enterprise is one account, so a sign-in again to an account WorkBuddy now names by its nickname renews its row by phone instead of adding it again as "31" (Yanzhongixuy on X); the reasons for earlier mins are in this line's git history
 			agents: []string{w.id},
 			out: func() ([]Moving, error) {
 				var out []Moving
