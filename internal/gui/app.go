@@ -550,10 +550,7 @@ func Run(version string, showMain bool, link string) error {
 			}
 		}()
 	})
-	menu.AddSeparator()
-	ver := menu.Add(labels.version).SetEnabled(false)
 	var ready string // always "": no update ever waits for a restart
-	restart := menu.Add(labels.restart)
 	restart.OnClick(func(*application.Context) {
 		// the window comes back if it was open; the tray alone if not:
 		// magpie as it is (restart.go), its requests handed over where
