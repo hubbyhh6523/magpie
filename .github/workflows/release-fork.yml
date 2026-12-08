@@ -1,0 +1,186 @@
+name: Release (self-hosted fork)
+
+# This fork's own build and release path.
+#
+# The upstream .github/workflows/release.yml dispatches to
+# yetone/magpie-releases and downloads the signed, notarised build back
+# from there. That repo and its signing secrets are the author's, so a
+# fork cannot run it; upstream's release.yml is deleted on this branch
+# and this workflow builds here instead:
+#
+#   windows  the desktop app (WebView2, cross-compiled CGO_ENABLED=0,
+#            the Makefile release-windows recipe restricted to amd64)
+#            plus the per-user NSIS installer in packaging/windows/
+#   linux    the terminal build (make cli, -tags nogui) as a tarball
+#
+# Pushing a v* tag builds both and publishes them as this repo's own
+# release. Running it by hand (workflow_dispatch) builds the same
+# artifacts and stops there: no tag, no release, so a dry run is safe.
+#
+# Signing note: these builds are NOT signed. Windows SmartScreen will
+# warn on first launch.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # git describe needs the tags
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Version
+        run: |
+          set -euo pipefail
+          VERSION="$(git describe --tags --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')"
+          [ -n "$VERSION" ] || VERSION=dev
+          # Numeric x.y.z for the exe version resource and the installer,
+          # derived the way the Makefile derives WINVER, padded to three
+          # components because VIProductVersion wants x.y.z.0.
+          APP_VERSION="$(echo "$VERSION" | sed -E 's/^v//; s/[^0-9.].*//; s/\.$//')"
+          case "$APP_VERSION" in
+            *.*.*) ;;
+            *.*)   APP_VERSION="$APP_VERSION.0" ;;
+            *)     APP_VERSION="${APP_VERSION:-0}.0.0" ;;
+          esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
+          echo "building $VERSION (app version $APP_VERSION)"
+
+      # The Makefile release-windows recipe, amd64 only. Keep the two in
+      # step: assets packed into one zip, Microsoft's ConPTY pair
+      # embedded, icon/version/manifest from build/windows, the
+      # magpie.com launcher built without the commit stamped in, GUI
+      # subsystem so no console window flashes.
+      - name: Build Windows app (amd64)
+        run: |
+          set -euo pipefail
+          go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+          go run ./build/conpty
+          go run github.com/tc-hib/go-winres@v0.3.3 make \
+            --in build/windows/winres.json --arch amd64 --out rsrc \
+            --file-version "$APP_VERSION" --product-version "$APP_VERSION"
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false \
+            -ldflags="-s -w" \
+            -o internal/sysutil/launcher-amd64.com ./internal/sysutil/launcher
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build \
+            -tags production,comlauncher,packedassets,conptypair,grpcnotrace \
+            -trimpath \
+            -ldflags="-s -w -X main.version=$VERSION -H windowsgui" \
+            -o dist/magpie-windows-amd64.exe .
+          rm -f rsrc_windows_*.syso internal/sysutil/launcher-*.com
+          ls -la dist/
+
+      - name: Build installer (NSIS)
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq nsis
+          SIZE_KB=$(( $(stat -c %s dist/magpie-windows-amd64.exe) / 1024 ))
+          makensis \
+            -DAPP_VERSION="$APP_VERSION" \
+            -DMAGPIE_EXE="$PWD/dist/magpie-windows-amd64.exe" \
+            -DESTIMATED_SIZE_KB="$SIZE_KB" \
+            packaging/windows/magpie.nsi
+          # makensis writes the installer beside the script.
+          mv packaging/windows/Magpie-Setup-v"$APP_VERSION".exe dist/
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-windows-amd64
+          path: |
+            dist/Magpie-Setup-v*.exe
+            dist/magpie-windows-amd64.exe
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # git describe needs the tags
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Version
+        run: |
+          set -euo pipefail
+          VERSION="$(git describe --tags --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')"
+          [ -n "$VERSION" ] || VERSION=dev
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "building $VERSION"
+
+      - name: Build Linux terminal binary (amd64)
+        run: |
+          set -euo pipefail
+          make cli VERSION="$VERSION"
+          ./magpie --help | head -5
+          mkdir -p dist staging
+          cp magpie staging/magpie
+          tar -czf "dist/magpie-$VERSION-linux-amd64.tar.gz" -C staging magpie
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: magpie-linux-amd64
+          path: dist/magpie-*-linux-amd64.tar.gz
+          if-no-files-found: error
+
+  release:
+    # Tag pushes only. A manual run is a dry run and never publishes.
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # create the release and upload its assets
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          # The release carries the installer and the Linux tarball; the
+          # raw Windows exe stays a build artifact only.
+          sha256sum Magpie-Setup-v*.exe magpie-*-linux-amd64.tar.gz > checksums.txt
+          cat checksums.txt
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          cd dist
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
+              Magpie-Setup-v*.exe magpie-*-linux-amd64.tar.gz checksums.txt --clobber
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              Magpie-Setup-v*.exe magpie-*-linux-amd64.tar.gz checksums.txt \
+              --verify-tag \
+              --title "magpie $TAG" \
+              --notes "Fork build of $TAG: Windows installer (per-user, no admin) and Linux terminal binary. Unsigned: Windows SmartScreen will warn on first launch." \
+              --latest
+          fi
