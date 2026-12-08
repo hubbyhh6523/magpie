@@ -1,0 +1,13 @@
+[package]
+name = "redact-serve"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Sidecar server for the Rust port of internal/redact: a long-running stdio frame service."
+
+[dependencies]
+redact-rs = { path = "../redact-rs" }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+lto = true

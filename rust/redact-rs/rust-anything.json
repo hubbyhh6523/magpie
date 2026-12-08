@@ -1,0 +1,210 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "internal/redact/",
+  "language": "go",
+  "kind": "ffi",
+  "crate_name": "redact-rs",
+  "exports": [
+    {
+      "name": "HasPlaceholder",
+      "file": "internal/redact/redact.go",
+      "line": 341,
+      "params": [
+        {
+          "name": "s",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(bool)",
+      "prototype": "func HasPlaceholder(s string) bool"
+    },
+    {
+      "name": "Hint",
+      "file": "internal/redact/redact.go",
+      "line": 943,
+      "params": [
+        {
+          "name": "kind",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        },
+        {
+          "name": "v",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "[string, int]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(string, int)",
+      "prototype": "func Hint(kind, v string) (head string, n int)"
+    },
+    {
+      "name": "RuleKind",
+      "file": "internal/redact/rules.go",
+      "line": 39,
+      "params": [
+        {
+          "name": "kind",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(string)",
+      "prototype": "func RuleKind(kind string) string"
+    },
+    {
+      "name": "KindName",
+      "file": "internal/redact/rules.go",
+      "line": 64,
+      "params": [
+        {
+          "name": "k",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(bool)",
+      "prototype": "func KindName(k string) bool"
+    },
+    {
+      "name": "CheckRules",
+      "file": "internal/redact/rules.go",
+      "line": 70,
+      "params": [
+        {
+          "name": "in",
+          "ts_type": "({ kind: string; prefix: string; regex: string })[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "[]Rule"
+        }
+      ],
+      "returns": "({ kind: string; prefix: string; regex: string })[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "([]Rule, error)",
+      "prototype": "func CheckRules(in []Rule) ([]Rule, error)"
+    },
+    {
+      "name": "SecretName",
+      "file": "internal/redact/scrub.go",
+      "line": 30,
+      "params": [
+        {
+          "name": "name",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(bool)",
+      "prototype": "func SecretName(name string) bool"
+    },
+    {
+      "name": "SecretHeader",
+      "file": "internal/redact/scrub.go",
+      "line": 159,
+      "params": [
+        {
+          "name": "name",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "string"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "(bool)",
+      "prototype": "func SecretHeader(name string) bool"
+    }
+  ],
+  "classes": [],
+  "js_only": [
+    {
+      "name": "MaskJSON",
+      "file": "internal/redact/json.go",
+      "line": 438,
+      "reason": "uses the type `Options`, which is not a struct of plain fields declared in this file"
+    },
+    {
+      "name": "SetKeyPath",
+      "file": "internal/redact/redact.go",
+      "line": 805,
+      "reason": "returns nothing: the recording only compares return values, so a port that does nothing would pass"
+    },
+    {
+      "name": "Mask",
+      "file": "internal/redact/redact.go",
+      "line": 1029,
+      "reason": "uses the type `Options`, which is not a struct of plain fields declared in this file"
+    },
+    {
+      "name": "Preview",
+      "file": "internal/redact/redact.go",
+      "line": 1038,
+      "reason": "uses the type `Options`, which is not a struct of plain fields declared in this file"
+    },
+    {
+      "name": "SetSentPath",
+      "file": "internal/redact/sent_file.go",
+      "line": 50,
+      "reason": "returns nothing: the recording only compares return values, so a port that does nothing would pass"
+    },
+    {
+      "name": "FlushSent",
+      "file": "internal/redact/sent_file.go",
+      "line": 116,
+      "reason": "returns nothing: the recording only compares return values, so a port that does nothing would pass"
+    },
+    {
+      "name": "NewWriter",
+      "file": "internal/redact/writer.go",
+      "line": 70,
+      "reason": "uses `http.ResponseWriter` from another package"
+    }
+  ],
+  "end_state": "scaffold"
+}

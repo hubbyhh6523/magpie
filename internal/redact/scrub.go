@@ -28,6 +28,10 @@ var secretName = lazyre.New(`(?i)` + secretNames.pattern() + `|authori[sz]ation|
 // SecretName says a field or header called name holds a secret: a token,
 // key, password or cookie — not a count of tokens (max_tokens).
 func SecretName(name string) bool {
+	return dispatchBool("SecretName", name, secretNameGo)
+}
+
+func secretNameGo(name string) bool {
 	n := strings.ToLower(name)
 	return secretName.MatchString(n) && !strings.HasSuffix(n, "tokens") && !strings.HasSuffix(n, "token_count")
 }
@@ -157,6 +161,10 @@ func ScrubHeader(name, value string) string {
 // x-ratelimit-remaining-tokens are what a rate limit is debugged by. Nor
 // is a key that names no credential: Idempotency-Key.
 func SecretHeader(name string) bool {
+	return dispatchBool("SecretHeader", name, secretHeaderGo)
+}
+
+func secretHeaderGo(name string) bool {
 	n := strings.ToLower(name)
 	words := strings.FieldsFunc(n, func(r rune) bool { return r == '-' || r == '_' || r == '.' })
 	kept := words[:0:0]
@@ -181,7 +189,7 @@ func SecretHeader(name string) bool {
 	}
 	// what a field's name says (x-access-key, x-private-key-id), its count
 	// of tokens left out
-	return SecretName(strings.Join(kept, "-"))
+	return secretNameGo(strings.Join(kept, "-"))
 }
 
 // headerKeyNotSecret are the words before "key" in a header that names no

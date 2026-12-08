@@ -13,6 +13,9 @@ name: Release (self-hosted fork)
 #            plus the per-user NSIS installer in packaging/windows/
 #   linux    the terminal build (make cli, -tags nogui) as a tarball
 #
+# Both embed the Rust redact sidecar (rust/redact-serve), built first
+# for the target platform; Go itself stays CGO_ENABLED=0.
+#
 # Pushing a v* tag builds both and publishes them as this repo's own
 # release. Running it by hand (workflow_dispatch) builds the same
 # artifacts and stops there: no tag, no release, so a dry run is safe.
@@ -59,6 +62,24 @@ jobs:
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "APP_VERSION=$APP_VERSION" >> "$GITHUB_ENV"
           echo "building $VERSION (app version $APP_VERSION)"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnullvm
+
+      # The redact sidecar (rust/redact-serve) the app embeds; the
+      # Makefile rule links it with llvm-mingw's clang wrapper. Runs
+      # after Version: overwriting the tracked placeholder would
+      # otherwise stamp the build -dirty.
+      - name: Build redact-serve (windows/amd64)
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/llvm-mingw.tar.xz \
+            https://github.com/mstorsjo/llvm-mingw/releases/download/20261202/llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64.tar.xz
+          tar -xJf /tmp/llvm-mingw.tar.xz -C /tmp
+          export PATH="/tmp/llvm-mingw-20261202-ucrt-ubuntu-22.04-x86_64/bin:$PATH"
+          make internal/redact/sidecar_bin/redact-serve-windows-amd64.exe
+          ls -la internal/redact/sidecar_bin/
 
       # The Makefile release-windows recipe, amd64 only. Keep the two in
       # step: assets packed into one zip, Microsoft's ConPTY pair
@@ -127,6 +148,19 @@ jobs:
           [ -n "$VERSION" ] || VERSION=dev
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
           echo "building $VERSION"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      # The redact sidecar (rust/redact-serve) the binary embeds;
+      # make cli's placeholder step leaves the real one in place.
+      # Runs after Version for the same -dirty reason as windows.
+      - name: Build redact-serve (linux/amd64)
+        run: |
+          set -euo pipefail
+          make internal/redact/sidecar_bin/redact-serve-linux-amd64
+          ls -la internal/redact/sidecar_bin/
 
       - name: Build Linux terminal binary (amd64)
         run: |

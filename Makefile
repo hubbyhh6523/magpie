@@ -23,6 +23,28 @@ TAGS     = production
 LEAN     = grpcnotrace
 TARGETS  = darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64 windows/arm64 android/arm64
 
+# The Rust sidecar (rust/redact-serve) of internal/redact, one binary per
+# release platform, embedded into magpie (internal/redact/sidecar_bin_*).
+# The placeholder keeps `go build` working where no Rust toolchain is; a
+# release builds the real ones (make redact-serve). Linux musl and Windows
+# gnullvm cross-compile anywhere with rust-lld and llvm-mingw's clangs; macOS
+# goes through zig cc (build/redact-serve/zigcc-*.sh). Go's own builds stay
+# CGO_ENABLED=0 as they were: embed needs no cgo.
+SERVE_DIR   = internal/redact/sidecar_bin
+SERVE_CRATE = rust/redact-serve
+SERVE_BINS  = \
+	$(SERVE_DIR)/redact-serve-darwin-arm64 \
+	$(SERVE_DIR)/redact-serve-darwin-amd64 \
+	$(SERVE_DIR)/redact-serve-linux-amd64 \
+	$(SERVE_DIR)/redact-serve-linux-arm64 \
+	$(SERVE_DIR)/redact-serve-windows-amd64.exe \
+	$(SERVE_DIR)/redact-serve-windows-arm64.exe
+
+# llvm-mingw's target wrappers, from llvm-mingw (mstorsjo/llvm-mingw) or any
+# mingw that answers those names.
+X86_64_MINGW_CLANG  ?= x86_64-w64-mingw32-clang
+AARCH64_MINGW_CLANG ?= aarch64-w64-mingw32-clang
+
 # The GUI links the platform webview through cgo, so it is built natively.
 # `nogui` builds the terminal-only magpie, which cross-compiles anywhere.
 # macOS 12 is the oldest Go (1.25 and later) runs on; Info.plist says so too.
@@ -41,7 +63,7 @@ ifeq ($(shell go env GOOS),android)
   TAGS = nogui
 endif
 
-.PHONY: assets-pack conpty-pair build-release build cli install test test-ui app icons release release-cli release-windows release-linux clean dev dev-once
+.PHONY: assets-pack conpty-pair redact-serve redact-serve-placeholder build-release build cli install test test-ui app icons release release-cli release-windows release-linux clean dev dev-once
 
 # A release build embeds the UI's files as one zip instead of the tree
 # (internal/gui/assets_packed.go): a Windows or Linux download is the raw
@@ -56,22 +78,60 @@ assets-pack:
 conpty-pair:
 	@go run ./build/conpty
 
+# Empty files stand in where no Rust toolchain ran: the embed is empty then
+# and the sidecar is found by REDACT_SERVE_PATH or next to the executable.
+redact-serve-placeholder:
+	@mkdir -p $(SERVE_DIR)
+	@for f in $(SERVE_BINS); do [ -e "$$f" ] || : > "$$f"; done
+
+redact-serve: $(SERVE_BINS)
+
+# The binaries depend on no file, so a placeholder would read as newer than
+# every source; FORCE rebuilds them each time (cargo's own increment keeps
+# it cheap).
+.PHONY: FORCE
+FORCE:
+
+$(SERVE_DIR)/redact-serve-linux-amd64: FORCE
+	RUSTFLAGS="-C linker=rust-lld" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target x86_64-unknown-linux-musl
+	cp $(SERVE_CRATE)/target/x86_64-unknown-linux-musl/release/redact-serve $@
+
+$(SERVE_DIR)/redact-serve-linux-arm64: FORCE
+	RUSTFLAGS="-C linker=rust-lld" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target aarch64-unknown-linux-musl
+	cp $(SERVE_CRATE)/target/aarch64-unknown-linux-musl/release/redact-serve $@
+
+$(SERVE_DIR)/redact-serve-windows-amd64.exe: FORCE
+	RUSTFLAGS="-C linker=$(X86_64_MINGW_CLANG)" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target x86_64-pc-windows-gnullvm
+	cp $(SERVE_CRATE)/target/x86_64-pc-windows-gnullvm/release/redact-serve.exe $@
+
+$(SERVE_DIR)/redact-serve-windows-arm64.exe: FORCE
+	RUSTFLAGS="-C linker=$(AARCH64_MINGW_CLANG)" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target aarch64-pc-windows-gnullvm
+	cp $(SERVE_CRATE)/target/aarch64-pc-windows-gnullvm/release/redact-serve.exe $@
+
+$(SERVE_DIR)/redact-serve-darwin-amd64: FORCE
+	RUSTFLAGS="-C linker=$(CURDIR)/build/redact-serve/zigcc-darwin-amd64.sh" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target x86_64-apple-darwin
+	cp $(SERVE_CRATE)/target/x86_64-apple-darwin/release/redact-serve $@
+
+$(SERVE_DIR)/redact-serve-darwin-arm64: FORCE
+	RUSTFLAGS="-C linker=$(CURDIR)/build/redact-serve/zigcc-darwin-arm64.sh" cargo build --release --manifest-path $(SERVE_CRATE)/Cargo.toml --target aarch64-apple-darwin
+	cp $(SERVE_CRATE)/target/aarch64-apple-darwin/release/redact-serve $@
+
 # Every build but the test runs takes Go's runtime with the macOS page
 # release of build/darwin/footprint-overlay.sh: with Go's own, heap Go
 # gave back stayed in Activity Monitor's Memory on macOS 27. It replaces
 # a darwin-only file, so other systems' builds are the same with it.
 OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
 
-build:
+build: redact-serve-placeholder
 	$(OVERLAY) go build $$F -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
-cli:
+cli: redact-serve-placeholder
 	$(OVERLAY) CGO_ENABLED=0 go build $$F -tags "nogui $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
-build-release: assets-pack
+build-release: redact-serve-placeholder assets-pack
 	$(OVERLAY) go build $$F -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
-install:
+install: redact-serve-placeholder
 	go install -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" .
 
 test:
@@ -135,7 +195,7 @@ release: clean build-release
 	@cp magpie dist/magpie-$(shell go env GOOS)-$(shell go env GOARCH)
 	@$(MAKE) --no-print-directory release-cli
 
-release-cli: assets-pack conpty-pair
+release-cli: assets-pack conpty-pair redact-serve
 	@mkdir -p dist
 	@$(OVERLAY) for t in $(TARGETS); do \
 		os=$${t%/*}; arch=$${t#*/}; ext=""; [ $$os = windows ] && ext=.exe; \
@@ -153,7 +213,7 @@ release-cli: assets-pack conpty-pair
 # commit in them every release wrote a new one though the launcher was the
 # same (TestLauncherSameAtEveryCommit).
 WINVER = $(shell echo $(VERSION) | sed -E 's/^v//; s/[^0-9.].*//')
-release-windows: assets-pack conpty-pair
+release-windows: assets-pack conpty-pair redact-serve
 	@mkdir -p dist
 	@go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --arch amd64,arm64 --out rsrc \
 		--file-version "$(or $(WINVER),0.0.0)" --product-version "$(or $(WINVER),0.0.0)"
@@ -165,13 +225,14 @@ release-windows: assets-pack conpty-pair
 
 # The desktop app for Linux links GTK 3 and WebKitGTK 4.1 through cgo, so it
 # is built natively, one arch per machine.
-release-linux: assets-pack
+release-linux: assets-pack redact-serve
 	@mkdir -p dist
 	@echo "  linux/$(shell go env GOARCH) (app)"
 	@go build -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o dist/magpie-linux-$(shell go env GOARCH) .
 
 clean:
-	rm -rf magpie magpie.exe magpie.app dist .overlay internal/gui/assets.zip rsrc_windows_*.syso internal/sysutil/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64
+	rm -rf magpie magpie.exe magpie.app dist .overlay internal/gui/assets.zip rsrc_windows_*.syso internal/sysutil/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64 $(SERVE_CRATE)/target
+	@for f in $(SERVE_BINS); do : > "$$f"; done
 
 # Development: the UI is served from internal/gui/assets and the window
 # reloads itself when a file there is saved. With fswatch installed, the

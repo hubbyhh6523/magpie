@@ -37,6 +37,10 @@ const (
 // RuleKind is kind as a placeholder can have it: upper case letters, digits
 // and _, starting with a letter, at most 24 long; "" is CUSTOM.
 func RuleKind(kind string) string {
+	return dispatchString("RuleKind", kind, ruleKindGo)
+}
+
+func ruleKindGo(kind string) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(strings.TrimSpace(kind)) {
 		switch {
@@ -61,20 +65,26 @@ func RuleKind(kind string) string {
 
 // KindName says k is written as a placeholder names a kind (API_KEY, a
 // rule's own), as a setting keyed by kind must name it.
-func KindName(k string) bool { return k != "" && RuleKind(k) == k }
+func KindName(k string) bool { return dispatchBool("KindName", k, kindNameGo) }
+
+func kindNameGo(k string) bool { return k != "" && ruleKindGo(k) == k }
 
 // CheckRules tidies the user's rules (the kind as a placeholder has it,
 // spaces trimmed, the empty and the repeated dropped) and says what is
 // wrong with one that can't be used: a pattern that doesn't compile, or
 // matches nothing at all, a prefix too short, too many or too long.
 func CheckRules(in []Rule) ([]Rule, error) {
+	return dispatchCheckRules(in, checkRulesGo)
+}
+
+func checkRulesGo(in []Rule) ([]Rule, error) {
 	var out []Rule
 	for _, r := range in {
 		r.Prefix, r.Regex = strings.TrimSpace(r.Prefix), strings.TrimSpace(r.Regex)
 		if r.Prefix == "" && r.Regex == "" {
 			continue
 		}
-		r.Kind = RuleKind(r.Kind)
+		r.Kind = ruleKindGo(r.Kind)
 		if r.Prefix != "" && r.Regex != "" {
 			return nil, fmt.Errorf("a masking rule has a prefix or a regular expression, not both: %s", r.Kind)
 		}

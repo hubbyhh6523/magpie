@@ -339,6 +339,10 @@ var placeholderRe = lazyre.New(`\{\{[A-Z][A-Z0-9_]*_[a-z2-7]{8}\}\}`)
 // HasPlaceholder says whether s holds text written as Mask writes a
 // placeholder, in JSON or not.
 func HasPlaceholder(s string) bool {
+	return dispatchBool("HasPlaceholder", s, hasPlaceholderGo)
+}
+
+func hasPlaceholderGo(s string) bool {
 	return strings.Contains(s, "{{") && placeholderRe.MatchString(s)
 }
 
@@ -941,6 +945,10 @@ func Value(p string) (string, bool) {
 // character (the first few of a key's, which name its kind: sk-, ghp_)
 // and how many characters it has.
 func Hint(kind, v string) (head string, n int) {
+	return dispatchHint(kind, v, hintGo)
+}
+
+func hintGo(kind, v string) (head string, n int) {
 	n = utf8.RuneCountInString(v)
 	if n < 2 {
 		return "", n

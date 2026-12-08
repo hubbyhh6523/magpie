@@ -1,0 +1,15 @@
+{
+  "unit": "internal/redact/",
+  "files": 101,
+  "fingerprint": "dec714786bff336e",
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false
+  },
+  "cases": 2209,
+  "cases_hash": "3306b379dfe7eb37",
+  "generated": 2216,
+  "dropped": 0,
+  "inapplicable": 7
+}
