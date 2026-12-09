@@ -524,8 +524,43 @@ Section "-Handle official Magpie" SecOfficial
   Call HandleOfficial
 SectionEnd
 
+; Upgrading this fork in place needs no uninstall first: the config
+; and the model cache live outside $INSTDIR and are left untouched.
+; The one thing that can block the overwrite is a running magpie.exe
+; locking its own file, so offer to close it (same write-open test
+; as CheckRunningOfficial). Silent: warn only, never kill unasked.
+Function CheckRunningFork
+  IfFileExists "$INSTDIR\magpie.exe" 0 not_running
+  ClearErrors
+  FileOpen $0 "$INSTDIR\magpie.exe" a
+  IfErrors locked
+  FileClose $0
+  not_running:
+  Return
+  locked:
+  DetailPrint "Warning: $INSTDIR\magpie.exe appears to be running (file locked)."
+  ${If} ${Silent}
+    Return
+  ${EndIf}
+  MessageBox MB_YESNO|MB_ICONQUESTION "Magpie is running. Close it now so this version can be installed over it?$\r$\n$\r$\nYour config and downloaded models are kept either way; no uninstall is needed." IDYES close_it
+  Return
+  close_it:
+  DetailPrint "Closing Magpie ..."
+  ExecWait 'taskkill /IM magpie.exe'
+  Sleep 1500
+  ClearErrors
+  FileOpen $0 "$INSTDIR\magpie.exe" a
+  IfErrors still_locked
+  FileClose $0
+  Return
+  still_locked:
+  ExecWait 'taskkill /IM magpie.exe /F'
+  Sleep 1000
+FunctionEnd
+
 Section "Magpie (required)" SecMain
   SectionIn RO
+  Call CheckRunningFork
   SetOutPath "$INSTDIR"
   File /oname=magpie.exe "${MAGPIE_EXE}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
