@@ -38,6 +38,10 @@ func secretNameGo(name string) bool {
 
 // Scrub takes the secrets Mask finds out of s.
 func Scrub(s string) string {
+	return dispatchScrub(s, scrubGo)
+}
+
+func scrubGo(s string) string {
 	if len(s) < scrubMemoMin {
 		return scrub(s)
 	}
@@ -145,6 +149,10 @@ func (m *memo) add(k [32]byte, e scrubEntry) {
 // for a header named for one or a credential (Bearer, Basic), else what
 // Scrub finds in it.
 func ScrubHeader(name, value string) string {
+	return dispatchScrubHeader(name, value, scrubHeaderGo)
+}
+
+func scrubHeaderGo(name, value string) string {
 	v := strings.ToLower(strings.TrimSpace(value))
 	if SecretHeader(name) || strings.HasPrefix(v, "bearer ") || strings.HasPrefix(v, "basic ") {
 		return Scrubbed
@@ -201,6 +209,10 @@ var headerKeyNotSecret = map[string]bool{"idempotency": true, "cache": true, "pu
 // JSON, line by line; anything else as text. A picture's data is left as
 // it is.
 func ScrubJSON(body []byte) []byte {
+	return dispatchScrubJSON(body, scrubJSONGo)
+}
+
+func scrubJSONGo(body []byte) []byte {
 	if out, ok := scrubJSON(body); ok {
 		return out
 	}

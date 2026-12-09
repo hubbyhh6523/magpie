@@ -23,11 +23,8 @@ const (
 
 func holdLinkValues(t *testing.T) {
 	t.Helper()
-	mu.Lock()
-	values[linkPlaceholder] = linkValue
-	values[spacedPlaceholder] = spacedValue
-	kinds["SECRET"] = true
-	mu.Unlock()
+	seedValue(linkPlaceholder, linkValue, "SECRET")
+	seedValue(spacedPlaceholder, spacedValue, "SECRET")
 }
 
 // The reply as the model wrote it: the link's text with the placeholder

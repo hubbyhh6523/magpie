@@ -5,7 +5,20 @@ use std::ffi::{CStr, CString, c_char};
 
 use serde_json::{Value, json};
 
+pub mod allowkept;
+pub mod dateword;
+pub mod engine;
+pub mod ids_extra;
+pub mod jsonwalk;
+pub mod known;
+pub mod model_merge;
 pub mod port;
+pub mod predicates;
+pub mod re_utils;
+pub mod rules_data;
+pub mod scrub;
+pub mod shape;
+pub mod values;
 pub mod wire;
 
 /// Argument `i`, decoded from JSON into the port's parameter type.

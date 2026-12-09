@@ -808,9 +808,13 @@ func key() []byte {
 // arrive. Once the key is loaded, both it and its path stay fixed.
 func SetKeyPath(path string) {
 	mu.Lock()
-	defer mu.Unlock()
+	changed := keyOf == nil && keyPath != path
 	if keyOf == nil {
 		keyPath = path
+	}
+	mu.Unlock()
+	if changed {
+		sidecarSetKey()
 	}
 }
 
@@ -852,6 +856,7 @@ func placeholder(kind, v string) string {
 	}
 	touch(p)
 	mu.Unlock()
+	sidecarSeed(p, v, kind)
 	return p
 }
 
@@ -935,6 +940,10 @@ type Hit struct {
 // Value is the value behind placeholder p, while this run of magpie
 // remembers it.
 func Value(p string) (string, bool) {
+	return dispatchValue(p, valueGo)
+}
+
+func valueGo(p string) (string, bool) {
 	mu.RLock()
 	defer mu.RUnlock()
 	v, ok := values[p]
@@ -1035,6 +1044,10 @@ func wholeWord(s string, a, b int) bool {
 
 // Mask swaps what o covers in s for placeholders, and says how many.
 func Mask(s string, o Options) (string, int) {
+	return dispatchMask(s, o, maskGo)
+}
+
+func maskGo(s string, o Options) (string, int) {
 	o.sent = true
 	return mask(s, withModel(o, []string{s}), o.put(), false)
 }
@@ -1044,6 +1057,10 @@ func Mask(s string, o Options) (string, int) {
 // user name its made-up name, an IP address its public-ip- name), which
 // isn't kept for Restore or as a value seen before (known.go).
 func Preview(s string, o Options) string {
+	return dispatchPreview(s, o, previewGo)
+}
+
+func previewGo(s string, o Options) string {
 	put := tag
 	if o.Shape {
 		put = func(kind, v string) string {
@@ -1846,7 +1863,11 @@ var (
 // braces, or changes the case. Any of those is put back too when what is
 // left names a placeholder this magpie made: its kind and the 8 of its
 // hash, which no other text has by chance (shensmart on Discord).
-func Restore(s string, escaped bool) string { return restore(s, escaped, nil, nil) }
+func Restore(s string, escaped bool) string {
+	return dispatchRestore(s, escaped, restoreGo)
+}
+
+func restoreGo(s string, escaped bool) string { return restore(s, escaped, nil, nil) }
 
 // restore is Restore, counting in put, when it isn't nil, each
 // placeholder it put a value back for, and in unresolved each placeholder

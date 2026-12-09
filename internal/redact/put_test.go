@@ -63,10 +63,7 @@ func TestWriterCountsUnresolvedPlaceholders(t *testing.T) {
 	Forget()
 	defer Forget()
 	const known, unknown = "{{API_KEY_aaaa2222}}", "{{API_KEY_zzzz2222}}"
-	mu.Lock()
-	values[known] = "sk-local-synthetic"
-	kinds["API_KEY"] = true
-	mu.Unlock()
+	seedValue(known, "sk-local-synthetic", "API_KEY")
 	body, _ := json.Marshal(map[string]any{"content": known + " then " + unknown + " and " + unknown})
 	rec := httptest.NewRecorder()
 	rec.Header().Set("Content-Type", "application/json")

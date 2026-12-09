@@ -21,12 +21,9 @@ const reporterTable = "| 角色 | 成员 |\n| --- | --- |\n| 负责人 | {{PERSO
 
 func holdReporterNames(t *testing.T) string {
 	t.Helper()
-	mu.Lock()
 	for p, v := range reporterNames {
-		values[p] = v
+		seedValue(p, v, "PERSON")
 	}
-	kinds["PERSON"] = true
-	mu.Unlock()
 	want := reporterTable
 	for p, v := range reporterNames {
 		want = strings.ReplaceAll(want, p, v)

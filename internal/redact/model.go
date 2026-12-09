@@ -260,7 +260,10 @@ var keyHeads = map[string]bool{"sk": true, "rk": true, "pk": true, "whsec": true
 // withModel is o with what o.Model finds in texts, the texts that may be
 // masked: each once, the short ones left out.
 func withModel(o Options, texts []string) Options {
-	if o.Model == nil || !o.Secrets && !o.Personal {
+	if o.Model == nil || !o.Secrets && !o.Personal || o.found != nil {
+		// found already holds this request's answers (the sidecar
+		// dispatch asked, and Go's own mask in shadow or fallback
+		// reads them rather than asking the model again)
 		return o
 	}
 	var ask []string

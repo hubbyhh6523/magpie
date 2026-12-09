@@ -16,4 +16,19 @@ func Forget() {
 	reindexKnown()
 	mu.Unlock()
 	resetSent()
+	sidecarForget()
+}
+
+// sidecarAnswers says the sidecar answers (REDACT_SIDECAR=on): Go's own
+// counters and tables are not where the work happens then.
+func sidecarAnswers() bool { return sidecarModeOf() == sidecarOn }
+
+// seedValue holds placeholder -> value as a test seeding the values map
+// does, in Go and in the sidecar where the values live in on mode.
+func seedValue(placeholder, value, kind string) {
+	mu.Lock()
+	values[placeholder] = value
+	kinds[kind] = true
+	mu.Unlock()
+	sidecarSeed(placeholder, value, kind)
 }

@@ -159,7 +159,6 @@ func noteScores(s string, found []span) {
 		return
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if len(scores) >= maxValues {
 		// forgotten, a value is known whatever the slider says, as all
 		// were before
@@ -177,6 +176,8 @@ func noteScores(s string, found []span) {
 			scores[v] = sc
 		}
 	}
+	mu.Unlock()
+	sidecarNoteScores(s, found)
 }
 
 // knownSpans are where s has a known value o masks (coversKind). Where two

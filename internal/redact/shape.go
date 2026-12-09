@@ -190,6 +190,9 @@ func shaped(kind, v string) string {
 	}
 	touch(f)
 	mu.Unlock()
+	if !taken || have == k {
+		sidecarSeed(f, k, kind)
+	}
 	if taken && have != k {
 		// another value's made-up key, which nothing ever is by chance
 		return placeholder(kind, v)
@@ -461,13 +464,14 @@ func ipStandIn(v string) (string, bool) {
 		return "", false
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	free := ""
 	for i := 0; i < n; i++ {
 		f := at(i)
 		have, taken := values[f]
 		if taken && have == v {
 			touch(f)
+			mu.Unlock()
+			sidecarSeed(f, v, "IP")
 			return f, true
 		}
 		if !taken && free == "" {
@@ -475,6 +479,7 @@ func ipStandIn(v string) (string, bool) {
 		}
 	}
 	if free == "" {
+		mu.Unlock()
 		return "", false
 	}
 	makeRoom()
@@ -483,6 +488,8 @@ func ipStandIn(v string) (string, bool) {
 	shapes[free] = "IP"
 	addKnown(free, v)
 	touch(free)
+	mu.Unlock()
+	sidecarSeed(free, v, "IP")
 	return free, true
 }
 
@@ -515,6 +522,9 @@ func standIn(put func(kind, v string) string) func(kind, v string) string {
 		}
 		touch(f)
 		mu.Unlock()
+		if !taken || have == v {
+			sidecarSeed(f, v, kind)
+		}
 		if taken && have != v {
 			return put(kind, v)
 		}

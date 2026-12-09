@@ -436,6 +436,10 @@ func namedSecret(key, s string) bool {
 // placeholder: either way the text no longer matched its signature, and
 // Anthropic answers 400 "Invalid `signature` in `thinking` block".
 func MaskJSON(body []byte, o Options) ([]byte, int) {
+	return dispatchMaskJSON(body, o, maskJSONGo)
+}
+
+func maskJSONGo(body []byte, o Options) ([]byte, int) {
 	o.sent = true
 	signed, args, defs := scan(body)
 	masked := func(path, key, s string) bool {
@@ -580,7 +584,11 @@ func typeOf(data []byte) string {
 }
 
 // RestoreJSON puts the values back in a response body.
-func RestoreJSON(body []byte) []byte { return restoreJSON(body, nil, nil) }
+func RestoreJSON(body []byte) []byte {
+	return dispatchRestoreJSON(body, restoreJSONGo)
+}
+
+func restoreJSONGo(body []byte) []byte { return restoreJSON(body, nil, nil) }
 
 // restoreJSON is RestoreJSON, counting in put and unresolved as restore
 // does.

@@ -218,14 +218,14 @@ func (rw *Writer) Finish() {
 	rw.done = true
 	switch rw.mode {
 	case whole:
-		rw.w.Write(restoreJSON(rw.buf.Bytes(), rw.count(), &rw.missed))
+		rw.w.Write(dispatchRestoreJSONCounted(rw.buf.Bytes(), rw.count(), &rw.missed))
 	case stream:
 		if rw.pending != nil {
 			rw.w.Write(rw.pending.full)
 			rw.pending = nil
 		}
 		if rw.buf.Len() > 0 {
-			rw.w.Write([]byte(restore(rw.buf.String(), false, rw.count(), &rw.missed)))
+			rw.w.Write([]byte(dispatchRestoreCounted(rw.buf.String(), false, rw.count(), &rw.missed)))
 		}
 	}
 	rw.Flush()
@@ -251,7 +251,7 @@ func (rw *Writer) event(ev []byte) error {
 		if err := rw.release(); err != nil {
 			return err
 		}
-		_, err := rw.w.Write([]byte(restore(string(ev), false, rw.count(), &rw.missed)))
+		_, err := rw.w.Write([]byte(dispatchRestoreCounted(string(ev), false, rw.count(), &rw.missed)))
 		return err
 	}
 	if rw.pending != nil && waiting(name, data) {
@@ -259,7 +259,7 @@ func (rw *Writer) event(ev []byte) error {
 		// piece held: released for it, the held piece went out with the
 		// start of its placeholder as it was, the next piece with the
 		// rest, and neither was a placeholder to put back (#5287)
-		_, err := rw.w.Write(rebuild(pre, restoreJSON(data, rw.count(), &rw.missed), post))
+		_, err := rw.w.Write(rebuild(pre, dispatchRestoreJSONCounted(data, rw.count(), &rw.missed), post))
 		return err
 	}
 	ctx := name + "|" + eventCtx(data)
@@ -320,7 +320,7 @@ func (rw *Writer) event(ev []byte) error {
 		}
 		// counted here only: cut is s again without its tail, and
 		// whichever of the two goes out, the places are these
-		return restore(s, asJSON(key, typ), rw.count(), nil)
+		return dispatchRestoreCounted(s, asJSON(key, typ), rw.count(), nil)
 	})
 	full := rebuild(pre, restored, post)
 	if tails == nil {
@@ -364,6 +364,9 @@ func sealedText(key, s string) bool {
 
 // holding says some value is masked, and may be put back.
 func holding() bool {
+	if sidecarHolding.Load() {
+		return true
+	}
 	mu.RLock()
 	defer mu.RUnlock()
 	return len(values) > 0

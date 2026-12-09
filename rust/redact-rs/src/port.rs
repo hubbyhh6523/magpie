@@ -357,3 +357,20 @@ mod tests {
         );
     }
 }
+
+/// `rule_kind_str` is `rule_kind` for the &str callers of the engine.
+pub fn rule_kind_str(kind: &str) -> String {
+    rule_kind(kind.to_string()).unwrap_or_default()
+}
+
+/// `hint_pair` is `hint` as the (head, n) pair the engine uses.
+pub fn hint_pair(kind: &str, v: &str) -> (String, i64) {
+    match hint(kind.to_string(), v.to_string()) {
+        Ok(serde_json::Value::Array(a)) => {
+            let head = a.first().and_then(|x| x.as_str()).unwrap_or("").to_string();
+            let n = a.get(1).and_then(|x| x.as_i64()).unwrap_or(0);
+            (head, n)
+        }
+        _ => (String::new(), v.chars().count() as i64),
+    }
+}

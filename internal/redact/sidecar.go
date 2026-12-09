@@ -1,6 +1,7 @@
 package redact
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
@@ -10,29 +11,38 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 )
 
 // The sidecar: redact-serve, a Rust binary speaking the pf-serve style frame
-// protocol over stdio (a little-endian u32 length, then that many bytes of
-// JSON). REDACT_SIDECAR picks how the ported functions are served:
+// protocol (a little-endian u32 length, then that many bytes of JSON) over
+// a pool of loopback TCP connections, one thread each on its side, so
+// concurrent calls run in parallel over one values register. REDACT_SIDECAR
+// picks how the ported functions are served:
 //
 //	off    (default) pure Go, the sidecar is never started
 //	shadow Go answers every call; the sidecar answers it too and a mismatch
 //	       or an error is counted (sidecarMismatches, sidecarErrors)
 //	on     the sidecar answers; Go is the fallback while the sidecar is down
 //
-// REDACT_SERVE_PATH names the binary (a run of `go test` sets it from the
-// crate's target directory). A crash or a restart loses nothing: every call
-// is stateless, and after serveDownsThreshold failures in a row the sidecar
-// is taken down until ServeReset restarts it (a test), so a loop of broken
-// calls costs one process start each at most.
+// REDACT_SERVE_PATH names the binary; without it the sidecar is found
+// beside this executable, or unpacked from the copy embedded in it. The
+// mask engine's state (the values register, what is known, the sent memo)
+// lives in the sidecar in on mode: a crash loses it as a restart of
+// magpie itself would, Go answers in the meantime, and after
+// serveDownsThreshold failures in a row the sidecar is taken down until
+// ServeReset restarts it (a test), so a loop of broken calls costs one
+// process start each at most. The placeholder key and the sent file stay
+// Go's: the key crosses after the handshake, the memo crosses on the way
+// in and out (ImportSent, ExportSent).
 
 type sidecarMode int
 
@@ -53,6 +63,11 @@ var (
 	sidecarMismatches atomic.Uint64
 	sidecarErrors     atomic.Uint64
 	sidecarDowns      atomic.Uint64
+
+	// sidecarHolding says the sidecar has masked a value, so its values
+	// table may hold placeholders Writer must put back. In on mode the
+	// values live there, not in Go's table, and holding() reads this.
+	sidecarHolding atomic.Bool
 )
 
 func sidecarModeOf() sidecarMode {
@@ -160,16 +175,114 @@ func SidecarCounts() (mismatches, errorsN, downs uint64) {
 	return sidecarMismatches.Load(), sidecarErrors.Load(), sidecarDowns.Load()
 }
 
+// sidecarForget mirrors Forget (a test) on the sidecar: its values, known
+// index and sent memo are let go, the current key is sent again (a test
+// may have moved keyPath), and holding starts over. Off mode never
+// starts the sidecar for this.
+func sidecarForget() {
+	sidecarHolding.Store(false)
+	if sidecarModeOf() == sidecarOff {
+		return
+	}
+	if _, err := serveCall("Reset"); err != nil {
+		sidecarErrors.Add(1)
+		return
+	}
+	k := key()
+	kints := make([]int, len(k))
+	for i, b := range k {
+		kints[i] = int(b)
+	}
+	if _, err := serveCall("SetKey", kints); err != nil {
+		sidecarErrors.Add(1)
+	}
+}
+
+type serveConn struct {
+	conn net.Conn
+	r    *bufio.Reader
+	mu   sync.Mutex
+}
+
 type serveClient struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	w       io.WriteCloser
-	r       io.Reader
-	downs   int
-	started bool
+	mu       sync.Mutex
+	cmd      *exec.Cmd
+	lifeline io.WriteCloser // stdin, held open so the child exits with us
+	pool     []*serveConn
+	rr       uint32
+	downs    int
+	started  bool
+	keyHash  [32]byte // sha256 of the key the sidecar was last sent
 }
 
 var serve = &serveClient{}
+
+// servePoolSize is how many connections (worker threads in the sidecar) run,
+// one process whose placeholder register every worker shares.
+func servePoolSize() int {
+	if n, err := strconv.Atoi(os.Getenv("REDACT_SERVE_WORKERS")); err == nil && n > 0 {
+		return n
+	}
+	n := runtime.NumCPU()
+	if n > 4 {
+		n = 4
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func writeFrame(w io.Writer, payload []byte) error {
+	frame := make([]byte, 4+len(payload))
+	binary.LittleEndian.PutUint32(frame, uint32(len(payload)))
+	copy(frame[4:], payload)
+	_, err := w.Write(frame)
+	return err
+}
+
+func readFrame(r *bufio.Reader) ([]byte, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
+		return nil, err
+	}
+	n := binary.LittleEndian.Uint32(lenBuf[:])
+	if n > 64<<20 {
+		return nil, fmt.Errorf("redact-serve frame of %d bytes exceeds the bound", n)
+	}
+	buf := make([]byte, n)
+	_, err := io.ReadFull(r, buf)
+	return buf, err
+}
+
+// call runs fn(args) on this connection, one request at a time on it; a
+// different connection runs on its own worker in the sidecar in parallel.
+func (sc *serveConn) call(fn string, args []any) (json.RawMessage, error) {
+	req, err := json.Marshal(map[string]any{"fn": fn, "args": args})
+	if err != nil {
+		return nil, err
+	}
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if err := writeFrame(sc.conn, req); err != nil {
+		return nil, err
+	}
+	answer, err := readFrame(sc.r)
+	if err != nil {
+		return nil, err
+	}
+	var out struct {
+		OK    json.RawMessage `json:"ok"`
+		Error string          `json:"error"`
+	}
+	if err := json.Unmarshal(answer, &out); err != nil {
+		return nil, err
+	}
+	if out.Error != "" {
+		return nil, behaviorError{text: out.Error}
+	}
+	return out.OK, nil
+}
 
 func (c *serveClient) startLocked() error {
 	path := servePath()
@@ -189,48 +302,204 @@ func (c *serveClient) startLocked() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	c.cmd = cmd
-	c.w = stdin
-	c.r = stdout
-	hello, err := json.Marshal(map[string]any{"hello": map[string]any{"version": 1}})
+	ready, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fmt.Errorf("redact-serve ready: %w", err)
+	}
+	var port int
+	var token string
+	if _, err := fmt.Sscanf(strings.TrimSpace(ready), "READY %d %s", &port, &token); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return fmt.Errorf("redact-serve ready line %q: %w", ready, err)
+	}
+	n := servePoolSize()
+	pool := make([]*serveConn, 0, n)
+	fail := func(e error) error {
+		for _, sc := range pool {
+			_ = sc.conn.Close()
+		}
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		return e
+	}
+	for i := 0; i < n; i++ {
+		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			return fail(err)
+		}
+		sc := &serveConn{conn: conn, r: bufio.NewReader(conn)}
+		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token}})
+		if err := writeFrame(sc.conn, hello); err != nil {
+			_ = conn.Close()
+			return fail(err)
+		}
+		answer, err := readFrame(sc.r)
+		if err != nil {
+			_ = conn.Close()
+			return fail(err)
+		}
+		var h struct {
+			Hello struct {
+				Version int `json:"version"`
+			} `json:"hello"`
+			Error string `json:"error"`
+		}
+		if err := json.Unmarshal(answer, &h); err != nil || h.Error != "" || h.Hello.Version != 2 {
+			_ = conn.Close()
+			return fail(fmt.Errorf("redact-serve handshake: %v %s", err, h.Error))
+		}
+		pool = append(pool, sc)
+	}
+	c.cmd, c.lifeline, c.pool = cmd, stdin, pool
+	c.rr, c.started, c.downs = 0, true, 0
+	// the placeholder key: the sidecar's tags must be Go's (values is one
+	// process-wide register, so one connection sets it for all)
+	k := key()
+	kints := make([]int, len(k))
+	for i, b := range k {
+		kints[i] = int(b)
+	}
+	if _, err := c.pool[0].call("SetKey", []any{kints}); err != nil {
 		c.killLocked()
 		return err
 	}
-	if err := c.writeFrameLocked(hello); err != nil {
-		c.killLocked()
-		return err
+	c.keyHash = sha256.Sum256(k)
+	// what was sent before a restart, from the file Go keeps: the older
+	// generation, as loadSent puts it
+	if sent := sentFileEntries(); sent != nil {
+		if _, err := c.pool[0].call("ImportSent", []any{sent}); err != nil {
+			sidecarErrors.Add(1)
+		}
 	}
-	answer, err := c.readFrameLocked()
-	if err != nil {
-		c.killLocked()
-		return err
-	}
-	var h struct {
-		Hello struct {
-			Version int `json:"version"`
-		} `json:"hello"`
-		Error string `json:"error"`
-	}
-	if err := json.Unmarshal(answer, &h); err != nil {
-		c.killLocked()
-		return err
-	}
-	if h.Error != "" || h.Hello.Version != 1 {
-		c.killLocked()
-		return fmt.Errorf("redact-serve handshake: %s", h.Error)
-	}
-	c.started = true
-	c.downs = 0
 	return nil
 }
 
+// sentFileEntries is the sent file's entries in ImportSent's shape, or nil
+// where no file is kept or it can't be read whole.
+func sentFileEntries() map[string]any {
+	sentFile.Lock()
+	path := sentFile.path
+	sentFile.Unlock()
+	if path == "" {
+		return nil
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	m, err := decodeSent(b)
+	if err != nil || len(m) == 0 {
+		return nil
+	}
+	old := make(map[string][]map[string]any, len(m))
+	for k, sp := range m {
+		arr := make([]map[string]any, len(sp))
+		for i, s := range sp {
+			arr[i] = map[string]any{"start": s.start, "end": s.end, "kind": s.kind,
+				"by": s.by, "score": s.score, "bare": s.bare}
+		}
+		old[hex.EncodeToString(k[:])] = arr
+	}
+	return map[string]any{"cur": map[string]any{}, "old": old}
+}
+
+// sidecarImportSent brings the sent file into a running sidecar, where
+// SetSentPath came after it started.
+func sidecarImportSent() {
+	if sidecarModeOf() != sidecarOn {
+		return
+	}
+	if sent := sentFileEntries(); sent != nil {
+		if _, err := serveCall("ImportSent", sent); err != nil {
+			sidecarErrors.Add(1)
+		}
+	}
+}
+
+// sidecarFlushSent writes the sidecar's sent memo to the file, where
+// FlushSent is called in on mode: the memo lives there, the file is Go's.
+// False where the sidecar isn't the one remembering.
+func sidecarFlushSent() bool {
+	if sidecarModeOf() != sidecarOn {
+		return false
+	}
+	sentFile.Lock()
+	path := sentFile.path
+	sentFile.Unlock()
+	if path == "" {
+		return true
+	}
+	raw, err := serveCall("ExportSent")
+	if err != nil {
+		sidecarErrors.Add(1)
+		return true
+	}
+	var gens map[string]map[string][]struct {
+		Start int     `json:"start"`
+		End   int     `json:"end"`
+		Kind  string  `json:"kind"`
+		By    string  `json:"by"`
+		Score float64 `json:"score"`
+		Bare  bool    `json:"bare"`
+	}
+	if json.Unmarshal(raw, &gens) != nil {
+		sidecarErrors.Add(1)
+		return true
+	}
+	all := map[[32]byte][]span{}
+	for _, gen := range []string{"old", "cur"} {
+		for hexKey, sp := range gens[gen] {
+			kb, err := hex.DecodeString(hexKey)
+			if err != nil || len(kb) != 32 {
+				continue
+			}
+			var k [32]byte
+			copy(k[:], kb)
+			arr := make([]span, len(sp))
+			for i, s := range sp {
+				arr[i] = span{start: s.Start, end: s.End, kind: s.Kind, by: s.By, score: s.Score, bare: s.Bare}
+			}
+			all[k] = arr
+		}
+	}
+	if err := writeSent(path, encodeSent(all)); err != nil {
+		sidecarErrors.Add(1)
+	}
+	return true
+}
+
+// sidecarSetKey sends Go's key again, where SetKeyPath moved it after the
+// sidecar started.
+func sidecarSetKey() {
+	if sidecarModeOf() == sidecarOff {
+		return
+	}
+	k := key()
+	kints := make([]int, len(k))
+	for i, b := range k {
+		kints[i] = int(b)
+	}
+	if _, err := serveCall("SetKey", kints); err != nil {
+		sidecarErrors.Add(1)
+	}
+}
+
 func (c *serveClient) killLocked() {
+	for _, sc := range c.pool {
+		_ = sc.conn.Close()
+	}
+	c.pool = nil
+	if c.lifeline != nil {
+		_ = c.lifeline.Close()
+	}
 	if c.cmd != nil {
 		_ = c.cmd.Process.Kill()
 		_ = c.cmd.Wait()
 	}
-	c.cmd, c.w, c.r = nil, nil, nil
+	c.cmd, c.lifeline = nil, nil
 	c.started = false
 	c.downs++
 	if c.downs == serveDownsThreshold {
@@ -238,81 +507,12 @@ func (c *serveClient) killLocked() {
 	}
 }
 
-func (c *serveClient) writeFrameLocked(payload []byte) error {
-	var lenBuf [4]byte
-	binary.LittleEndian.PutUint32(lenBuf[:], uint32(len(payload)))
-	if _, err := c.w.Write(lenBuf[:]); err != nil {
-		return err
+// pickLocked chooses a connection round-robin; the pool lock is held.
+func (c *serveClient) pickLocked() *serveConn {
+	if len(c.pool) == 1 {
+		return c.pool[0]
 	}
-	_, err := c.w.Write(payload)
-	return err
-}
-
-func (c *serveClient) readFrameLocked() ([]byte, error) {
-	var lenBuf [4]byte
-	if _, err := io.ReadFull(c.r, lenBuf[:]); err != nil {
-		return nil, err
-	}
-	n := binary.LittleEndian.Uint32(lenBuf[:])
-	if n > 64<<20 {
-		return nil, fmt.Errorf("redact-serve frame of %d bytes exceeds the bound", n)
-	}
-	buf := make([]byte, n)
-	_, err := io.ReadFull(c.r, buf)
-	return buf, err
-}
-
-// callLocked runs fn(args) against the sidecar; the lock is held. A transport
-// failure takes the sidecar down and the call is retried once on a fresh
-// process.
-func (c *serveClient) callLocked(fn string, args []any) (json.RawMessage, error) {
-	if !c.started {
-		if c.downs >= serveDownsThreshold {
-			return nil, errors.New("redact-serve is down")
-		}
-		if err := c.startLocked(); err != nil {
-			return nil, err
-		}
-	}
-	req, err := json.Marshal(map[string]any{"fn": fn, "args": args})
-	if err != nil {
-		return nil, err
-	}
-	for attempt := 0; attempt < 2; attempt++ {
-		if err := c.writeFrameLocked(req); err != nil {
-			c.killLocked()
-			if attempt == 0 {
-				if err := c.startLocked(); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, err
-		}
-		answer, err := c.readFrameLocked()
-		if err != nil {
-			c.killLocked()
-			if attempt == 0 {
-				if err := c.startLocked(); err != nil {
-					return nil, err
-				}
-				continue
-			}
-			return nil, err
-		}
-		var out struct {
-			OK    json.RawMessage `json:"ok"`
-			Error string          `json:"error"`
-		}
-		if err := json.Unmarshal(answer, &out); err != nil {
-			return nil, err
-		}
-		if out.Error != "" {
-			return nil, behaviorError{text: out.Error}
-		}
-		return out.OK, nil
-	}
-	return nil, errors.New("redact-serve unreachable")
+	return c.pool[int(atomic.AddUint32(&c.rr, 1))%len(c.pool)]
 }
 
 // behaviorError is an error the sidecar computed from its inputs (the input
@@ -324,8 +524,53 @@ func (e behaviorError) Error() string { return e.text }
 
 func serveCall(fn string, args ...any) (json.RawMessage, error) {
 	serve.mu.Lock()
-	defer serve.mu.Unlock()
-	return serve.callLocked(fn, args)
+	if !serve.started {
+		if serve.downs >= serveDownsThreshold {
+			serve.mu.Unlock()
+			return nil, errors.New("redact-serve is down")
+		}
+		if err := serve.startLocked(); err != nil {
+			serve.mu.Unlock()
+			return nil, err
+		}
+	}
+	// Go's key may have moved since the sidecar started (SetKeyPath, or a
+	// test holding keyPath itself): the sidecar's tags must be Go's.
+	if fn != "SetKey" {
+		if k := key(); sha256.Sum256(k) != serve.keyHash {
+			kints := make([]int, len(k))
+			for i, b := range k {
+				kints[i] = int(b)
+			}
+			if _, err := serve.pool[0].call("SetKey", []any{kints}); err != nil {
+				serve.mu.Unlock()
+				return nil, err
+			}
+			serve.keyHash = sha256.Sum256(k)
+		}
+	}
+	sc := serve.pickLocked()
+	serve.mu.Unlock()
+	raw, err := sc.call(fn, args)
+	if err == nil {
+		return raw, nil
+	}
+	var beh behaviorError
+	if errors.As(err, &beh) {
+		return nil, err // a computed error, not a transport one
+	}
+	// a transport failure: take the pool down and retry once on a fresh one
+	serve.mu.Lock()
+	serve.killLocked()
+	if serve.downs < serveDownsThreshold {
+		if serr := serve.startLocked(); serr == nil {
+			sc2 := serve.pickLocked()
+			serve.mu.Unlock()
+			return sc2.call(fn, args)
+		}
+	}
+	serve.mu.Unlock()
+	return nil, err
 }
 
 // decodeRules is the []Rule a CheckRules answer holds (null is no rules).
@@ -489,4 +734,550 @@ func rulesEqual(a, b []Rule) bool {
 		}
 	}
 	return true
+}
+
+// ---- P2.5: the mask engine's functions through the sidecar ---------------------
+
+// wireOptions is Options as the sidecar's engine reads it: the model's finds
+// (found) are data, not a callback; Model itself ran on this side already.
+// nowUnix and nowOffset are Go's dateClock for the sidecar: the birthday
+// rule's "today" is local, and a test may hold the clock.
+func nowUnix() int64 { return dateClock().Unix() }
+
+func nowOffset() int64 {
+	_, off := dateClock().Zone()
+	return int64(off)
+}
+
+func wireOptions(o *Options) map[string]any {
+	found := make(map[string][]map[string]any, len(o.found))
+	for text, fs := range o.found {
+		arr := make([]map[string]any, len(fs))
+		for i, f := range fs {
+			arr[i] = map[string]any{"start": f.Start, "end": f.End, "label": f.Label, "score": f.Score}
+		}
+		found[text] = arr
+	}
+	rules := make([]map[string]any, len(o.Rules))
+	for i, r := range o.Rules {
+		rules[i] = map[string]any{"kind": r.Kind, "prefix": r.Prefix, "regex": r.Regex}
+	}
+	// Go's nil slice/map marshals to JSON null, which the sidecar's Options
+	// (a non-optional Vec/HashMap) cannot read: send empty ones instead.
+	words := o.Words
+	if words == nil {
+		words = []string{}
+	}
+	allow := o.Allow
+	if allow == nil {
+		allow = []string{}
+	}
+	kinds := o.Kinds
+	if kinds == nil {
+		kinds = map[string]bool{}
+	}
+	actions := o.Actions
+	if actions == nil {
+		actions = map[string]string{}
+	}
+	return map[string]any{
+		"secrets": o.Secrets, "personal": o.Personal,
+		"words": words, "words_any_case": o.WordsAnyCase, "words_whole": o.WordsWhole,
+		"rules": rules, "kinds": kinds, "actions": actions, "allow": allow,
+		"shape": o.Shape, "found": found, "model_present": o.Model != nil,
+		"model_generation": o.ModelGeneration, "route": o.Route, "min_score": o.MinScore,
+		"names_by_model": o.NamesByModel, "args": o.args,
+		"now_unix": nowUnix(), "now_offset": nowOffset(),
+	}
+}
+
+func bytesToInts(b []byte) []int {
+	out := make([]int, len(b))
+	for i, x := range b {
+		out[i] = int(x)
+	}
+	return out
+}
+
+func intsToBytes(v any) []byte {
+	arr, _ := v.([]any)
+	out := make([]byte, 0, len(arr))
+	for _, x := range arr {
+		if f, ok := x.(float64); ok {
+			out = append(out, byte(f))
+		}
+	}
+	return out
+}
+
+type hitWire struct {
+	Kind        string `json:"kind"`
+	By          string `json:"by"`
+	Placeholder string `json:"placeholder"`
+	Action      string `json:"action"`
+	Head        string `json:"head"`
+	Len         int    `json:"len"`
+}
+
+func (h hitWire) hit() Hit {
+	return Hit{Kind: h.Kind, By: h.By, Placeholder: h.Placeholder, Action: h.Action, Head: h.Head, Len: h.Len}
+}
+
+func serveMask(o *Options, s string) (string, int, []Hit, error) {
+	raw, err := serveCall("Mask", s, wireOptions(o))
+	if err != nil {
+		return "", 0, nil, err
+	}
+	var r struct {
+		Masked string    `json:"masked"`
+		N      int       `json:"n"`
+		Hits   []hitWire `json:"hits"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return "", 0, nil, err
+	}
+	hits := make([]Hit, len(r.Hits))
+	for i, h := range r.Hits {
+		hits[i] = h.hit()
+	}
+	return r.Masked, r.N, hits, nil
+}
+
+// sidecarSeed holds placeholder -> value in the sidecar too, where Go
+// registered it itself in on mode: a fallback mask, or a test seeding the
+// values map. Shadow's sidecar masked the same text and holds it already.
+func sidecarSeed(placeholder, value, kind string) {
+	if sidecarModeOf() != sidecarOn {
+		return
+	}
+	sidecarHolding.Store(true)
+	if _, err := serveCall("SetValue", placeholder, value, kind); err != nil {
+		sidecarErrors.Add(1)
+	}
+}
+
+// sidecarNoteScores mirrors noteScores into the sidecar in on mode, where
+// Go noted scores itself (a test, or learnLate's fallback).
+func sidecarNoteScores(s string, found []span) {
+	if sidecarModeOf() != sidecarOn {
+		return
+	}
+	spans := make([]map[string]any, len(found))
+	for i, f := range found {
+		spans[i] = map[string]any{"start": f.start, "end": f.end, "kind": f.kind, "by": f.by, "score": f.score}
+	}
+	if _, err := serveCall("NoteScores", s, spans); err != nil {
+		sidecarErrors.Add(1)
+	}
+}
+
+// noteHits mirrors what the sidecar masked into Go's kinds and shapes:
+// Writer's tail holding (wordTail, shapeTail) reads them on this side,
+// and in on mode nothing else here records a placeholder's kind or form.
+func noteHits(hits []Hit) {
+	mu.Lock()
+	defer mu.Unlock()
+	if len(shapes) >= maxValues {
+		// the mirror is only Writer's tail holding; past the bound Go's
+		// own register keeps, it starts over rather than growing
+		shapes = map[string]string{}
+	}
+	for _, h := range hits {
+		if h.Action == Warn || h.Placeholder == "" {
+			continue
+		}
+		kinds[h.Kind] = true
+		shapes[h.Placeholder] = h.Kind
+	}
+}
+
+// dispatchMask: on the sidecar the engine masks; the model ran on this side
+// (withModel) and its found crosses as data; hits replay Seen. shadow keeps
+// Go the answer and counts a mismatch.
+func dispatchMask(s string, o Options, goImpl func(string, Options) (string, int)) (string, int) {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(s, o)
+	}
+	w := withModel(o, []string{s})
+	out, n, hits, err := serveMask(&w, s)
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(s, w)
+	}
+	if m == sidecarOn {
+		if n > 0 {
+			sidecarHolding.Store(true)
+		}
+		noteHits(hits)
+		if w.Seen != nil {
+			for _, h := range hits {
+				w.Seen(h)
+			}
+		}
+		return out, n
+	}
+	gOut, gN := goImpl(s, w)
+	if gOut != out || gN != n {
+		sidecarMismatches.Add(1)
+		log.Printf("redact: sidecar Mask disagrees on %q", trunc(s))
+	}
+	return gOut, gN
+}
+
+func dispatchPreview(s string, o Options, goImpl func(string, Options) string) string {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(s, o)
+	}
+	w := withModel(o, []string{s})
+	raw, err := serveCall("Preview", s, wireOptions(&w))
+	var r struct {
+		Out  string    `json:"out"`
+		Hits []hitWire `json:"hits"`
+	}
+	if err == nil && json.Unmarshal(raw, &r) != nil {
+		err = errors.New("redact-serve: bad Preview reply")
+	}
+	if err != nil || m == sidecarShadow {
+		sidecarErrors.Add(boolToU64(err != nil))
+		goOut := goImpl(s, w)
+		if err == nil && r.Out != goOut {
+			sidecarMismatches.Add(1)
+		}
+		return goOut
+	}
+	if w.Seen != nil {
+		for _, h := range r.Hits {
+			w.Seen(h.hit())
+		}
+	}
+	return r.Out
+}
+
+func dispatchMaskJSON(body []byte, o Options, goImpl func([]byte, Options) ([]byte, int)) ([]byte, int) {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(body, o)
+	}
+	w := withModel(o, maskJSONTexts(body))
+	raw, err := serveCall("MaskJSON", bytesToInts(body), wireOptions(&w))
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body, w)
+	}
+	var r struct {
+		Body []float64 `json:"body"`
+		N    int       `json:"n"`
+		Hits []hitWire `json:"hits"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body, w)
+	}
+	out := make([]byte, len(r.Body))
+	for i, x := range r.Body {
+		out[i] = byte(x)
+	}
+	if m == sidecarOn {
+		if r.N > 0 {
+			sidecarHolding.Store(true)
+		}
+		hits := make([]Hit, len(r.Hits))
+		for i, h := range r.Hits {
+			hits[i] = h.hit()
+		}
+		noteHits(hits)
+		if w.Seen != nil {
+			for _, h := range r.Hits {
+				w.Seen(h.hit())
+			}
+		}
+		return out, r.N
+	}
+	gOut, gN := goImpl(body, w)
+	if string(gOut) != string(out) || gN != r.N {
+		sidecarMismatches.Add(1)
+	}
+	return gOut, gN
+}
+
+func dispatchRestore(s string, escaped bool, goImpl func(string, bool) string) string {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(s, escaped)
+	}
+	raw, err := serveCall("Restore", s, escaped)
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(s, escaped)
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(s, escaped)
+	}
+	if m == sidecarOn {
+		return v
+	}
+	g := goImpl(s, escaped)
+	if g != v {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+func dispatchRestoreJSON(body []byte, goImpl func([]byte) []byte) []byte {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(body)
+	}
+	raw, err := serveCall("RestoreJSON", bytesToInts(body))
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body)
+	}
+	var r struct {
+		Body []float64 `json:"body"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body)
+	}
+	out := make([]byte, len(r.Body))
+	for i, x := range r.Body {
+		out[i] = byte(x)
+	}
+	if m == sidecarOn {
+		return out
+	}
+	g := goImpl(body)
+	if string(g) != string(out) {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+func dispatchValue(p string, goImpl func(string) (string, bool)) (string, bool) {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(p)
+	}
+	raw, err := serveCall("Value", p)
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(p)
+	}
+	var r struct {
+		Value string `json:"value"`
+		OK    bool   `json:"ok"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(p)
+	}
+	if m == sidecarOn {
+		return r.Value, r.OK
+	}
+	gv, gok := goImpl(p)
+	if gv != r.Value || gok != r.OK {
+		sidecarMismatches.Add(1)
+	}
+	return gv, gok
+}
+
+func dispatchScrub(s string, goImpl func(string) string) string {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(s)
+	}
+	raw, err := serveCall("Scrub", s, nowUnix(), nowOffset())
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(s)
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(s)
+	}
+	if m == sidecarOn {
+		return v
+	}
+	g := goImpl(s)
+	if g != v {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+func dispatchScrubJSON(body []byte, goImpl func([]byte) []byte) []byte {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(body)
+	}
+	raw, err := serveCall("ScrubJSON", bytesToInts(body), nowUnix(), nowOffset())
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body)
+	}
+	var r struct {
+		Body []float64 `json:"body"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(body)
+	}
+	out := make([]byte, len(r.Body))
+	for i, x := range r.Body {
+		out[i] = byte(x)
+	}
+	if m == sidecarOn {
+		return out
+	}
+	g := goImpl(body)
+	if string(g) != string(out) {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+func dispatchScrubHeader(name, value string, goImpl func(string, string) string) string {
+	m := sidecarModeOf()
+	if m == sidecarOff {
+		return goImpl(name, value)
+	}
+	raw, err := serveCall("ScrubHeader", name, value, nowUnix(), nowOffset())
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl(name, value)
+	}
+	var v string
+	if json.Unmarshal(raw, &v) != nil {
+		sidecarErrors.Add(1)
+		return goImpl(name, value)
+	}
+	if m == sidecarOn {
+		return v
+	}
+	g := goImpl(name, value)
+	if g != v {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+func trunc(s string) string {
+	if len(s) > 40 {
+		return s[:40]
+	}
+	return s
+}
+
+func boolToU64(b bool) uint64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// maskJSONTexts are the texts MaskJSON asks the model about: the request's
+// own text, not the definitions (Go keeps the model off the defs).
+func maskJSONTexts(body []byte) []string {
+	signed, args, defs := scan(body)
+	masked := func(path, key, s string) bool {
+		return !keepIn(path, key, s, args, defs) && (signed == nil || !under(path, signed))
+	}
+	var texts []string
+	walk(body, func(path, key, s string) string {
+		if masked(path, key, s) && !under(path, defs) {
+			texts = append(texts, s)
+		}
+		return s
+	})
+	return texts
+}
+
+// dispatchRestoreCounted is the Writer's counted Restore on the sidecar: the
+// streamed text is put back with the sidecar's values, and the places the
+// answer put back (and those it could not) are added to put and unresolved.
+func dispatchRestoreCounted(s string, escaped bool, put map[string]int, unresolved *int) string {
+	m := sidecarModeOf()
+	goImpl := func() string { return restore(s, escaped, put, unresolved) }
+	if m == sidecarOff {
+		return goImpl()
+	}
+	raw, err := serveCall("RestoreCounted", s, escaped)
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl()
+	}
+	var r struct {
+		Out        string         `json:"out"`
+		Put        map[string]int `json:"put"`
+		Unresolved int            `json:"unresolved"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl()
+	}
+	if m == sidecarOn {
+		for k, v := range r.Put {
+			if put != nil {
+				put[k] += v
+			}
+		}
+		if unresolved != nil {
+			*unresolved += r.Unresolved
+		}
+		return r.Out
+	}
+	g := goImpl()
+	if g != r.Out {
+		sidecarMismatches.Add(1)
+	}
+	return g
+}
+
+// dispatchRestoreJSONCounted is dispatchRestoreCounted for a whole JSON body.
+func dispatchRestoreJSONCounted(body []byte, put map[string]int, unresolved *int) []byte {
+	m := sidecarModeOf()
+	goImpl := func() []byte { return restoreJSON(body, put, unresolved) }
+	if m == sidecarOff {
+		return goImpl()
+	}
+	raw, err := serveCall("RestoreJSONCounted", bytesToInts(body))
+	if err != nil {
+		sidecarErrors.Add(1)
+		return goImpl()
+	}
+	var r struct {
+		Out        []float64      `json:"out"`
+		Put        map[string]int `json:"put"`
+		Unresolved int            `json:"unresolved"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		sidecarErrors.Add(1)
+		return goImpl()
+	}
+	out := make([]byte, len(r.Out))
+	for i, x := range r.Out {
+		out[i] = byte(x)
+	}
+	if m == sidecarOn {
+		for k, v := range r.Put {
+			if put != nil {
+				put[k] += v
+			}
+		}
+		if unresolved != nil {
+			*unresolved += r.Unresolved
+		}
+		return out
+	}
+	g := goImpl()
+	if string(g) != string(out) {
+		sidecarMismatches.Add(1)
+	}
+	return g
 }

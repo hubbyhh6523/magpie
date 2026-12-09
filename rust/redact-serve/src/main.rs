@@ -8,13 +8,17 @@
 //! {"hello": {"version": 1}}; the server answers it and closes the
 //! connection when the version does not match.
 
+use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::process::ExitCode;
+use std::thread;
 
-use redact_rs::port;
-use serde_json::{Value, json};
+use redact_rs::engine::{mask, preview, Options};
+use redact_rs::{jsonwalk, known, port, predicates, scrub, values};
+use serde_json::{json, Value};
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 const MAX_FRAME: usize = 64 << 20;
 
 fn arg_str(args: &[Value], i: usize) -> Result<String, String> {
@@ -39,7 +43,163 @@ fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
             };
             port::check_rules(rules)
         }
+        "Mask" => {
+            let o = arg_options(&args, 1)?;
+            let (masked, n, hits) = mask(&arg_str(&args, 0)?, &o);
+            let hj: Vec<Value> = hits
+                .iter()
+                .map(|h| json!({"kind": h.kind, "by": h.by, "placeholder": h.placeholder, "action": h.action, "head": h.head, "len": h.len}))
+                .collect();
+            Ok(json!({"masked": masked, "n": n, "hits": hj}))
+        }
+        "Preview" => {
+            let o = arg_options(&args, 1)?;
+            let (out, hits) = preview(&arg_str(&args, 0)?, &o);
+            let hj: Vec<Value> = hits
+                .iter()
+                .map(|h| json!({"kind": h.kind, "by": h.by, "placeholder": h.placeholder, "action": h.action, "head": h.head, "len": h.len}))
+                .collect();
+            Ok(json!({"out": out, "hits": hj}))
+        }
+        "MaskJSON" => {
+            let o = arg_options(&args, 1)?;
+            let body = arg_bytes(&args, 0)?;
+            let (b, n, hits) = jsonwalk::mask_json(&body, &o);
+            let hj: Vec<Value> = hits
+                .iter()
+                .map(|h| json!({"kind": h.kind, "by": h.by, "placeholder": h.placeholder, "action": h.action, "head": h.head, "len": h.len}))
+                .collect();
+            Ok(json!({"body": b, "n": n, "hits": hj}))
+        }
+        "Restore" => Ok(Value::String(jsonwalk::restore_text(
+            &arg_str(&args, 0)?,
+            args.get(1).and_then(Value::as_bool).unwrap_or(false),
+        ))),
+        "RestoreJSON" => {
+            let body = arg_bytes(&args, 0)?;
+            Ok(json!({"body": jsonwalk::restore_json(&body)}))
+        }
+        "Value" => match values::values_read(&arg_str(&args, 0)?) {
+            Some(v) => Ok(json!({"value": v, "ok": true})),
+            None => Ok(json!({"value": "", "ok": false})),
+        },
+        "Scrub" => {
+            arg_now(&args, 1);
+            Ok(Value::String(scrub::scrub(&arg_str(&args, 0)?)))
+        }
+        "ScrubJSON" => {
+            arg_now(&args, 1);
+            let body = arg_bytes(&args, 0)?;
+            Ok(json!({"body": scrub::scrub_json(&body)}))
+        }
+        "ScrubHeader" => {
+            arg_now(&args, 2);
+            Ok(Value::String(scrub::scrub_header(
+                &arg_str(&args, 0)?,
+                &arg_str(&args, 1)?,
+            )))
+        }
+        "SetKey" => {
+            values::set_key(arg_bytes(&args, 0)?);
+            Ok(json!({"ok": true}))
+        }
+        "ExportSent" => Ok(known::export_sent()),
+        "ImportSent" => {
+            known::import_sent(args.first().unwrap_or(&Value::Null));
+            Ok(json!({"ok": true}))
+        }
+        "NoteScores" => {
+            // Go's noteScores, where Go noted them itself in on mode
+            let s = arg_str(&args, 0)?;
+            let spans: Vec<redact_rs::engine::Span> = args
+                .get(1)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| {
+                            Some(redact_rs::engine::Span {
+                                start: x.get("start")?.as_u64()? as usize,
+                                end: x.get("end")?.as_u64()? as usize,
+                                kind: x.get("kind")?.as_str()?.to_string(),
+                                by: match x.get("by").and_then(Value::as_str) {
+                                    Some("model") => redact_rs::engine::BY_MODEL,
+                                    Some("known") => redact_rs::engine::BY_KNOWN,
+                                    Some("word") => redact_rs::engine::BY_WORD,
+                                    Some("yours") => redact_rs::engine::BY_YOURS,
+                                    _ => redact_rs::engine::BY_RULE,
+                                },
+                                score: x.get("score").and_then(Value::as_f64).unwrap_or(0.0),
+                                bare: false,
+                            })
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            known::note_scores(&s, &spans);
+            Ok(json!({"ok": true}))
+        }
+        "SetValue" => {
+            // a test seeding values the way Go's tests write the map
+            let p = arg_str(&args, 0)?;
+            let v = arg_str(&args, 1)?;
+            let kind = arg_str(&args, 2)?;
+            values::values_write(p.clone(), v.clone(), &kind);
+            if !p.starts_with("{{") {
+                values::shapes_write(p.clone(), &kind);
+            }
+            known::add_known(&p, &v);
+            Ok(json!({"ok": true}))
+        }
+        "Reset" => {
+            values::reset();
+            known::reset_all();
+            Ok(json!({"ok": true}))
+        }
+        "ResetSent" => {
+            known::reset_sent();
+            Ok(json!({"ok": true}))
+        }
+        "RestoreCounted" => {
+            let s = arg_str(&args, 0)?;
+            let escaped = args.get(1).and_then(Value::as_bool).unwrap_or(false);
+            let mut put: HashMap<String, usize> = HashMap::new();
+            let mut unresolved: i64 = 0;
+            let out = jsonwalk::restore_counted(&s, escaped, &mut put, &mut unresolved);
+            Ok(json!({"out": out, "put": put, "unresolved": unresolved}))
+        }
+        "RestoreJSONCounted" => {
+            let body = arg_bytes(&args, 0)?;
+            let mut put: HashMap<String, usize> = HashMap::new();
+            let mut unresolved: i64 = 0;
+            let out = jsonwalk::restore_json_counted_pub(&body, &mut put, &mut unresolved);
+            Ok(json!({"out": out, "put": put, "unresolved": unresolved}))
+        }
         _ => Err(format!("unknown function {fn_name}")),
+    }
+}
+
+fn arg_options(args: &[Value], i: usize) -> Result<Options, String> {
+    let v = args.get(i).cloned().unwrap_or(Value::Null);
+    let o = serde_json::from_value::<Options>(v).map_err(|e| format!("options: {e}"))?;
+    predicates::set_now(o.now_unix, o.now_offset);
+    Ok(o)
+}
+
+/// Go's dateClock as two trailing arguments (Scrub and kin take no Options).
+fn arg_now(args: &[Value], i: usize) {
+    let now = args.get(i).and_then(Value::as_i64).unwrap_or(0);
+    let offset = args.get(i + 1).and_then(Value::as_i64).unwrap_or(0);
+    predicates::set_now(now, offset);
+}
+
+fn arg_bytes(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
+    match args.get(i) {
+        Some(Value::Array(a)) => Ok(a
+            .iter()
+            .filter_map(|x| x.as_u64().map(|n| n as u8))
+            .collect()),
+        Some(Value::Null) | None => Ok(Vec::new()),
+        _ => Err(format!("argument {i}: expected a byte array")),
     }
 }
 
@@ -112,22 +272,35 @@ fn functions() -> Value {
     ])
 }
 
-fn run() -> io::Result<u8> {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut r = BufReader::new(stdin.lock());
-    let mut w = BufWriter::new(stdout.lock());
-
-    let hello = match read_frame(&mut r)? {
+/// One connection: the first frame is the hello with the token and
+/// protocol version; then requests are served on this worker's thread. The
+/// placeholder register (values) is one process-wide Mutex shared by every
+/// worker, so a Mask on one connection and a Restore on another see the
+/// same values -- the point of many connections over one sidecar process.
+fn handle_conn(stream: TcpStream, token: String) -> io::Result<()> {
+    // Answers are small and waited on: Nagle would hold each one back.
+    let _ = stream.set_nodelay(true);
+    let mut r = BufReader::new(stream.try_clone()?);
+    let mut w = BufWriter::new(stream);
+    let frame = match read_frame(&mut r)? {
         Some(f) => f,
-        None => return Ok(1),
+        None => return Ok(()),
     };
-    let hello: Value = serde_json::from_slice(&hello)
+    let hello: Value = serde_json::from_slice(&frame)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let version = hello
-        .get("hello")
-        .and_then(|h| h.get("version"))
-        .and_then(Value::as_u64);
+    let h = hello.get("hello");
+    let version = h.and_then(|x| x.get("version")).and_then(Value::as_u64);
+    let got = h
+        .and_then(|x| x.get("token"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if got != token {
+        let _ = write_frame(
+            &mut w,
+            &serde_json::to_vec(&json!({"error": "bad token"})).unwrap(),
+        );
+        return Ok(());
+    }
     match version {
         Some(v) if v as u32 == PROTOCOL_VERSION => {
             let answer = json!({"hello": {"version": PROTOCOL_VERSION, "functions": functions()}});
@@ -138,15 +311,56 @@ fn run() -> io::Result<u8> {
                 "protocol mismatch: redact-serve speaks version {PROTOCOL_VERSION}"
             )});
             let _ = write_frame(&mut w, &serde_json::to_vec(&answer).unwrap_or_default());
-            return Ok(1);
+            return Ok(());
         }
     }
-
     while let Some(frame) = read_frame(&mut r)? {
         let req: Value = serde_json::from_slice(&frame)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let answer = respond(&req);
         write_frame(&mut w, &serde_json::to_vec(&answer).expect("json"))?;
+    }
+    Ok(())
+}
+
+fn random_token() -> String {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let n = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{:x}-{:x}", n, std::process::id())
+}
+
+fn run() -> io::Result<u8> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let token = random_token();
+    // READY tells the parent the port and the token it must present.
+    println!("READY {port} {token}");
+    io::stdout().flush()?;
+    // The parent holds our stdin open; its end closes when it goes, so we
+    // exit with it rather than linger as an orphan.
+    thread::spawn(|| {
+        let mut buf = [0u8; 256];
+        let mut stdin = io::stdin();
+        loop {
+            match stdin.read(&mut buf) {
+                Ok(0) | Err(_) => std::process::exit(0),
+                Ok(_) => {}
+            }
+        }
+    });
+    for stream in listener.incoming() {
+        match stream {
+            Ok(s) => {
+                let t = token.clone();
+                thread::spawn(move || {
+                    let _ = handle_conn(s, t);
+                });
+            }
+            Err(_) => continue,
+        }
     }
     Ok(0)
 }
@@ -174,10 +388,7 @@ mod tests {
             {"fn": "KindName", "args": ["bad kind!"]}
         ]});
         let answer = respond(&req);
-        assert_eq!(
-            answer,
-            json!({"batch": [{"ok": true}, {"ok": false}]})
-        );
+        assert_eq!(answer, json!({"batch": [{"ok": true}, {"ok": false}]}));
     }
 
     #[test]

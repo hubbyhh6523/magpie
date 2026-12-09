@@ -49,9 +49,13 @@ var sentFile struct {
 // SetKeyPath, before requests arrive.
 func SetSentPath(path string) {
 	sentFile.Lock()
-	defer sentFile.Unlock()
-	if sentFile.path != path {
+	changed := sentFile.path != path
+	if changed {
 		sentFile.path, sentFile.loaded = path, false
+	}
+	sentFile.Unlock()
+	if changed && path != "" {
+		sidecarImportSent()
 	}
 }
 
@@ -116,6 +120,9 @@ func sentChanged() {
 func FlushSent() {
 	sentSaving.Lock()
 	defer sentSaving.Unlock()
+	if sidecarFlushSent() {
+		return
+	}
 	sentFile.Lock()
 	if sentFile.timer != nil {
 		sentFile.timer.Stop()

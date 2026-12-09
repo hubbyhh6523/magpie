@@ -11,10 +11,7 @@ import (
 // masked whole only in a field named for a credential.
 func TestIDsGoAsWritten(t *testing.T) {
 	forgetIDs := func() {
-		mu.Lock()
-		values = map[string]string{}
-		reindexKnown()
-		mu.Unlock()
+		Forget()
 	}
 	ids := []string{
 		"3f2b8c1e-9a4d-4e7b-b2c1-7d6e5f4a3b21",
@@ -103,10 +100,7 @@ func TestIDsGoAsWritten(t *testing.T) {
 // one.
 func TestElementTokensGoAsWritten(t *testing.T) {
 	forget := func() {
-		mu.Lock()
-		values = map[string]string{}
-		reindexKnown()
-		mu.Unlock()
+		Forget()
 	}
 	kinds := map[string]bool{}
 	for _, c := range Categories {
