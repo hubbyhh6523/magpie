@@ -73,7 +73,7 @@ func dropIdleLoad() bool {
 	// and freed it again (FreeOSMemory). The next load reads the same
 	// file; a changed one is Reset, which lets built go too.
 	gen++
-	mdev, images, windows, outputs, efforts, thinks, names, listed, canonical, labs, normal = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	current.Store(nil)
 	loadMu.Unlock()
 	// what was indexed of the old load is made again for the next
 	priceIndexes.Lock()
