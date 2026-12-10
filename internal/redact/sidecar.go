@@ -290,6 +290,7 @@ func (c *serveClient) startLocked() error {
 		return errors.New("REDACT_SERVE_PATH is not set")
 	}
 	cmd := exec.Command(path)
+	hideServeWindow(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return err
