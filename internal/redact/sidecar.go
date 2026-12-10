@@ -961,7 +961,12 @@ func dispatchMaskJSON(body []byte, o Options, goImpl func([]byte, Options) ([]by
 	if m == sidecarOff {
 		return goImpl(body, o)
 	}
-	w := withModel(o, maskJSONTexts(body))
+	// the texts are only for the model to read: with no model,
+	// collecting them is a full scan and walk of the body for nothing
+	w := o
+	if o.Model != nil {
+		w = withModel(o, maskJSONTexts(body))
+	}
 	raw, err := serveCall("MaskJSON", bytesToInts(body), wireOptions(&w))
 	if err != nil {
 		sidecarErrors.Add(1)
