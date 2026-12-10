@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"hash/maphash"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -110,7 +111,10 @@ const testSandbox = "MAGPIE_TEST_SANDBOX"
 func keepsRoutes() bool { return keepRoutes && os.Getenv(testSandbox) == "" }
 
 var history struct {
-	mu     sync.Mutex
+	mu sync.Mutex
+	// pruned is when the writer last pruned: only the writer reads or
+	// writes it, so the hourly gzip of a whole day holds no lock a
+	// reader of the history waits on
 	pruned time.Time
 	counts map[string]counted // a day's file → its requests, as of its size
 	// the live page's tallies of today (DayTallies): each file's bytes
@@ -163,22 +167,99 @@ func HistoryZone() *time.Location {
 // still makes (#4360).
 var systemZone = func() *time.Location { return time.Local }
 
-// saveRoute adds a done route to its day. Errors are swallowed: keeping
-// the history must never break a call.
+// historyQueue is how many done routes wait to be written at most, as
+// the request archive's queue bounds its uploads (archiveQueue): a route
+// is a few KB of JSON, so the queue holds a few MB however fast calls
+// finish, and past it a route is dropped rather than a goroutine apiece
+// piling up behind a slow disk or an hour's prune.
+const historyQueue = 256
+
+// A historyJob is a done route on its way to disk, with where it goes
+// named when it is queued: the writer may run after HOME has moved (a
+// test's), and the route belongs to the folder it was queued for.
+type historyJob struct {
+	dir, day string
+	route    Route
+}
+
+var (
+	historyOnce sync.Once
+	historyJobs chan historyJob
+	// historyDropped counts the routes the full queue turned away
+	historyDropped atomic.Int64
+	// historyPending counts the routes queued and being written, so a
+	// reader of the history can wait for what was queued before it
+	// looked, and a test for its routes to land
+	historyPending struct {
+		sync.Mutex
+		cond *sync.Cond
+		n    int
+	}
+)
+
+func historyPendingAdd(d int) {
+	historyPending.Lock()
+	historyPending.n += d
+	if historyPending.n == 0 && historyPending.cond != nil {
+		historyPending.cond.Broadcast()
+	}
+	historyPending.Unlock()
+}
+
+// flushHistory waits for every route queued so far to be written (or
+// dropped). The writer is one goroutine for the process, as the
+// archive's uploader is; it holds nothing of a test's once its queue is
+// empty, each job naming its own folder.
+func flushHistory() {
+	historyPending.Lock()
+	defer historyPending.Unlock()
+	for historyPending.n > 0 {
+		if historyPending.cond == nil {
+			historyPending.cond = sync.NewCond(&historyPending.Mutex)
+		}
+		historyPending.cond.Wait()
+	}
+}
+
+// saveRoute queues a done route for its day, or drops it when the queue
+// is full. It never blocks its caller: the write, and the hour's prune
+// with its gzip of a whole day, run on the one writer goroutine, under
+// no lock a reader of the history takes. A crash loses what is still
+// queued, as it could lose a route whose write hadn't run yet before.
 func saveRoute(r Route) {
 	r.Seq = 0
 	r.LastConvs = nil // a live request's, named by its reply once done
-	b, err := json.Marshal(r)
+	historyOnce.Do(func() {
+		historyJobs = make(chan historyJob, historyQueue)
+		go func() {
+			for j := range historyJobs {
+				writeRoute(j)
+				historyPendingAdd(-1)
+			}
+		}()
+	})
+	historyPendingAdd(1)
+	select {
+	case historyJobs <- historyJob{dir: HistoryDir(), day: historyDay(r.Time), route: r}:
+	default:
+		historyPendingAdd(-1)
+		historyDropped.Add(1)
+		log.Printf("routing history: route %d dropped: %d writes already waiting", r.ID, historyQueue)
+	}
+}
+
+// writeRoute adds j's route to its day, and prunes the days when an hour
+// has gone since the last prune. Errors are swallowed: keeping the
+// history must never break a call.
+func writeRoute(j historyJob) {
+	b, err := json.Marshal(j.route)
 	if err != nil {
 		return
 	}
-	history.mu.Lock()
-	defer history.mu.Unlock()
-	dir := HistoryDir()
-	if os.MkdirAll(dir, 0o755) != nil {
+	if os.MkdirAll(j.dir, 0o755) != nil {
 		return
 	}
-	f, err := os.OpenFile(dayAppendPath(dir, historyDay(r.Time)), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(dayAppendPath(j.dir, j.day), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
@@ -186,16 +267,24 @@ func saveRoute(r Route) {
 	f.Close()
 	if now := historyClock(); now.Sub(history.pruned) > time.Hour {
 		history.pruned = now
-		pruneHistory(dir, now)
+		pruneDays(j.dir, now)
 	}
 }
 
-// pruneHistory gzips the days that are over, and drops the days older than
+// pruneHistory is pruneDays once every route queued so far is written:
+// a prune asked for outright (a test's) sees the days as the queue left
+// them. The writer, which is the queue, calls pruneDays itself.
+func pruneHistory(dir string, now time.Time) {
+	flushHistory()
+	pruneDays(dir, now)
+}
+
+// pruneDays gzips the days that are over, and drops the days older than
 // historyDays, then the oldest until the days that are over fit
 // historyBytes. A day goes whole, as it does once its late routes are in
 // its .gz: a late route's file left beside the .gz (gzipFile) goes with it.
 // A file that can't be removed stays.
-func pruneHistory(dir string, now time.Time) {
+func pruneDays(dir string, now time.Time) {
 	// a .gz.tmp left by a magpie stopped before renaming it (gzipFile) goes
 	// once it is an hour old: a younger one may be another magpie's, still
 	// being written
@@ -444,6 +533,7 @@ type HistoryDay struct {
 // History is the days kept, newest first, and the routes of day, oldest
 // first — its latest historyMax, and whether there were more.
 func History(day string) (days []HistoryDay, routes []Route, cut bool) {
+	flushHistory() // a route done before the look is in it, as when the write ran at once
 	history.mu.Lock()
 	defer history.mu.Unlock()
 	routes = []Route{}
@@ -713,6 +803,7 @@ func tallyKey(w Weighed) string {
 // hundreds of MB (#3383), read whole once at most. What it returns is a
 // copy, written out after the lock is let go.
 func DayTallies() map[string]Tally {
+	flushHistory()
 	day := historyDay(historyClock())
 	history.mu.Lock()
 	defer history.mu.Unlock()

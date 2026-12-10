@@ -54,6 +54,7 @@ func TestHistoryKeepsDaysAndDropsOld(t *testing.T) {
 	saveRoute(Route{ID: 1, Time: yday, Model: "a", Done: true})
 	saveRoute(Route{ID: 2, Time: now, Model: "b", Done: true})
 	saveRoute(Route{ID: 3, Time: now.Add(time.Second), Model: "c", Done: true})
+	flushHistory()
 	dir := HistoryDir()
 	old := filepath.Join(dir, now.AddDate(0, 0, -historyDays-2).Format(dayForm)+".jsonl")
 	os.WriteFile(old, []byte(`{"id":9,"model":"z"}`+"\n"), 0o600)
@@ -97,6 +98,7 @@ func TestHistoryTodayTakesNoRoomFromPastDays(t *testing.T) {
 	now := historyNoon(t)
 	dir := HistoryDir()
 	saveRoute(Route{ID: 1, Time: now, Model: "a", Done: true})
+	flushHistory()
 	var want []string
 	for i := 3; i >= 1; i-- {
 		day := now.AddDate(0, 0, -i).Format(dayForm)
@@ -179,6 +181,7 @@ func TestHistoryKeepsALateRouteWithItsDay(t *testing.T) {
 	for _, id := range ids[2:] {
 		os.WriteFile(late, left, 0o600)
 		saveRoute(Route{ID: id, Time: yday.Add(time.Duration(id) * 10 * time.Second), Model: "c", Done: true})
+		flushHistory()
 		if left, err = os.ReadFile(late); err != nil {
 			t.Fatal(err)
 		}
@@ -330,6 +333,7 @@ func TestHistoryDropsADayWhole(t *testing.T) {
 	saveRoute(Route{ID: 1, Time: late, Model: "a", Done: true})
 	pruneHistory(dir, now)
 	saveRoute(Route{ID: 2, Time: late.Add(10 * time.Second), Model: "b", Done: true}) // done after the prune
+	flushHistory()
 	if err := os.Chmod(path+".gz", 0); err != nil {
 		t.Fatal(err)
 	}
@@ -515,9 +519,7 @@ func TestNoRouteWrittenInATestSandbox(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
-		// saveRoute holds the lock until its write and prune are done
-		history.mu.Lock()
-		history.mu.Unlock()
+		flushHistory() // the queued write is done before the folder goes
 	})
 }
 
@@ -622,5 +624,31 @@ func TestHistoryParsesOnlyAGzDaysLatest(t *testing.T) {
 	}
 	if n := historyParsed.Load(); n > historyMax+historySlack {
 		t.Fatalf("parsed %d routes for a day's latest %d", n, historyMax)
+	}
+}
+
+// A done route is queued, not written under the history's lock: with a
+// reader holding it, saveRoute returns at once and the route is in the
+// day once the lock is let go. The write and the hour's prune (a whole
+// day gzipped) used to run under that lock, and every reader waited.
+func TestSaveRouteDoesNotWaitOnHistoryLock(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	now := historyNoon(t)
+	history.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		saveRoute(Route{ID: 1, Time: now, Model: "a", Done: true})
+		close(done)
+	}()
+	select {
+	case <-done:
+		history.mu.Unlock()
+	case <-time.After(5 * time.Second):
+		history.mu.Unlock()
+		<-done
+		t.Fatal("saveRoute waited on the history's lock")
+	}
+	if _, routes, _ := History(now.Format(dayForm)); len(routes) != 1 || routes[0].Model != "a" {
+		t.Fatalf("routes %+v, want the queued one", routes)
 	}
 }

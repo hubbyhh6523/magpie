@@ -1114,7 +1114,7 @@ func (t *trace) update(r *Route, f func(r *Route)) {
 			c.Left = append([]Weighed(nil), r.Left...)
 			c.Tries = append([]Try{}, r.Tries...)
 			c.Usage = append([]RouteUsage(nil), r.Usage...)
-			go saveRoute(c)
+			saveRoute(c) // queued for the history's one writer; never blocks
 		}
 	}
 	t.changed()

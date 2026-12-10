@@ -74,6 +74,7 @@ func TestDayGoesOnInANumberedFile(t *testing.T) {
 	for i := 1; i <= 30; i++ {
 		saveRoute(Route{ID: int64(i), Time: now, Model: strings.Repeat("m", 300), Done: true})
 	}
+	flushHistory()
 	day := now.Local().Format(dayForm)
 	if _, err := os.Stat(filepath.Join(HistoryDir(), day+".1.jsonl")); err != nil {
 		t.Fatalf("no numbered file: %v", err)
