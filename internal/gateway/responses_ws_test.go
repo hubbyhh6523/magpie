@@ -921,3 +921,38 @@ func TestResponsesSocketChatDoneTurn(t *testing.T) {
 		t.Errorf("%d upstream calls, want 2", f.calls())
 	}
 }
+
+// Frames queued during a turn are bounded: a client that keeps
+// sending turns into a slow one has its socket closed instead of
+// the queue growing to gigabytes in memory.
+func TestResponsesSocketQueueIsBounded(t *testing.T) {
+	fresh(t)
+	was := socketQueueMostFrames
+	socketQueueMostFrames = 2
+	t.Cleanup(func() { socketQueueMostFrames = was })
+	u := &respUp{}
+	u.reply = func(w http.ResponseWriter, r *http.Request, n int) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, sse(`data: {"type":"response.created","response":{"id":"resp_long","object":"response","status":"in_progress","output":[]}}`,
+			`data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg_long","role":"assistant","status":"in_progress","content":[]}}`,
+			`data: {"type":"response.output_text.delta","output_index":0,"content_index":0,"item_id":"msg_long","delta":"wor"}`))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+	sockUp(t, u)
+	_, ts := sockServer(t)
+	c, _, err := dialSock(t, ts, "/v1/responses", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.send(create("", userHi))
+	if _, err := c.until("response.created"); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 { // two queue, the third is past the bound
+		c.send(create("", userMore))
+	}
+	if _, err := c.until("response.completed"); err == nil {
+		t.Fatal("the socket stayed open past the queue bound")
+	}
+}

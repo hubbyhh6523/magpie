@@ -242,6 +242,17 @@ type socketMsg struct {
 	err  error
 }
 
+// How much a socket may queue while a turn runs: frames that are
+// not interrupts wait for the turn, and one frame may be as large
+// as the whole body limit, so an unbounded queue is one held key
+// away from holding gigabytes. A client that queues past this --
+// Codex sends one turn at a time -- has its socket closed and can
+// open another, as it does after any cut reply. Tests shrink both.
+var (
+	socketQueueMostFrames = 64
+	socketQueueMostBytes  = 64 << 20
+)
+
 func (rs *responsesSocket) serve() {
 	ctx, cancel := context.WithCancel(rs.ctx)
 	defer cancel()
@@ -266,10 +277,12 @@ func (rs *responsesSocket) serve() {
 		}
 	}()
 	var queued []socketMsg
+	queuedBytes := 0
 	for {
 		var m socketMsg
 		if len(queued) > 0 {
 			m, queued = queued[0], queued[1:]
+			queuedBytes -= len(m.data)
 		} else {
 			select {
 			case m = <-in:
@@ -314,7 +327,16 @@ func (rs *responsesSocket) serve() {
 					return
 				}
 				if topGet(n.data, "type").String() != "response.interrupt" {
+					if len(queued) >= socketQueueMostFrames || queuedBytes+len(n.data) > socketQueueMostBytes {
+						log.Printf("responses socket from %s queued %d frames, %d bytes during a turn; closing it",
+							rs.o.req.RemoteAddr, len(queued)+1, queuedBytes+len(n.data))
+						stop()
+						<-done
+						rs.c.Close(websocket.StatusPolicyViolation, "too much queued during a turn")
+						return
+					}
 					queued = append(queued, n)
+					queuedBytes += len(n.data)
 					continue
 				}
 				id := topGet(n.data, "response_id").String()
