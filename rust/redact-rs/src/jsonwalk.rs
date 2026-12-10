@@ -121,10 +121,15 @@ pub fn join(path: &str, k: &str) -> String {
     }
 }
 
-/// Go's `under`: path is in one of the objects at roots.
+/// Go's `under`: path is in one of the objects at roots. The prefix
+/// test allocates nothing, as Go's: roots grow with a session's tool
+/// calls and every string value is tested against all of them.
 pub fn under(path: &str, roots: &[String]) -> bool {
     for r in roots {
-        if r.is_empty() || path == r || path.starts_with(&format!("{r}.")) {
+        if r.is_empty()
+            || path == r
+            || (path.len() > r.len() && path.starts_with(r.as_str()) && path.as_bytes()[r.len()] == b'.')
+        {
             return true;
         }
     }

@@ -221,10 +221,14 @@ func sealed(x map[string]any) bool {
 	return false
 }
 
-// under says path is in one of the objects at roots.
+// under says path is in one of the objects at roots. The prefix test
+// allocates nothing: roots grow with a session's tool calls and every
+// string value is tested against all of them on each walk, so building
+// r+"." per comparison was over half of a long session's allocations.
 func under(path string, roots []string) bool {
 	for _, r := range roots {
-		if r == "" || path == r || strings.HasPrefix(path, r+".") {
+		if r == "" || path == r ||
+			len(path) > len(r) && path[:len(r)] == r && path[len(r)] == '.' {
 			return true
 		}
 	}
