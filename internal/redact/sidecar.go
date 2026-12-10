@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 // The sidecar: redact-serve, a Rust binary speaking the pf-serve style frame
@@ -213,7 +214,27 @@ type serveClient struct {
 	downs    int
 	started  bool
 	keyHash  [32]byte // sha256 of the key the sidecar was last sent
+
+	// gen names the current pool: a call that failed on an older pool
+	// must not take down the one that replaced it while it waited.
+	gen uint64
+	// downUntil is when a failed start may be tried again, so a
+	// sidecar that cannot start is not spawned once per request.
+	downUntil time.Time
+	// path names the binary where a test sets it; empty is servePath().
+	path string
 }
+
+// The sidecar's deadlines. A call is given serveCallBase plus a second
+// per MiB of request: the engine answers a body in well under that,
+// and a sidecar that has hung (not crashed -- a crash closes the
+// connection and fails at once) must not hold the request, and the
+// pool connection, for ever. Starting is given serveStartTimeout for
+// the READY line and for each handshake. Tests shorten both.
+var (
+	serveCallBase     = 30 * time.Second
+	serveStartTimeout = 10 * time.Second
+)
 
 var serve = &serveClient{}
 
@@ -264,6 +285,10 @@ func (sc *serveConn) call(fn string, args []any) (json.RawMessage, error) {
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
+	deadline := time.Now().Add(serveCallBase + time.Duration(len(req)>>20)*time.Second)
+	if err := sc.conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
 	if err := writeFrame(sc.conn, req); err != nil {
 		return nil, err
 	}
@@ -285,7 +310,10 @@ func (sc *serveConn) call(fn string, args []any) (json.RawMessage, error) {
 }
 
 func (c *serveClient) startLocked() error {
-	path := servePath()
+	path := c.path
+	if path == "" {
+		path = servePath()
+	}
 	if path == "" {
 		return errors.New("REDACT_SERVE_PATH is not set")
 	}
@@ -299,9 +327,16 @@ func (c *serveClient) startLocked() error {
 	if err != nil {
 		return err
 	}
-	cmd.Stderr = os.Stderr
+	// the sidecar's stderr is the app's log: the desktop app has no
+	// terminal, so a panic written to os.Stderr went nowhere a user
+	// could send. log's writer is app.log where applog started it,
+	// stderr alone where it didn't.
+	cmd.Stderr = log.Writer()
 	if err := cmd.Start(); err != nil {
 		return err
+	}
+	if f, ok := stdout.(interface{ SetReadDeadline(time.Time) error }); ok {
+		_ = f.SetReadDeadline(time.Now().Add(serveStartTimeout))
 	}
 	ready, err := bufio.NewReader(stdout).ReadString('\n')
 	if err != nil {
@@ -327,10 +362,11 @@ func (c *serveClient) startLocked() error {
 		return e
 	}
 	for i := 0; i < n; i++ {
-		conn, err := net.Dial("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), serveStartTimeout)
 		if err != nil {
 			return fail(err)
 		}
+		_ = conn.SetDeadline(time.Now().Add(serveStartTimeout))
 		sc := &serveConn{conn: conn, r: bufio.NewReader(conn)}
 		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token}})
 		if err := writeFrame(sc.conn, hello); err != nil {
@@ -356,6 +392,8 @@ func (c *serveClient) startLocked() error {
 	}
 	c.cmd, c.lifeline, c.pool = cmd, stdin, pool
 	c.rr, c.started, c.downs = 0, true, 0
+	c.gen++
+	c.downUntil = time.Time{}
 	// the placeholder key: the sidecar's tags must be Go's (values is one
 	// process-wide register, so one connection sets it for all)
 	k := key()
@@ -488,6 +526,9 @@ func sidecarSetKey() {
 	}
 }
 
+// killLocked takes the pool down. Counting the failure is the
+// caller's: a start that fails after its pool was built (SetKey)
+// is one failure, not a kill and a start.
 func (c *serveClient) killLocked() {
 	for _, sc := range c.pool {
 		_ = sc.conn.Close()
@@ -502,10 +543,33 @@ func (c *serveClient) killLocked() {
 	}
 	c.cmd, c.lifeline = nil, nil
 	c.started = false
+}
+
+// noteDownLocked counts one failure in a row and holds the next
+// start off for a growing wait, so a sidecar that cannot start is
+// spawned a few times, not once per request. At the threshold it
+// is left off, as before.
+func (c *serveClient) noteDownLocked() {
 	c.downs++
+	wait := time.Duration(1<<min(c.downs, 5)) * time.Second
+	c.downUntil = time.Now().Add(wait)
 	if c.downs == serveDownsThreshold {
 		log.Printf("redact: redact-serve failed %d times in a row; leaving it off", c.downs)
 	}
+}
+
+// failPoolLocked takes down the pool a failed call ran on, unless a
+// newer pool has already replaced it: concurrent failures on one
+// pool restart it once, and a late failure from the old pool does
+// not kill the healthy one or lose its register. It says whether
+// this failure was the one that took the pool down.
+func (c *serveClient) failPoolLocked(gen uint64) bool {
+	if !c.started || c.gen != gen {
+		return false
+	}
+	c.killLocked()
+	c.noteDownLocked()
+	return true
 }
 
 // pickLocked chooses a connection round-robin; the pool lock is held.
@@ -524,34 +588,51 @@ type behaviorError struct{ text string }
 func (e behaviorError) Error() string { return e.text }
 
 func serveCall(fn string, args ...any) (json.RawMessage, error) {
-	serve.mu.Lock()
-	if !serve.started {
-		if serve.downs >= serveDownsThreshold {
-			serve.mu.Unlock()
+	return serve.call(fn, args)
+}
+
+func (c *serveClient) call(fn string, args []any) (json.RawMessage, error) {
+	c.mu.Lock()
+	if !c.started {
+		if c.downs >= serveDownsThreshold {
+			c.mu.Unlock()
 			return nil, errors.New("redact-serve is down")
 		}
-		if err := serve.startLocked(); err != nil {
-			serve.mu.Unlock()
+		if wait := time.Until(c.downUntil); wait > 0 {
+			c.mu.Unlock()
+			return nil, fmt.Errorf("redact-serve is down, retrying in %s", wait.Round(time.Second))
+		}
+		if err := c.startLocked(); err != nil {
+			c.noteDownLocked()
+			c.mu.Unlock()
 			return nil, err
 		}
 	}
 	// Go's key may have moved since the sidecar started (SetKeyPath, or a
 	// test holding keyPath itself): the sidecar's tags must be Go's.
 	if fn != "SetKey" {
-		if k := key(); sha256.Sum256(k) != serve.keyHash {
+		if k := key(); sha256.Sum256(k) != c.keyHash {
 			kints := make([]int, len(k))
 			for i, b := range k {
 				kints[i] = int(b)
 			}
-			if _, err := serve.pool[0].call("SetKey", []any{kints}); err != nil {
-				serve.mu.Unlock()
+			if _, err := c.pool[0].call("SetKey", []any{kints}); err != nil {
+				var beh behaviorError
+				if !errors.As(err, &beh) {
+					// the pool is dead or hung: down it counts, or
+					// every call would retry SetKey on it for ever
+					c.killLocked()
+					c.noteDownLocked()
+				}
+				c.mu.Unlock()
 				return nil, err
 			}
-			serve.keyHash = sha256.Sum256(k)
+			c.keyHash = sha256.Sum256(k)
 		}
 	}
-	sc := serve.pickLocked()
-	serve.mu.Unlock()
+	sc := c.pickLocked()
+	gen := c.gen
+	c.mu.Unlock()
 	raw, err := sc.call(fn, args)
 	if err == nil {
 		return raw, nil
@@ -560,17 +641,25 @@ func serveCall(fn string, args ...any) (json.RawMessage, error) {
 	if errors.As(err, &beh) {
 		return nil, err // a computed error, not a transport one
 	}
-	// a transport failure: take the pool down and retry once on a fresh one
-	serve.mu.Lock()
-	serve.killLocked()
-	if serve.downs < serveDownsThreshold {
-		if serr := serve.startLocked(); serr == nil {
-			sc2 := serve.pickLocked()
-			serve.mu.Unlock()
+	// a transport failure: take that pool down and retry once, on the
+	// pool that replaced it meanwhile or a fresh one
+	c.mu.Lock()
+	c.failPoolLocked(gen)
+	if c.started {
+		sc2 := c.pickLocked()
+		c.mu.Unlock()
+		return sc2.call(fn, args)
+	}
+	if c.downs < serveDownsThreshold {
+		if serr := c.startLocked(); serr == nil {
+			sc2 := c.pickLocked()
+			c.mu.Unlock()
 			return sc2.call(fn, args)
+		} else {
+			c.noteDownLocked()
 		}
 	}
-	serve.mu.Unlock()
+	c.mu.Unlock()
 	return nil, err
 }
 
