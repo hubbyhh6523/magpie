@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -81,7 +83,7 @@ func (f *fakeServe) serve(conn net.Conn, caps bool, handle func(f *fakeServe, pa
 		if !offered {
 			f.failf("hello offered no binbody cap: %s", hello)
 		} else {
-			answer["hello"].(map[string]any)["caps"] = []string{"binbody"}
+			answer["hello"].(map[string]any)["caps"] = []string{"binbody", "batchrestore"}
 		}
 	}
 	b, _ := json.Marshal(answer)
@@ -205,5 +207,65 @@ func TestServeOldSidecarKeepsIntArray(t *testing.T) {
 			t.Errorf("RestoreJSON = %q, want the old sidecar's %q", out, want)
 		}
 	})
+	f.check(t)
+}
+
+// One streamed event's texts are put back in one batch call, not a
+// call per string: the fake sidecar answers RestoreCountedBatch and
+// records any per-string RestoreCounted frame as a failure. Put and
+// unresolved come from the batch answer, counted items only.
+func TestWriterEventRestoresInOneBatch(t *testing.T) {
+	f := &fakeServe{}
+	batches := 0
+	c := f.start(t, true, func(f *fakeServe, payload []byte) []byte {
+		var req struct {
+			Fn   string `json:"fn"`
+			Args []any  `json:"args"`
+		}
+		if err := json.Unmarshal(payload, &req); err != nil {
+			f.failf("request is not JSON: %.80s", payload)
+			return []byte(`{"error":"not json"}`)
+		}
+		if req.Fn != "RestoreCountedBatch" {
+			f.failf("per-string frame %s in one event", req.Fn)
+			return []byte(`{"ok":{"out":"x","put":{},"unresolved":0}}`)
+		}
+		batches++
+		items, _ := req.Args[0].([]any)
+		outs := make([]string, len(items))
+		for i, item := range items {
+			text, _ := item.([]any)[0].(string)
+			outs[i] = strings.ReplaceAll(text, "{{SECRET_abcdefgh}}", "s3cr3t-value")
+		}
+		answer, _ := json.Marshal(map[string]any{"ok": map[string]any{
+			"outs": outs, "put": map[string]int{"{{SECRET_abcdefgh}}": 2}, "unresolved": 1,
+		}})
+		return answer
+	})
+	sidecarHolding.Store(true)
+	defer sidecarHolding.Store(false)
+	withFakeServe(t, c, func() {
+		rec := httptest.NewRecorder()
+		rec.Header().Set("Content-Type", "text/event-stream")
+		rw := NewWriter(rec)
+		ev := "data: {\"type\":\"x\",\"a\":\"{{SECRET_abcdefgh}} one\",\"b\":\"{{SECRET_abcdefgh}} two\",\"c\":\"plain\",\"d\":\"{{EMAIL_abcdefgh}}\"}\n\n"
+		if _, err := rw.Write([]byte(ev)); err != nil {
+			t.Fatal(err)
+		}
+		rw.Finish()
+		out := rec.Body.String()
+		if strings.Count(out, "s3cr3t-value") != 2 || !strings.Contains(out, "{{EMAIL_abcdefgh}}") {
+			t.Errorf("event out = %s, want both secrets put back and the unknown left", out)
+		}
+		if rw.Put()["{{SECRET_abcdefgh}}"] != 2 {
+			t.Errorf("Put = %v, want the batch's count of 2", rw.Put())
+		}
+		if rw.Unresolved() != 1 {
+			t.Errorf("Unresolved = %d, want the batch's 1", rw.Unresolved())
+		}
+	})
+	if batches != 1 {
+		t.Errorf("batch calls = %d, want 1 for the whole event", batches)
+	}
 	f.check(t)
 }

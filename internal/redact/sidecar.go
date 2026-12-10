@@ -212,6 +212,10 @@ type serveConn struct {
 	// an old sidecar still works; a new sidecar beside an old magpie
 	// is never offered the cap and answers as it always did.
 	bin bool
+	// batch says this connection negotiated RestoreCountedBatch (the
+	// hello's caps), the Writer's one call per streamed event. An
+	// older sidecar answers without it and keeps the per-string calls.
+	batch bool
 }
 
 type serveClient struct {
@@ -466,7 +470,7 @@ func (c *serveClient) startLocked() error {
 		}
 		_ = conn.SetDeadline(time.Now().Add(serveStartTimeout))
 		sc := &serveConn{conn: conn, r: bufio.NewReader(conn)}
-		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token, "caps": []string{"binbody"}}})
+		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token, "caps": []string{"binbody", "batchrestore"}}})
 		if err := writeFrame(sc.conn, hello); err != nil {
 			_ = conn.Close()
 			return fail(err)
@@ -490,8 +494,11 @@ func (c *serveClient) startLocked() error {
 		// an older sidecar answers without caps: the int array it
 		// speaks is kept for that pool (serveConn.bin)
 		for _, cap := range h.Hello.Caps {
-			if cap == "binbody" {
+			switch cap {
+			case "binbody":
 				sc.bin = true
+			case "batchrestore":
+				sc.batch = true
 			}
 		}
 		pool = append(pool, sc)
@@ -725,24 +732,43 @@ func (c *serveClient) callBody(fn, field string, body []byte, rest []any) (json.
 	})
 }
 
+// ensureStartedLocked starts the sidecar where it is not up, holding
+// off after failures; c.mu is held.
+func (c *serveClient) ensureStartedLocked() error {
+	if c.started {
+		return nil
+	}
+	if c.downs >= serveDownsThreshold {
+		return errors.New("redact-serve is down")
+	}
+	if wait := time.Until(c.downUntil); wait > 0 {
+		return fmt.Errorf("redact-serve is down, retrying in %s", wait.Round(time.Second))
+	}
+	if err := c.startLocked(); err != nil {
+		c.noteDownLocked()
+		return err
+	}
+	return nil
+}
+
+// batchCapable says the pool's connections negotiated
+// RestoreCountedBatch, starting the sidecar to find out.
+func (c *serveClient) batchCapable() (bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err := c.ensureStartedLocked(); err != nil {
+		return false, err
+	}
+	return len(c.pool) > 0 && c.pool[0].batch, nil
+}
+
 // do runs attempt on a pool connection, starting the sidecar where it
 // is not up and retrying once past a transport failure, as call did.
 func (c *serveClient) do(fn string, attempt func(*serveConn) (json.RawMessage, []byte, error)) (json.RawMessage, []byte, error) {
 	c.mu.Lock()
-	if !c.started {
-		if c.downs >= serveDownsThreshold {
-			c.mu.Unlock()
-			return nil, nil, errors.New("redact-serve is down")
-		}
-		if wait := time.Until(c.downUntil); wait > 0 {
-			c.mu.Unlock()
-			return nil, nil, fmt.Errorf("redact-serve is down, retrying in %s", wait.Round(time.Second))
-		}
-		if err := c.startLocked(); err != nil {
-			c.noteDownLocked()
-			c.mu.Unlock()
-			return nil, nil, err
-		}
+	if err := c.ensureStartedLocked(); err != nil {
+		c.mu.Unlock()
+		return nil, nil, err
 	}
 	// Go's key may have moved since the sidecar started (SetKeyPath, or a
 	// test holding keyPath itself): the sidecar's tags must be Go's.
@@ -1433,6 +1459,122 @@ func dispatchRestoreCounted(s string, escaped bool, put map[string]int, unresolv
 		sidecarMismatches.Add(1)
 	}
 	return g
+}
+
+// restoreItem is one text of a streamed event to put back: counted
+// items add their places to put and unresolved, uncounted ones (a held
+// tail's cut) do not, their places counted with the whole text.
+type restoreItem struct {
+	s       string
+	escaped bool
+	counted bool
+}
+
+// dispatchRestoreCountedBatch is dispatchRestoreCounted for every text
+// of one streamed event in one round trip, where before the Writer
+// made a call per string. unresolved is added to only in on mode,
+// from the sidecar's own register: in off and shadow the Writer counts
+// unresolved from Go's values itself (noteUnresolved), as it did.
+func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unresolved *int) []string {
+	m := sidecarModeOf()
+	goLoop := func() []string {
+		outs := make([]string, len(items))
+		for i, it := range items {
+			if it.counted {
+				outs[i] = restore(it.s, it.escaped, put, nil)
+			} else {
+				outs[i] = restore(it.s, it.escaped, nil, nil)
+			}
+		}
+		return outs
+	}
+	if m == sidecarOff || len(items) == 0 {
+		return goLoop()
+	}
+	// a sidecar too old for the batch call keeps the per-string calls;
+	// where it cannot start at all, Go answers and unresolved is
+	// counted from Go's register, as the per-string path counted it
+	capable, err := serve.batchCapable()
+	if err != nil {
+		sidecarErrors.Add(1)
+		outs := goLoop()
+		if m == sidecarOn {
+			countUnresolvedGo(items, unresolved)
+		}
+		return outs
+	}
+	if !capable {
+		return restorePerString(items, put, unresolved, m)
+	}
+	wire := make([]any, len(items))
+	for i, it := range items {
+		wire[i] = []any{it.s, it.escaped, it.counted}
+	}
+	raw, err := serveCall("RestoreCountedBatch", wire)
+	var r struct {
+		Outs       []string       `json:"outs"`
+		Put        map[string]int `json:"put"`
+		Unresolved int            `json:"unresolved"`
+	}
+	if err != nil || json.Unmarshal(raw, &r) != nil || len(r.Outs) != len(items) {
+		sidecarErrors.Add(1)
+		outs := goLoop()
+		if m == sidecarOn {
+			countUnresolvedGo(items, unresolved)
+		}
+		return outs
+	}
+	if m == sidecarOn {
+		for k, v := range r.Put {
+			if put != nil {
+				put[k] += v
+			}
+		}
+		if unresolved != nil {
+			*unresolved += r.Unresolved
+		}
+		return r.Outs
+	}
+	outs := goLoop()
+	for i := range outs {
+		if outs[i] != r.Outs[i] {
+			sidecarMismatches.Add(1)
+		}
+	}
+	return outs
+}
+
+// countUnresolvedGo adds the counted items' unresolved placeholders
+// from Go's register, where the sidecar could not answer for its own.
+func countUnresolvedGo(items []restoreItem, unresolved *int) {
+	if unresolved == nil {
+		return
+	}
+	mu.RLock()
+	defer mu.RUnlock()
+	for _, it := range items {
+		if it.counted {
+			*unresolved += unresolvedIn(it.s)
+		}
+	}
+}
+
+// restorePerString is the Writer's old per-string path, for a sidecar
+// too old for the batch call.
+func restorePerString(items []restoreItem, put map[string]int, unresolved *int, m sidecarMode) []string {
+	outs := make([]string, len(items))
+	for i, it := range items {
+		if it.counted {
+			if m == sidecarOn {
+				outs[i] = dispatchRestoreCounted(it.s, it.escaped, put, unresolved)
+			} else {
+				outs[i] = dispatchRestoreCounted(it.s, it.escaped, put, nil)
+			}
+		} else {
+			outs[i] = dispatchRestore(it.s, it.escaped, restoreGo)
+		}
+	}
+	return outs
 }
 
 // dispatchRestoreJSONCounted is dispatchRestoreCounted for a whole JSON body.

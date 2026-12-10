@@ -200,6 +200,35 @@ fn call_inner(fn_name: &str, args: Vec<Value>, bin: &Option<Vec<u8>>) -> Result<
             known::reset_sent();
             Ok(json!({"ok": true}))
         }
+        "RestoreCountedBatch" => {
+            // one streamed event's texts in one round trip: each item
+            // is [text, escaped, counted]; put and unresolved count
+            // the counted ones only (a held tail's cut is restored
+            // uncounted, its places counted with the whole text)
+            let items = args
+                .first()
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let mut put: HashMap<String, usize> = HashMap::new();
+            let mut unresolved: i64 = 0;
+            let mut outs: Vec<Value> = Vec::with_capacity(items.len());
+            for item in &items {
+                let text = item
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .ok_or("argument 0: expected [text, escaped, counted] items")?;
+                let escaped = item.get(1).and_then(Value::as_bool).unwrap_or(false);
+                let counted = item.get(2).and_then(Value::as_bool).unwrap_or(false);
+                let out = if counted {
+                    jsonwalk::restore_counted(text, escaped, &mut put, &mut unresolved)
+                } else {
+                    jsonwalk::restore_text(text, escaped)
+                };
+                outs.push(Value::String(out));
+            }
+            Ok(json!({"outs": outs, "put": put, "unresolved": unresolved}))
+        }
         "RestoreCounted" => {
             let s = arg_str(&args, 0)?;
             let escaped = args.get(1).and_then(Value::as_bool).unwrap_or(false);
@@ -430,13 +459,19 @@ fn handle_conn(stream: TcpStream, token: String) -> io::Result<()> {
     // the caps the client offered: binbody is answered where offered,
     // and only then may the connection carry binary frames. An older
     // magpie offers none and is answered as it always was.
-    let bin_negotiated = h
+    let offered: Vec<&str> = h
         .and_then(|x| x.get("caps"))
         .and_then(Value::as_array)
-        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("binbody")));
+        .map(|caps| caps.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let bin_negotiated = offered.contains(&"binbody");
     match version {
         Some(v) if v as u32 == PROTOCOL_VERSION => {
-            let caps: Vec<&str> = if bin_negotiated { vec!["binbody"] } else { vec![] };
+            // the caps this sidecar speaks, of those offered
+            let caps: Vec<&str> = ["binbody", "batchrestore"]
+                .into_iter()
+                .filter(|c| offered.contains(c))
+                .collect();
             let answer = json!({"hello": {"version": PROTOCOL_VERSION, "functions": functions(), "caps": caps}});
             write_frame(&mut w, &serde_json::to_vec(&answer).expect("json"))?;
         }

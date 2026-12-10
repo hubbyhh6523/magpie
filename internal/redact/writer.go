@@ -288,15 +288,35 @@ func (rw *Writer) event(ev []byte) error {
 	if typ == "" {
 		typ = name
 	}
+	// The event's texts are gathered first and put back in one batch:
+	// a call per string made a streamed event three to eight serial
+	// round trips to the sidecar. The tail of each is decided here, in
+	// walk order, exactly as the single walk decided it; a held tail's
+	// cut rides in the same batch, uncounted.
 	var tails, text, cuts map[string]string
-	restored, _ := walk(data, func(path, key, s string) string {
+	var items []restoreItem
+	// each string of the event in walk order: its place in items, or
+	// -1 and the string itself where sealed (an empty sealed string is
+	// no batch answer)
+	type gathered struct {
+		item   int
+		sealed string
+	}
+	var order []gathered
+	var cutAt map[string]int
+	walk(data, func(path, key, s string) string {
 		if c, ok := carry[path]; ok {
 			s = c + s
 		}
 		if sealedText(key, s) {
+			order = append(order, gathered{-1, s})
 			return s
 		}
-		rw.noteUnresolved(s)
+		if sidecarModeOf() != sidecarOn {
+			// on mode counts unresolved from the sidecar's register,
+			// in the batch answer; Go's values do not hold its values
+			rw.noteUnresolved(s)
+		}
 		// the tail is looked for before anything is put back, so a
 		// placeholder whose last brace is still to come isn't put back
 		// without it and the brace left behind
@@ -311,16 +331,33 @@ func (rw *Writer) event(ev []byte) error {
 				if t, _, more := texts.of(path); more && tails[t] == "" {
 					if tails == nil {
 						tails, text, cuts = map[string]string{}, map[string]string{}, map[string]string{}
+						cutAt = map[string]int{}
 					}
 					tails[t] = s[len(s)-n:]
 					text[path] = t
-					cuts[path] = Restore(s[:len(s)-n], asJSON(key, typ))
+					cutAt[path] = len(items)
+					items = append(items, restoreItem{s[:len(s)-n], asJSON(key, typ), false})
 				}
 			}
 		}
 		// counted here only: cut is s again without its tail, and
 		// whichever of the two goes out, the places are these
-		return dispatchRestoreCounted(s, asJSON(key, typ), rw.count(), nil)
+		order = append(order, gathered{len(items), ""})
+		items = append(items, restoreItem{s, asJSON(key, typ), true})
+		return s
+	})
+	restoredItems := dispatchRestoreCountedBatch(items, rw.count(), &rw.missed)
+	for path, i := range cutAt {
+		cuts[path] = restoredItems[i]
+	}
+	at := 0
+	restored, _ := walk(data, func(path, key, s string) string {
+		g := order[at]
+		at++
+		if g.item < 0 {
+			return g.sealed
+		}
+		return restoredItems[g.item]
 	})
 	full := rebuild(pre, restored, post)
 	if tails == nil {
