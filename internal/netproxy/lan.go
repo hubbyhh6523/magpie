@@ -33,6 +33,13 @@ const lanWait = 400 * time.Millisecond
 // lanKeep is how long what a name resolved to is kept.
 const lanKeep = time.Minute
 
+// fallbackDialer dials for a transport that named no dialer of its
+// own. It is http.DefaultTransport's dialer, not the zero Dialer:
+// a transport built from scratch and wrapped here lost the 30s
+// dial timeout the default carries, so a black-hole address held
+// the request until the operating system gave up, minutes later.
+var fallbackDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+
 var lanCache = struct {
 	sync.Mutex
 	m map[string]lanSeen
@@ -106,7 +113,7 @@ var lanDial = 5 * time.Second
 func lanDialCap(t *http.Transport) {
 	dial := t.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = fallbackDialer.DialContext
 	}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if c := tryCap(ctx); c > 0 {

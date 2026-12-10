@@ -89,6 +89,11 @@ func plainVendorTransport(wait time.Duration) *http.Transport {
 		IdleConnTimeout:       90 * time.Second,
 		ForceAttemptHTTP2:     true,
 		TLSClientConfig:       upstreamTLS,
+		// a peer that takes the connection and then says nothing
+		// through the handshake is given this long, not for ever:
+		// built from scratch, this transport had none of
+		// http.DefaultTransport's bounds
+		TLSHandshakeTimeout: 15 * time.Second,
 	}
 }
 

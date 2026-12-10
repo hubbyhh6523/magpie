@@ -58,7 +58,7 @@ func markV4(addr string) {
 func v4Fallback(t *http.Transport) {
 	dial := t.DialContext
 	if dial == nil {
-		dial = (&net.Dialer{}).DialContext
+		dial = fallbackDialer.DialContext
 	}
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if network == "tcp" && !v4Since(addr).IsZero() {
