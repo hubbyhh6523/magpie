@@ -204,9 +204,28 @@ fn arg_bytes(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
 }
 
 fn call_result(fn_name: &str, args: Vec<Value>) -> Value {
-    match call(fn_name, args) {
-        Ok(v) => json!({"ok": v}),
-        Err(e) => json!({"error": e}),
+    // A panic in the engine is this call's error, not the process's
+    // death: the thread, the connection and the values register
+    // survive it, and Go's fallback answers the call. The register's
+    // locks are poison-tolerant (values::lock), so a panic that held
+    // one does not wedge every later call either.
+    guarded(fn_name, || call(fn_name, args))
+}
+
+fn guarded(fn_name: &str, f: impl FnOnce() -> Result<Value, String>) -> Value {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    match outcome {
+        Ok(Ok(v)) => json!({"ok": v}),
+        Ok(Err(e)) => json!({"error": e}),
+        Err(payload) => {
+            let what = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "unknown panic".to_string());
+            eprintln!("redact-serve: {fn_name} panicked: {what}");
+            json!({"error": format!("redact-serve panicked in {fn_name}: {what}")})
+        }
     }
 }
 
@@ -323,19 +342,58 @@ fn handle_conn(stream: TcpStream, token: String) -> io::Result<()> {
     Ok(())
 }
 
-fn random_token() -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let n = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!("{:x}-{:x}", n, std::process::id())
+/// The token a client must present in its hello. Whoever holds it
+/// can read the values register over loopback, so it is 128 bits
+/// from the operating system's random source -- not the clock and
+/// pid, which another local process can guess. No new dependency:
+/// /dev/urandom on Unix, BCryptGenRandom on Windows.
+fn random_token() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    fill_random(&mut bytes)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+#[cfg(unix)]
+fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+    use std::io::Read as _;
+    std::fs::File::open("/dev/urandom")?.read_exact(bytes)
+}
+
+#[cfg(windows)]
+fn fill_random(bytes: &mut [u8]) -> io::Result<()> {
+    // BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG: the
+    // system-preferred generator, no algorithm handle to open.
+    #[link(name = "bcrypt")]
+    extern "system" {
+        fn BCryptGenRandom(
+            algorithm: *mut std::ffi::c_void,
+            buffer: *mut u8,
+            len: u32,
+            flags: u32,
+        ) -> i32;
+    }
+    let status = unsafe {
+        BCryptGenRandom(
+            std::ptr::null_mut(),
+            bytes.as_mut_ptr(),
+            bytes.len() as u32,
+            0x0000_0002,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Other,
+            format!("BCryptGenRandom failed: {status:#x}"),
+        ))
+    }
 }
 
 fn run() -> io::Result<u8> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
-    let token = random_token();
+    let token = random_token()?;
     // READY tells the parent the port and the token it must present.
     println!("READY {port} {token}");
     io::stdout().flush()?;
@@ -389,6 +447,30 @@ mod tests {
         ]});
         let answer = respond(&req);
         assert_eq!(answer, json!({"batch": [{"ok": true}, {"ok": false}]}));
+    }
+
+    #[test]
+    fn a_panic_is_the_calls_error() {
+        let out = guarded("Mask", || panic!("boom"));
+        let err = out.get("error").and_then(Value::as_str).unwrap_or("");
+        assert!(
+            err.contains("panicked in Mask") && err.contains("boom"),
+            "{out}"
+        );
+        // and the next call is answered as before
+        assert_eq!(
+            call_result("KindName", vec![json!("X")]),
+            json!({"ok": true})
+        );
+    }
+
+    #[test]
+    fn the_token_is_random() {
+        let a = random_token().unwrap();
+        let b = random_token().unwrap();
+        assert_eq!(a.len(), 32);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(a, b);
     }
 
     #[test]
