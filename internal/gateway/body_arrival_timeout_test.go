@@ -12,6 +12,11 @@ import (
 const bodyArrivalError = `{"error":{"message":"The request body did not arrive in time.","type":"invalid_request_error","code":"invalid_request","param":null}}`
 
 func TestBodyArrivalTimeoutPassing(t *testing.T) {
+	// magpie's own pause is jittered (jitterWait); hold the spread at its
+	// mean so the waits below are the pauses themselves
+	old := waitJitter
+	waitJitter = func() float64 { return 1 }
+	t.Cleanup(func() { waitJitter = old })
 	for _, tc := range []struct {
 		name   string
 		status int

@@ -2953,9 +2953,17 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 	if routedThere(header) {
 		return 0, false
 	}
-	wait := retryPause << again
+	// magpie's own pause is spread ±25% (jitterWait), so the requests one
+	// busy moment turned away don't all come back in the same instant; a
+	// vendor's Retry-After is its own time and is waited as said
+	wait := jitterWait(retryPause << again)
 	if d := retryAfter(header, time.Now()); d > 0 {
 		wait = d
+	}
+	if bodyHas(body, sendBudgetWords) {
+		// magpie's own budget refused the send: asking again only refuses
+		// again, after a pause nobody needs
+		return 0, false
 	}
 	switch {
 	case wait > longestPause:

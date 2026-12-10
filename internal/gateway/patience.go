@@ -189,7 +189,10 @@ func replan(list []busyTry, round int, waitFrom time.Time, fallback time.Duratio
 		return nil, 0, false
 	}
 	now := time.Now()
-	wait := min(retryPause<<(round+1), replanLongest())
+	// the round's own pause, spread ±25% (jitterWait) so a pool's members
+	// aren't all asked again in the same instant; a member's Retry-After
+	// below is the vendor's time and is waited as said
+	wait := jitterWait(min(retryPause<<(round+1), replanLongest()))
 	// a vendor's time is read in whole seconds: one back within a second
 	// past a member's budget is asked as the budget ends, not given up on
 	// (zoecats on Discord: "will reset in 1 minutes" against the minute a

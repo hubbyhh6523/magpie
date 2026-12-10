@@ -1317,7 +1317,7 @@ func (s *Server) Handler() http.Handler {
 	// agent's Retry-After is bounded on the way out (retryCapped); a
 	// caller the gateway is shared with isn't told how it was routed
 	// (routingUntold)
-	return socketEntry(s.dumpFirst(retryCapped(s.counted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux))))))))))))))))))
+	return socketEntry(s.dumpFirst(retryCapped(s.counted(budgeted(headerLogged(holdCatalog(corsGuard(callerGuard(routingUntold(readOnlyGuard(mux, keySurfaceGuard(mux, withCaller(keptBodyRequests(keyLimited(remoteHeld(agentHeld(s.keySessions(mux, s.keySlots(mux, mux)))))))))))))))))))
 }
 
 // routes are the client APIs, each by its pattern: readOnlyGuard reads
@@ -6079,7 +6079,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			watched.attempt(call, try, c.p.ID, sent, hw, capture)
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			select {
-			case <-time.After(retryPause):
+			case <-time.After(jitterWait(retryPause)):
 			case <-r.Context().Done():
 			}
 			i--
@@ -6706,7 +6706,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 				skipped = append(skipped, c.label()+": "+call.Error)
 				select {
-				case <-time.After(retryPause):
+				case <-time.After(jitterWait(retryPause)):
 				case <-r.Context().Done():
 				}
 				i--
@@ -6964,7 +6964,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			if cuts < cutReasks {
 				cuts++
 				select {
-				case <-time.After(retryPause):
+				case <-time.After(jitterWait(retryPause)):
 				case <-r.Context().Done():
 				}
 				i--

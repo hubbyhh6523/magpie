@@ -270,10 +270,35 @@ func (s *Server) paidFor(ctx context.Context, p provider.Provider, who string) c
 }
 
 // rpmTransport counts each request whose context has a ticket against its
-// MaxRPM before it goes out, waiting for room in the minute.
+// MaxRPM before it goes out, waiting for room in the minute. It is also
+// where a client request's upstream sends are charged to its send budget
+// (send_budget.go) and given their Idempotency-Key: every send to a
+// vendor's address passes here, a refit and a re-ask as much as a first
+// try, and one the budget refuses never goes out.
 type rpmTransport struct{ next http.RoundTripper }
 
 func (t rpmTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	budget := sendBudgetOf(r.Context())
+	if err := budget.count(r.Method, r.ContentLength); err != nil {
+		if r.Body != nil {
+			r.Body.Close()
+		}
+		return nil, err
+	}
+	key := budget.idempotencyKey(r)
+	if key != "" {
+		// a copy, as a RoundTripper leaves its caller's request as it was
+		r = r.Clone(r.Context())
+		r.Header.Set("Idempotency-Key", key)
+	}
+	res, err := t.roundTrip(r)
+	if err == nil {
+		budget.answered(key)
+	}
+	return res, err
+}
+
+func (t rpmTransport) roundTrip(r *http.Request) (*http.Response, error) {
 	if tk, ok := r.Context().Value(rpmKey{}).(*rpmTicket); ok && !tk.paid.CompareAndSwap(true, false) {
 		if _, err := tk.l.wait(r.Context(), tk.who, tk.limit, tk.longest); err != nil {
 			if r.Body != nil {

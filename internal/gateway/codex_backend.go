@@ -1627,7 +1627,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				res.Body.Close()
 				res.Body = io.NopCloser(bytes.NewReader(head))
 				if edgeSaidDrop(res.StatusCode, head) {
-					wait := retryPause << resets
+					wait := jitterWait(retryPause << resets)
 					resets++
 					select {
 					case <-time.After(wait):

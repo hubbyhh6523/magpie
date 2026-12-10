@@ -118,6 +118,12 @@ func init() {
 	provider.SendsThroughPlugin = func(id string, req *http.Request) func(*http.Response, error) {
 		return upstreamBegins(req, id)
 	}
+	// and charged to the client request's send budget, which may refuse
+	// it (send_budget.go); no Idempotency-Key goes to a plugin, whose
+	// vendor magpie doesn't name
+	provider.PluginSendGate = func(req *http.Request) error {
+		return sendBudgetOf(req.Context()).count(req.Method, req.ContentLength)
+	}
 }
 
 // CallHeaders is a call's headers both ways, every secret taken out.

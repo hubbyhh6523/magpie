@@ -1272,8 +1272,19 @@ func (p Provider) Do(client *http.Client, req *http.Request) (*http.Response, er
 // Recent calls (gateway's wire_headers.go).
 var SendsThroughPlugin func(id string, req *http.Request) func(*http.Response, error)
 
+// PluginSendGate, set by the gateway, is asked before a request is handed
+// to a plugin's account and may refuse it: the client request's upstream
+// send budget (gateway's send_budget.go), which the plugin's fetch would
+// otherwise go past uncounted.
+var PluginSendGate func(req *http.Request) error
+
 func (p Provider) do(client *http.Client, req *http.Request) (*http.Response, error) {
 	if p.Account != nil && p.Account.transport != nil {
+		if PluginSendGate != nil {
+			if err := PluginSendGate(req); err != nil {
+				return nil, err
+			}
+		}
 		if SendsThroughPlugin == nil {
 			return p.Account.transport(req)
 		}

@@ -786,7 +786,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			kept, stop = nil, ""
 			enc.keepalive()
 			select {
-			case <-time.After(retryPause):
+			case <-time.After(jitterWait(retryPause)):
 			case <-r.Context().Done():
 			}
 			continue
@@ -808,7 +808,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					kept, stop = nil, ""
 					enc.keepalive()
 					select {
-					case <-time.After(retryPause << (empties - 1)):
+					case <-time.After(jitterWait(retryPause << (empties - 1))):
 					case <-r.Context().Done():
 					}
 					continue
@@ -868,7 +868,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		before, this = before.plus(this, false), Usage{}
 		enc.keepalive() // the client waits while the same conversation is asked again
 		select {
-		case <-time.After(retryPause << again):
+		case <-time.After(jitterWait(retryPause << again)):
 		case <-r.Context().Done():
 		}
 	}

@@ -158,6 +158,10 @@ func (t drawsApart) RoundTrip(r *http.Request) (*http.Response, error) {
 	if gerr != nil {
 		return nil, err
 	}
+	if berr := countReplay(r); berr != nil {
+		body.Close()
+		return nil, berr
+	}
 	t.slow.Store(time.Now().UnixNano())
 	again := r.Clone(r.Context())
 	again.Body = body
@@ -230,7 +234,10 @@ func (t replayable) RoundTrip(req *http.Request) (*http.Response, error) {
 		select {
 		case <-req.Context().Done():
 			return nil, err
-		case <-time.After(unsentAgain[n]):
+		case <-time.After(jitterWait(unsentAgain[n])):
+		}
+		if berr := countReplay(req); berr != nil {
+			return nil, berr
 		}
 		again := r.Clone(r.Context())
 		if r.GetBody != nil {
