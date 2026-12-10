@@ -112,6 +112,7 @@ Var ScanKey
 Var ScanName
 Var ScanPublisher
 Var ScanUninstall
+Var ScanLocation
 ; Contains scratch
 Var C_Hay
 Var C_Needle
@@ -195,6 +196,16 @@ scan_loop_${SUFFIX}:
   ${If} $C_Result == 0
     Goto scan_loop_${SUFFIX}
   ${EndIf}
+  ${If} $ScanKey S== "ai.usemagpie.magpie"
+    ; The entry the app itself registers on every start
+    ; (shortcut.Ensure, Publisher yetone): this fork's own install,
+    ; not an official one. Offering to uninstall it opened our own
+    ; uninstall window and killed our own process on every upgrade.
+    Goto scan_loop_${SUFFIX}
+  ${EndIf}
+  ReadRegStr $ScanLocation ${ROOT} "${UNINSTALL_ROOT}\$ScanKey" "InstallLocation"
+  StrCmp $ScanLocation $INSTDIR scan_loop_${SUFFIX}
+  StrCmp $ScanLocation "$INSTDIR\" scan_loop_${SUFFIX}
   ReadRegStr $ScanPublisher ${ROOT} "${UNINSTALL_ROOT}\$ScanKey" "Publisher"
   StrCpy $C_Hay $ScanPublisher
   StrCpy $C_Needle "hubbyhh6523"
@@ -204,6 +215,13 @@ scan_loop_${SUFFIX}:
     Goto scan_loop_${SUFFIX}
   ${EndIf}
   ReadRegStr $ScanUninstall ${ROOT} "${UNINSTALL_ROOT}\$ScanKey" "UninstallString"
+  StrCpy $C_Hay $ScanUninstall
+  StrCpy $C_Needle "uninstall --window"
+  Call Contains
+  ${If} $C_Result == 1
+    ; The app's own uninstall window, however the entry is named.
+    Goto scan_loop_${SUFFIX}
+  ${EndIf}
   ${If} $ScanUninstall S== ""
     ; Nothing we can run; not actionable.
     Goto scan_loop_${SUFFIX}
