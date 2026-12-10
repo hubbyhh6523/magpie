@@ -39,37 +39,91 @@ fn secret_header(name: &str) -> bool {
 /// kept under the known generation it was made at, and none made before
 /// a value became known is used again. Only a hash of a string is kept,
 /// and what it became when that is not the string itself.
+const SCRUB_MEMO_MIN: usize = 256;
+const SCRUB_MEMO_ENTRIES: usize = 1 << 15;
+/// Go's scrubMemoBytes: what the newer generation may hold. The older
+/// holds at most as much again, so the memo is bounded by twice this
+/// however long the strings scrubbed are -- by entries alone, 32,768
+/// long histories were gigabytes.
+const SCRUB_MEMO_BYTES: usize = 32 << 20;
+
+struct ScrubEntry {
+    generation: u64,
+    same: bool, // s came back as it was: nothing of it is held
+    out: String,
+}
+
+/// Go's memo: two generations of results, the newer becoming the older
+/// when it fills by entries or by bytes, so what is in use stays.
+#[derive(Default)]
+struct Memo {
+    cur: std::collections::HashMap<[u8; 32], ScrubEntry>,
+    old: std::collections::HashMap<[u8; 32], ScrubEntry>,
+    bytes: usize, // what cur holds
+}
+
+impl Memo {
+    fn get(&mut self, k: &[u8; 32], generation: u64, s: &str) -> Option<String> {
+        if let Some(e) = self.cur.get(k) {
+            if e.generation != generation {
+                return None;
+            }
+            return Some(if e.same { s.to_string() } else { e.out.clone() });
+        }
+        let e = self.old.get(k)?;
+        if e.generation != generation {
+            return None;
+        }
+        // still in use: kept past the next turnover, as Go's get does
+        let out = if e.same { s.to_string() } else { e.out.clone() };
+        let promoted = ScrubEntry {
+            generation: e.generation,
+            same: e.same,
+            out: e.out.clone(),
+        };
+        self.add(*k, promoted);
+        Some(out)
+    }
+
+    fn put(&mut self, k: [u8; 32], generation: u64, s: &str, out: &str) {
+        let same = out == s;
+        self.add(
+            k,
+            ScrubEntry {
+                generation,
+                same,
+                out: if same { String::new() } else { out.to_string() },
+            },
+        );
+    }
+
+    fn add(&mut self, k: [u8; 32], e: ScrubEntry) {
+        if self.cur.len() >= SCRUB_MEMO_ENTRIES || self.bytes + e.out.len() > SCRUB_MEMO_BYTES {
+            self.old = std::mem::take(&mut self.cur);
+            self.bytes = 0;
+        }
+        self.bytes = self.bytes + e.out.len()
+            - self.cur.get(&k).map_or(0, |old| old.out.len());
+        self.cur.insert(k, e);
+    }
+}
+
 pub fn scrub(s: &str) -> String {
-    const SCRUB_MEMO_MIN: usize = 256;
-    const SCRUB_MEMO_ENTRIES: usize = 1 << 15;
     if s.len() < SCRUB_MEMO_MIN {
         return scrub_run(s);
     }
-    use std::collections::HashMap;
     use std::sync::{LazyLock, Mutex};
-    type Memo = (
-        HashMap<[u8; 32], (u64, String)>,
-        HashMap<[u8; 32], (u64, String)>,
-    );
-    static MEMO: LazyLock<Mutex<Memo>> =
-        LazyLock::new(|| Mutex::new((HashMap::new(), HashMap::new())));
+    static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(|| Mutex::new(Memo::default()));
     let generation_now = crate::known::known_gen();
     let k = crate::predicates::sha256(s.as_bytes());
-    if let Ok(memo) = MEMO.lock() {
-        for generation in [&memo.0, &memo.1] {
-            if let Some((g, out)) = generation.get(&k) {
-                if *g == generation_now {
-                    return out.clone();
-                }
-            }
+    if let Ok(mut memo) = MEMO.lock() {
+        if let Some(out) = memo.get(&k, generation_now, s) {
+            return out;
         }
     }
     let out = scrub_run(s);
     if let Ok(mut memo) = MEMO.lock() {
-        if memo.0.len() >= SCRUB_MEMO_ENTRIES {
-            memo.1 = std::mem::take(&mut memo.0);
-        }
-        memo.0.insert(k, (generation_now, out.clone()));
+        memo.put(k, generation_now, s, &out);
     }
     out
 }
@@ -142,4 +196,29 @@ fn scrub_json_value(b: &[u8]) -> Option<Vec<u8>> {
         scrub(s)
     });
     if ok { Some(out) } else { None }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_memo_is_bounded_in_bytes() {
+        let mut memo = Memo::default();
+        // forty distinct megabyte results, each changed by scrubbing:
+        // by entries alone all forty would be held
+        for i in 0..40u8 {
+            let s = format!("{i} {}", "x".repeat(1 << 20));
+            let out = format!("{i} {}", "y".repeat(1 << 20));
+            memo.put([i; 32], 1, &s, &out);
+            assert!(memo.bytes <= SCRUB_MEMO_BYTES, "cur holds {} bytes", memo.bytes);
+            let old_bytes: usize = memo.old.values().map(|e| e.out.len()).sum();
+            assert!(old_bytes <= SCRUB_MEMO_BYTES, "old holds {old_bytes} bytes");
+        }
+        // an unchanged string is remembered without holding it
+        let s = "z".repeat(1 << 20);
+        memo.put([200; 32], 1, &s, &s);
+        assert_eq!(memo.get(&[200; 32], 1, &s).as_deref(), Some(s.as_str()));
+        assert_eq!(memo.cur[&[200; 32]].out.len(), 0);
+    }
 }

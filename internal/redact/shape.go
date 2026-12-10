@@ -182,11 +182,9 @@ func shaped(kind, v string) string {
 	mu.Lock()
 	have, taken := values[f]
 	if !taken {
-		makeRoom()
-		values[f] = k
 		kinds[kind] = true
 		shapes[f] = kind
-		addKnown(f, k)
+		addKnown(f, rememberValue(f, k))
 	}
 	touch(f)
 	mu.Unlock()
@@ -543,11 +541,9 @@ func ipStandIn(v string) (string, bool) {
 		mu.Unlock()
 		return "", false
 	}
-	makeRoom()
-	values[free] = v
 	kinds["IP"] = true
 	shapes[free] = "IP"
-	addKnown(free, v)
+	addKnown(free, rememberValue(free, v))
 	touch(free)
 	mu.Unlock()
 	sidecarSeed(free, v, "IP")
@@ -575,11 +571,9 @@ func standIn(put func(kind, v string) string) func(kind, v string) string {
 		mu.Lock()
 		have, taken := values[f]
 		if !taken {
-			makeRoom()
-			values[f] = v
 			kinds[kind] = true
 			shapes[f] = kind
-			addKnown(f, v)
+			addKnown(f, rememberValue(f, v))
 		}
 		touch(f)
 		mu.Unlock()

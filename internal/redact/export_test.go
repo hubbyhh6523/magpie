@@ -10,6 +10,7 @@ var ModelKinds = modelKinds
 func Forget() {
 	mu.Lock()
 	values = map[string]string{}
+	valuesBytes = 0
 	used = map[string]uint64{}
 	shapes = map[string]string{}
 	scores = map[string]float64{}
@@ -27,6 +28,7 @@ func sidecarAnswers() bool { return sidecarModeOf() == sidecarOn }
 // does, in Go and in the sidecar where the values live in on mode.
 func seedValue(placeholder, value, kind string) {
 	mu.Lock()
+	valuesBytes += len(value) - len(values[placeholder])
 	values[placeholder] = value
 	kinds[kind] = true
 	mu.Unlock()

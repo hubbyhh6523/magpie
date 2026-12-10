@@ -777,16 +777,35 @@ var (
 	values = map[string]string{} // placeholder → value
 	kinds  = map[string]bool{}   // the kinds of values, for wordTail
 	// used is when each placeholder was last made or met again, by
-	// clock: makeRoom lets the ones used longest ago go first
-	used    = map[string]uint64{}
-	clock   uint64
-	keyOf   []byte
-	keyPath string // guarded by mu, as keyOf is
+	// clock: makeRoomFor lets the ones used longest ago go first
+	used  = map[string]uint64{}
+	clock uint64
+	// valuesBytes is what values holds in bytes, for maxValuesBytes
+	valuesBytes int
+	keyOf       []byte
+	keyPath     string // guarded by mu, as keyOf is
 )
 
 // maxValues bounds what is held; past it the half used longest ago is let
 // go, and a request that still has them brings them back.
-const maxValues = 200_000
+// maxValuesBytes bounds it in bytes too: 200,000 entries of a long
+// field each were hundreds of megabytes on a long session, where a
+// secret is ordinarily well under a kilobyte and the entry bound is
+// the one that bites. 32 MiB is the scrub memo's bound, and past it
+// the ones used longest ago go first, as at the entry bound.
+// maxValueBytes is the longest value matched as known (known.go): a
+// value past it is still held whole for Restore -- its placeholder is
+// already out, and letting it go would leave the answer holding the
+// placeholder -- but it is not indexed, so a later turn masks it only
+// where a rule or the model finds it again, as the first turn did. A
+// private key or a token is a few kilobytes; 64 KiB is far past any
+// of them, and indexing a longer value bought a scan of it in every
+// text for a match no rule would have missed twice.
+const (
+	maxValues      = 200_000
+	maxValuesBytes = 32 << 20
+	maxValueBytes  = 64 << 10
+)
 
 func key() []byte {
 	mu.RLock()
@@ -850,10 +869,8 @@ func placeholder(kind, v string) string {
 	p := tag(kind, v)
 	mu.Lock()
 	if _, ok := values[p]; !ok {
-		makeRoom()
-		values[p] = v
 		kinds[kind] = true
-		addKnown(p, v)
+		addKnown(p, rememberValue(p, v))
 	}
 	touch(p)
 	mu.Unlock()
@@ -867,13 +884,30 @@ func touch(p string) {
 	used[p] = clock
 }
 
-// makeRoom lets the half of values used longest ago go when they are
-// full; called with mu held. What a request in flight has just masked, or
-// met again, is the newest: let go at random, a value masked a moment
-// before could be gone by the time its placeholder came back, and the
-// answer kept the placeholder.
-func makeRoom() {
-	if len(values) < maxValues {
+// rememberValue holds v under p, which values does not have yet, and
+// returns the copy held; called with mu held. The copy is cloned: v is
+// ordinarily a substring of a field of the request, and holding it as
+// it was kept the whole field alive for as long as the value was held.
+// The known index is given the same copy, so it holds no second one.
+func rememberValue(p, v string) string {
+	makeRoomFor(len(v))
+	c := strings.Clone(v)
+	values[p] = c
+	valuesBytes += len(c)
+	return c
+}
+
+// makeRoomFor lets values used longest ago go until one of incoming
+// bytes fits both bounds; called with mu held. At the entry bound that
+// is the half used longest ago, as it was; at the byte bound, as many
+// of the oldest as the room takes. What a request in flight has just
+// masked, or met again, is the newest: let go at random, a value masked
+// a moment before could be gone by the time its placeholder came back,
+// and the answer kept the placeholder. A single value past the whole
+// byte bound is held all the same, the others let go for it: its
+// placeholder is already out, and Restore must find it.
+func makeRoomFor(incoming int) {
+	if len(values) < maxValues && valuesBytes+incoming <= maxValuesBytes {
 		return
 	}
 	ps := make([]string, 0, len(values))
@@ -881,11 +915,24 @@ func makeRoom() {
 		ps = append(ps, p)
 	}
 	sort.Slice(ps, func(i, j int) bool { return used[ps[i]] < used[ps[j]] })
-	for _, p := range ps[:len(ps)/2] {
+	evict := 0
+	if len(values) >= maxValues {
+		evict = len(ps) / 2
+	}
+	freed := 0
+	for _, p := range ps[:evict] {
+		freed += len(values[p])
+	}
+	for evict < len(ps) && valuesBytes-freed+incoming > maxValuesBytes {
+		freed += len(values[ps[evict]])
+		evict++
+	}
+	for _, p := range ps[:evict] {
 		delete(values, p)
 		delete(shapes, p)
 		delete(used, p)
 	}
+	valuesBytes -= freed
 	reindexKnown()
 }
 

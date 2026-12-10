@@ -18,9 +18,18 @@ use crate::predicates::hmac_sha256;
 
 /// Go's `maxValues`: past it the half used longest ago is let go.
 pub const MAX_VALUES: usize = 200_000;
+/// Go's `maxValuesBytes`: the register's byte bound, past which the
+/// ones used longest ago go first.
+pub const MAX_VALUES_BYTES: usize = 32 << 20;
+/// Go's `maxValueBytes`: the longest value matched as known. A longer
+/// one is held whole for Restore -- its placeholder is already out --
+/// but not indexed.
+pub const MAX_VALUE_BYTES: usize = 64 << 10;
 
 struct State {
     values: HashMap<String, String>,
+    /// What `values` holds in bytes, for MAX_VALUES_BYTES.
+    values_bytes: usize,
     used: HashMap<String, i64>,
     shapes: HashMap<String, String>,
     kinds: HashSet<String>,
@@ -35,6 +44,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             values: HashMap::new(),
+            values_bytes: 0,
             used: HashMap::new(),
             shapes: HashMap::new(),
             kinds: HashSet::new(),
@@ -74,6 +84,7 @@ pub fn key() -> Vec<u8> {
 pub fn reset() {
     let mut st = lock();
     st.values.clear();
+    st.values_bytes = 0;
     st.used.clear();
     st.shapes.clear();
     st.kinds.clear();
@@ -128,20 +139,22 @@ pub fn tag(kind: &str, v: &str) -> String {
 /// `placeholder` is `tag`, with the value kept for Restore.
 pub fn placeholder(kind: &str, v: &str) -> String {
     let p = tag(kind, v);
-    {
+    let evicted = {
         let mut st = lock();
+        let mut evicted = false;
         if !st.values.contains_key(&p) {
-            make_room_locked(&mut st);
+            evicted = make_room_for_locked(&mut st, v.len());
             st.values.insert(p.clone(), v.to_string());
+            st.values_bytes += v.len();
             st.kinds.insert(kind.to_string());
-            st.clock += 1;
-            let c = st.clock;
-            st.used.insert(p.clone(), c);
-        } else {
-            st.clock += 1;
-            let c = st.clock;
-            st.used.insert(p.clone(), c);
         }
+        st.clock += 1;
+        let c = st.clock;
+        st.used.insert(p.clone(), c);
+        evicted
+    };
+    if evicted {
+        crate::known::reindex_known();
     }
     crate::known::add_known(&p, v);
     p
@@ -152,9 +165,23 @@ pub fn values_read(p: &str) -> Option<String> {
 }
 
 pub fn values_write(p: String, v: String, kind: &str) {
-    let mut st = lock();
-    st.values.insert(p, v);
-    st.kinds.insert(kind.to_string());
+    let evicted = {
+        let mut st = lock();
+        let mut evicted = false;
+        match st.values.get(&p) {
+            Some(old) => st.values_bytes = st.values_bytes + v.len() - old.len(),
+            None => {
+                evicted = make_room_for_locked(&mut st, v.len());
+                st.values_bytes += v.len();
+            }
+        }
+        st.values.insert(p, v);
+        st.kinds.insert(kind.to_string());
+        evicted
+    };
+    if evicted {
+        crate::known::reindex_known();
+    }
 }
 
 pub fn values_entries() -> Vec<(String, String)> {
@@ -177,26 +204,48 @@ pub fn touch(p: &str) {
     st.used.insert(p.to_string(), c);
 }
 
-/// `make_room` lets the half of values used longest ago go when full.
+/// `make_room` lets values used longest ago go until one more fits
+/// both bounds, as Go's makeRoomFor. The shape writers call it before
+/// values_write, which makes room for the value's own bytes.
 pub fn make_room() {
-    let mut st = lock();
-    make_room_locked(&mut st);
+    let evicted = {
+        let mut st = lock();
+        make_room_for_locked(&mut st, 0)
+    };
+    if evicted {
+        crate::known::reindex_known();
+    }
 }
 
-fn make_room_locked(st: &mut State) {
-    if st.values.len() < MAX_VALUES {
-        return;
+/// Let the oldest go until `incoming` bytes fit: the half at the entry
+/// bound, as many of the oldest as the room takes at the byte bound.
+/// A single value past the whole byte bound is held all the same, the
+/// others let go for it. Says whether anything went, for the caller
+/// to reindex known once the register's lock is dropped -- reindexing
+/// reads the register, and holding the lock across it deadlocked.
+fn make_room_for_locked(st: &mut State, incoming: usize) -> bool {
+    if st.values.len() < MAX_VALUES && st.values_bytes + incoming <= MAX_VALUES_BYTES {
+        return false;
     }
     let mut ps: Vec<String> = st.values.keys().cloned().collect();
     ps.sort_by_key(|p| st.used.get(p).copied().unwrap_or(0));
-    let half = ps.len() / 2;
-    for p in &ps[..half] {
+    let mut evict = if st.values.len() >= MAX_VALUES {
+        ps.len() / 2
+    } else {
+        0
+    };
+    let mut freed: usize = ps[..evict].iter().map(|p| st.values[p].len()).sum();
+    while evict < ps.len() && st.values_bytes - freed + incoming > MAX_VALUES_BYTES {
+        freed += st.values[&ps[evict]].len();
+        evict += 1;
+    }
+    for p in &ps[..evict] {
         st.values.remove(p);
         st.shapes.remove(p);
         st.used.remove(p);
     }
-    drop(st);
-    crate::known::reindex_known();
+    st.values_bytes -= freed;
+    evict > 0
 }
 
 pub fn shapes_read(p: &str) -> Option<String> {

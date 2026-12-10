@@ -109,7 +109,7 @@ pub fn add_known(p: &str, v: &str) {
 /// `add_known_locked` is `add_known` with the private known-state write lock held.
 fn add_known_locked(state: &mut KnownState, p: &str, v: &str) {
     let kind = kind_of(p);
-    if kind == "TERM" || v.len() < MIN_KNOWN {
+    if kind == "TERM" || v.len() < MIN_KNOWN || v.len() > crate::values::MAX_VALUE_BYTES {
         return;
     }
     let head = known_head(v);
@@ -232,7 +232,10 @@ pub fn note_scores(s: &str, found: &[Span]) {
         state.scores = HashMap::new();
     }
     for f in found {
-        if f.by == BY_KNOWN || f.end.saturating_sub(f.start) < MIN_KNOWN {
+        if f.by == BY_KNOWN
+            || f.end.saturating_sub(f.start) < MIN_KNOWN
+            || f.end.saturating_sub(f.start) > crate::values::MAX_VALUE_BYTES
+        {
             continue;
         }
         let v = &s[f.start..f.end];

@@ -57,10 +57,12 @@ func gram(s string, i int) uint32 {
 // already, and are only as long as two letters.
 func addKnown(p, v string) {
 	kind := kindOf(p)
-	if kind == "TERM" || len(v) < minKnown {
+	if kind == "TERM" || len(v) < minKnown || len(v) > maxValueBytes {
 		return
 	}
-	head := v[:minKnown]
+	// cloned: the head as a substring of v would keep v's whole
+	// backing -- the field it was cut from -- alive with the index
+	head := strings.Clone(v[:minKnown])
 	for i, k := range known[head] {
 		if k.v == v {
 			// one value under two kinds: the same one wins whichever came
@@ -172,11 +174,19 @@ func noteScores(s string, found []span) {
 		if f.by == ByKnown || f.end-f.start < minKnown {
 			continue
 		}
+		if f.end-f.start > maxValueBytes {
+			continue // not indexed as known, so its score is never read
+		}
 		v, sc := s[f.start:f.end], float64(ruleFound)
 		if f.by == ByModel && f.score > 0 {
 			sc = f.score
 		}
 		if old, ok := scores[v]; !ok || sc > old {
+			// cloned where new: the key as a substring of s would
+			// keep the whole text it was found in alive
+			if !ok {
+				v = strings.Clone(v)
+			}
 			scores[v] = sc
 		}
 	}
