@@ -24,7 +24,7 @@ import (
 )
 
 // The sidecar: redact-serve, a Rust binary speaking the pf-serve style frame
-// protocol (a little-endian u32 length, then that many bytes of JSON) over
+// protocol (a little-endian u32 length, then that many bytes) over
 // a pool of loopback TCP connections, one thread each on its side, so
 // concurrent calls run in parallel over one values register. REDACT_SIDECAR
 // picks how the ported functions are served:
@@ -203,6 +203,15 @@ type serveConn struct {
 	conn net.Conn
 	r    *bufio.Reader
 	mu   sync.Mutex
+	// bin says this connection negotiated binary body frames (the
+	// hello's caps): a body crosses as raw bytes after a JSON header
+	// instead of as a JSON array of ints, which cost about twenty
+	// times the body in allocation on each side. An older redact-serve
+	// (beside the executable, or REDACT_SERVE_PATH) answers the hello
+	// without the cap and keeps the int array, so a new magpie beside
+	// an old sidecar still works; a new sidecar beside an old magpie
+	// is never offered the cap and answers as it always did.
+	bin bool
 }
 
 type serveClient struct {
@@ -276,37 +285,126 @@ func readFrame(r *bufio.Reader) ([]byte, error) {
 	return buf, err
 }
 
+// A binary frame's payload is a marker byte, a little-endian u32
+// header length, the header JSON, then the body as raw bytes. The
+// header is the request (or answer) JSON as it always was, with the
+// body left null where it stood and "bin" naming where it goes: an
+// argument index in a request, a field of "ok" in an answer. A plain
+// JSON payload starts with '{', so the two never read as each other.
+const binFrameMark = 0x01
+
+func binFrame(header, body []byte) []byte {
+	out := make([]byte, 0, 5+len(header)+len(body))
+	out = append(out, binFrameMark)
+	out = binary.LittleEndian.AppendUint32(out, uint32(len(header)))
+	out = append(out, header...)
+	return append(out, body...)
+}
+
+// splitBinFrame parts a binary payload into its header JSON and body.
+func splitBinFrame(payload []byte) (header, body []byte, err error) {
+	if len(payload) < 5 || payload[0] != binFrameMark {
+		return nil, nil, errors.New("redact-serve: not a binary frame")
+	}
+	n := int(binary.LittleEndian.Uint32(payload[1:]))
+	if n < 0 || 5+n > len(payload) {
+		return nil, nil, fmt.Errorf("redact-serve: binary frame header of %d bytes in a %d byte frame", n, len(payload))
+	}
+	return payload[5 : 5+n], payload[5+n:], nil
+}
+
 // call runs fn(args) on this connection, one request at a time on it; a
 // different connection runs on its own worker in the sidecar in parallel.
 func (sc *serveConn) call(fn string, args []any) (json.RawMessage, error) {
-	req, err := json.Marshal(map[string]any{"fn": fn, "args": args})
+	raw, _, err := sc.callBody(fn, "", nil, args)
+	return raw, err
+}
+
+// callBody is call for a function whose first argument is a body and
+// whose answer holds one under field ("body", "out"): on a connection
+// that negotiated it, both cross as raw bytes; on an older sidecar
+// they cross as JSON int arrays, as before. rest are the arguments
+// after the body. With field "" there is no body either way and args
+// are the whole argument list (call).
+func (sc *serveConn) callBody(fn, field string, body []byte, rest []any) (json.RawMessage, []byte, error) {
+	var req []byte
+	var err error
+	if field == "" {
+		req, err = json.Marshal(map[string]any{"fn": fn, "args": rest})
+	} else if sc.bin {
+		args := make([]any, 0, len(rest)+1)
+		args = append(args, nil)
+		args = append(args, rest...)
+		var header []byte
+		header, err = json.Marshal(map[string]any{"fn": fn, "args": args, "bin": 0})
+		if err == nil {
+			req = binFrame(header, body)
+		}
+	} else {
+		args := make([]any, 0, len(rest)+1)
+		args = append(args, bytesToInts(body))
+		args = append(args, rest...)
+		req, err = json.Marshal(map[string]any{"fn": fn, "args": args})
+	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 	deadline := time.Now().Add(serveCallBase + time.Duration(len(req)>>20)*time.Second)
 	if err := sc.conn.SetDeadline(deadline); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writeFrame(sc.conn, req); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	answer, err := readFrame(sc.r)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var respBody []byte
+	if len(answer) > 0 && answer[0] == binFrameMark {
+		var header []byte
+		header, respBody, err = splitBinFrame(answer)
+		if err != nil {
+			return nil, nil, err
+		}
+		answer = header
 	}
 	var out struct {
 		OK    json.RawMessage `json:"ok"`
 		Error string          `json:"error"`
+		Bin   string          `json:"bin"`
 	}
 	if err := json.Unmarshal(answer, &out); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if out.Error != "" {
-		return nil, behaviorError{text: out.Error}
+		return nil, nil, behaviorError{text: out.Error}
 	}
-	return out.OK, nil
+	if field == "" {
+		return out.OK, nil, nil
+	}
+	if out.Bin != "" {
+		if out.Bin != field {
+			return nil, nil, fmt.Errorf("redact-serve: binary answer body under %q, want %q", out.Bin, field)
+		}
+		return out.OK, respBody, nil
+	}
+	// an older sidecar's answer: the body is an int array under field
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(out.OK, &fields); err != nil {
+		return nil, nil, err
+	}
+	var ints []float64
+	if err := json.Unmarshal(fields[field], &ints); err != nil {
+		return nil, nil, err
+	}
+	respBody = make([]byte, len(ints))
+	for i, x := range ints {
+		respBody[i] = byte(x)
+	}
+	return out.OK, respBody, nil
 }
 
 func (c *serveClient) startLocked() error {
@@ -368,7 +466,7 @@ func (c *serveClient) startLocked() error {
 		}
 		_ = conn.SetDeadline(time.Now().Add(serveStartTimeout))
 		sc := &serveConn{conn: conn, r: bufio.NewReader(conn)}
-		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token}})
+		hello, _ := json.Marshal(map[string]any{"hello": map[string]any{"version": 2, "token": token, "caps": []string{"binbody"}}})
 		if err := writeFrame(sc.conn, hello); err != nil {
 			_ = conn.Close()
 			return fail(err)
@@ -380,13 +478,21 @@ func (c *serveClient) startLocked() error {
 		}
 		var h struct {
 			Hello struct {
-				Version int `json:"version"`
+				Version int      `json:"version"`
+				Caps    []string `json:"caps"`
 			} `json:"hello"`
 			Error string `json:"error"`
 		}
 		if err := json.Unmarshal(answer, &h); err != nil || h.Error != "" || h.Hello.Version != 2 {
 			_ = conn.Close()
 			return fail(fmt.Errorf("redact-serve handshake: %v %s", err, h.Error))
+		}
+		// an older sidecar answers without caps: the int array it
+		// speaks is kept for that pool (serveConn.bin)
+		for _, cap := range h.Hello.Caps {
+			if cap == "binbody" {
+				sc.bin = true
+			}
 		}
 		pool = append(pool, sc)
 	}
@@ -600,21 +706,42 @@ func serveCall(fn string, args ...any) (json.RawMessage, error) {
 	return serve.call(fn, args)
 }
 
+// serveCallBody is serveCall for a body function (serveConn.callBody):
+// the answer's meta JSON and its body bytes.
+func serveCallBody(fn, field string, body []byte, rest ...any) (json.RawMessage, []byte, error) {
+	return serve.callBody(fn, field, body, rest)
+}
+
 func (c *serveClient) call(fn string, args []any) (json.RawMessage, error) {
+	raw, _, err := c.do(fn, func(sc *serveConn) (json.RawMessage, []byte, error) {
+		return sc.callBody(fn, "", nil, args)
+	})
+	return raw, err
+}
+
+func (c *serveClient) callBody(fn, field string, body []byte, rest []any) (json.RawMessage, []byte, error) {
+	return c.do(fn, func(sc *serveConn) (json.RawMessage, []byte, error) {
+		return sc.callBody(fn, field, body, rest)
+	})
+}
+
+// do runs attempt on a pool connection, starting the sidecar where it
+// is not up and retrying once past a transport failure, as call did.
+func (c *serveClient) do(fn string, attempt func(*serveConn) (json.RawMessage, []byte, error)) (json.RawMessage, []byte, error) {
 	c.mu.Lock()
 	if !c.started {
 		if c.downs >= serveDownsThreshold {
 			c.mu.Unlock()
-			return nil, errors.New("redact-serve is down")
+			return nil, nil, errors.New("redact-serve is down")
 		}
 		if wait := time.Until(c.downUntil); wait > 0 {
 			c.mu.Unlock()
-			return nil, fmt.Errorf("redact-serve is down, retrying in %s", wait.Round(time.Second))
+			return nil, nil, fmt.Errorf("redact-serve is down, retrying in %s", wait.Round(time.Second))
 		}
 		if err := c.startLocked(); err != nil {
 			c.noteDownLocked()
 			c.mu.Unlock()
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	// Go's key may have moved since the sidecar started (SetKeyPath, or a
@@ -634,7 +761,7 @@ func (c *serveClient) call(fn string, args []any) (json.RawMessage, error) {
 					c.noteDownLocked()
 				}
 				c.mu.Unlock()
-				return nil, err
+				return nil, nil, err
 			}
 			c.keyHash = sha256.Sum256(k)
 		}
@@ -642,34 +769,37 @@ func (c *serveClient) call(fn string, args []any) (json.RawMessage, error) {
 	sc := c.pickLocked()
 	gen := c.gen
 	c.mu.Unlock()
-	raw, err := sc.call(fn, args)
+	raw, respBody, err := attempt(sc)
 	if err == nil {
-		return raw, nil
+		return raw, respBody, nil
 	}
 	var beh behaviorError
 	if errors.As(err, &beh) {
-		return nil, err // a computed error, not a transport one
+		return nil, nil, err // a computed error, not a transport one
 	}
 	// a transport failure: take that pool down and retry once, on the
-	// pool that replaced it meanwhile or a fresh one
+	// pool that replaced it meanwhile or a fresh one. The retry
+	// encodes for the connection it lands on: a pool that replaced an
+	// old sidecar with a new one (or the reverse) is spoken to in the
+	// encoding it negotiated.
 	c.mu.Lock()
 	c.failPoolLocked(gen)
 	if c.started {
 		sc2 := c.pickLocked()
 		c.mu.Unlock()
-		return sc2.call(fn, args)
+		return attempt(sc2)
 	}
 	if c.downs < serveDownsThreshold {
 		if serr := c.startLocked(); serr == nil {
 			sc2 := c.pickLocked()
 			c.mu.Unlock()
-			return sc2.call(fn, args)
+			return attempt(sc2)
 		} else {
 			c.noteDownLocked()
 		}
 	}
 	c.mu.Unlock()
-	return nil, err
+	return nil, nil, err
 }
 
 // decodeRules is the []Rule a CheckRules answer holds (null is no rules).
@@ -898,17 +1028,6 @@ func bytesToInts(b []byte) []int {
 	return out
 }
 
-func intsToBytes(v any) []byte {
-	arr, _ := v.([]any)
-	out := make([]byte, 0, len(arr))
-	for _, x := range arr {
-		if f, ok := x.(float64); ok {
-			out = append(out, byte(f))
-		}
-	}
-	return out
-}
-
 type hitWire struct {
 	Kind        string `json:"kind"`
 	By          string `json:"by"`
@@ -1065,23 +1184,18 @@ func dispatchMaskJSON(body []byte, o Options, goImpl func([]byte, Options) ([]by
 	if o.Model != nil {
 		w = withModel(o, maskJSONTexts(body))
 	}
-	raw, err := serveCall("MaskJSON", bytesToInts(body), wireOptions(&w))
+	raw, out, err := serveCallBody("MaskJSON", "body", body, wireOptions(&w))
 	if err != nil {
 		sidecarErrors.Add(1)
 		return goImpl(body, w)
 	}
 	var r struct {
-		Body []float64 `json:"body"`
 		N    int       `json:"n"`
 		Hits []hitWire `json:"hits"`
 	}
 	if json.Unmarshal(raw, &r) != nil {
 		sidecarErrors.Add(1)
 		return goImpl(body, w)
-	}
-	out := make([]byte, len(r.Body))
-	for i, x := range r.Body {
-		out[i] = byte(x)
 	}
 	if m == sidecarOn {
 		if r.N > 0 {
@@ -1136,21 +1250,10 @@ func dispatchRestoreJSON(body []byte, goImpl func([]byte) []byte) []byte {
 	if m == sidecarOff {
 		return goImpl(body)
 	}
-	raw, err := serveCall("RestoreJSON", bytesToInts(body))
+	_, out, err := serveCallBody("RestoreJSON", "body", body)
 	if err != nil {
 		sidecarErrors.Add(1)
 		return goImpl(body)
-	}
-	var r struct {
-		Body []float64 `json:"body"`
-	}
-	if json.Unmarshal(raw, &r) != nil {
-		sidecarErrors.Add(1)
-		return goImpl(body)
-	}
-	out := make([]byte, len(r.Body))
-	for i, x := range r.Body {
-		out[i] = byte(x)
 	}
 	if m == sidecarOn {
 		return out
@@ -1220,21 +1323,10 @@ func dispatchScrubJSON(body []byte, goImpl func([]byte) []byte) []byte {
 	if m == sidecarOff {
 		return goImpl(body)
 	}
-	raw, err := serveCall("ScrubJSON", bytesToInts(body), nowUnix(), nowOffset())
+	_, out, err := serveCallBody("ScrubJSON", "body", body, nowUnix(), nowOffset())
 	if err != nil {
 		sidecarErrors.Add(1)
 		return goImpl(body)
-	}
-	var r struct {
-		Body []float64 `json:"body"`
-	}
-	if json.Unmarshal(raw, &r) != nil {
-		sidecarErrors.Add(1)
-		return goImpl(body)
-	}
-	out := make([]byte, len(r.Body))
-	for i, x := range r.Body {
-		out[i] = byte(x)
 	}
 	if m == sidecarOn {
 		return out
@@ -1350,23 +1442,18 @@ func dispatchRestoreJSONCounted(body []byte, put map[string]int, unresolved *int
 	if m == sidecarOff {
 		return goImpl()
 	}
-	raw, err := serveCall("RestoreJSONCounted", bytesToInts(body))
+	raw, out, err := serveCallBody("RestoreJSONCounted", "out", body)
 	if err != nil {
 		sidecarErrors.Add(1)
 		return goImpl()
 	}
 	var r struct {
-		Out        []float64      `json:"out"`
 		Put        map[string]int `json:"put"`
 		Unresolved int            `json:"unresolved"`
 	}
 	if json.Unmarshal(raw, &r) != nil {
 		sidecarErrors.Add(1)
 		return goImpl()
-	}
-	out := make([]byte, len(r.Out))
-	for i, x := range r.Out {
-		out[i] = byte(x)
 	}
 	if m == sidecarOn {
 		for k, v := range r.Put {

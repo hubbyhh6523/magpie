@@ -1,12 +1,21 @@
 //! redact-serve: sidecar for the Rust port of internal/redact.
 //!
 //! A long-running stdio service with the pf-serve style frame protocol:
-//! each frame is a little-endian u32 length followed by that many bytes of
-//! JSON. A request is {"fn": name, "args": [...]}, or {"batch": [...]} to
+//! each frame is a little-endian u32 length followed by that many bytes.
+//! A request is {"fn": name, "args": [...]}, or {"batch": [...]} to
 //! run several calls in one round trip; the answer is {"ok": result} or
 //! {"error": text}. The first frame a client sends is
-//! {"hello": {"version": 1}}; the server answers it and closes the
-//! connection when the version does not match.
+//! {"hello": {"version": 2, "token": ..., "caps": [...]}}; the server
+//! answers it and closes the connection when the version does not match.
+//!
+//! A client that offers the "binbody" cap (and is answered with it) may
+//! send a body function (MaskJSON and kin, whose first argument is a
+//! body) as a binary frame: a 0x01 marker, a little-endian u32 header
+//! length, the request JSON with the body left null and "bin": 0 naming
+//! its argument, then the body as raw bytes. The answer is the same
+//! shape, "bin" naming the field of "ok" the raw body belongs under.
+//! Without the cap -- an older magpie, which never offers it -- bodies
+//! cross as JSON int arrays, as they always did.
 
 use std::collections::HashMap;
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -27,8 +36,59 @@ fn arg_str(args: &[Value], i: usize) -> Result<String, String> {
         .ok_or_else(|| format!("argument {i}: expected a string"))
 }
 
-fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
+/// A body answer: the field of "ok" the raw bytes belong under, and
+/// the bytes. Present only where the request itself was a binary frame.
+type BinAnswer = Option<(&'static str, Vec<u8>)>;
+
+fn call(fn_name: &str, args: Vec<Value>, bin: Option<Vec<u8>>) -> Result<(Value, BinAnswer), String> {
+    let (v, b) = call_inner(fn_name, args, &bin)?;
+    Ok((v, b))
+}
+
+fn call_inner(fn_name: &str, args: Vec<Value>, bin: &Option<Vec<u8>>) -> Result<(Value, BinAnswer), String> {
+    // the body functions: with a binary request the body is the frame's
+    // raw bytes and the answer's body field is left null for them;
+    // without, both cross as int arrays
     match fn_name {
+        "MaskJSON" => {
+            let o = arg_options(&args, 1)?;
+            let body = arg_bytes(&args, 0, bin)?;
+            let (b, n, hits) = jsonwalk::mask_json(&body, &o);
+            let hj: Vec<Value> = hits
+                .iter()
+                .map(|h| json!({"kind": h.kind, "by": h.by, "placeholder": h.placeholder, "action": h.action, "head": h.head, "len": h.len}))
+                .collect();
+            return Ok(body_answer("body", b, bin.is_some(), |body| {
+                json!({"body": body, "n": n, "hits": hj})
+            }));
+        }
+        "RestoreJSON" => {
+            let body = arg_bytes(&args, 0, bin)?;
+            let b = jsonwalk::restore_json(&body);
+            return Ok(body_answer("body", b, bin.is_some(), |body| {
+                json!({"body": body})
+            }));
+        }
+        "ScrubJSON" => {
+            arg_now(&args, 1);
+            let body = arg_bytes(&args, 0, bin)?;
+            let b = scrub::scrub_json(&body);
+            return Ok(body_answer("body", b, bin.is_some(), |body| {
+                json!({"body": body})
+            }));
+        }
+        "RestoreJSONCounted" => {
+            let body = arg_bytes(&args, 0, bin)?;
+            let mut put: HashMap<String, usize> = HashMap::new();
+            let mut unresolved: i64 = 0;
+            let out = jsonwalk::restore_json_counted_pub(&body, &mut put, &mut unresolved);
+            return Ok(body_answer("out", out, bin.is_some(), |body| {
+                json!({"out": body, "put": put, "unresolved": unresolved})
+            }));
+        }
+        _ => {}
+    }
+    let v = match fn_name {
         "RuleKind" => port::rule_kind(arg_str(&args, 0)?).map(Value::String),
         "KindName" => port::kind_name(arg_str(&args, 0)?).map(Value::Bool),
         "HasPlaceholder" => port::has_placeholder(arg_str(&args, 0)?).map(Value::Bool),
@@ -61,24 +121,10 @@ fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
                 .collect();
             Ok(json!({"out": out, "hits": hj}))
         }
-        "MaskJSON" => {
-            let o = arg_options(&args, 1)?;
-            let body = arg_bytes(&args, 0)?;
-            let (b, n, hits) = jsonwalk::mask_json(&body, &o);
-            let hj: Vec<Value> = hits
-                .iter()
-                .map(|h| json!({"kind": h.kind, "by": h.by, "placeholder": h.placeholder, "action": h.action, "head": h.head, "len": h.len}))
-                .collect();
-            Ok(json!({"body": b, "n": n, "hits": hj}))
-        }
         "Restore" => Ok(Value::String(jsonwalk::restore_text(
             &arg_str(&args, 0)?,
             args.get(1).and_then(Value::as_bool).unwrap_or(false),
         ))),
-        "RestoreJSON" => {
-            let body = arg_bytes(&args, 0)?;
-            Ok(json!({"body": jsonwalk::restore_json(&body)}))
-        }
         "Value" => match values::values_read(&arg_str(&args, 0)?) {
             Some(v) => Ok(json!({"value": v, "ok": true})),
             None => Ok(json!({"value": "", "ok": false})),
@@ -86,11 +132,6 @@ fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
         "Scrub" => {
             arg_now(&args, 1);
             Ok(Value::String(scrub::scrub(&arg_str(&args, 0)?)))
-        }
-        "ScrubJSON" => {
-            arg_now(&args, 1);
-            let body = arg_bytes(&args, 0)?;
-            Ok(json!({"body": scrub::scrub_json(&body)}))
         }
         "ScrubHeader" => {
             arg_now(&args, 2);
@@ -100,7 +141,7 @@ fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
             )))
         }
         "SetKey" => {
-            values::set_key(arg_bytes(&args, 0)?);
+            values::set_key(arg_bytes(&args, 0, &None)?);
             Ok(json!({"ok": true}))
         }
         "ExportSent" => Ok(known::export_sent()),
@@ -167,14 +208,23 @@ fn call(fn_name: &str, args: Vec<Value>) -> Result<Value, String> {
             let out = jsonwalk::restore_counted(&s, escaped, &mut put, &mut unresolved);
             Ok(json!({"out": out, "put": put, "unresolved": unresolved}))
         }
-        "RestoreJSONCounted" => {
-            let body = arg_bytes(&args, 0)?;
-            let mut put: HashMap<String, usize> = HashMap::new();
-            let mut unresolved: i64 = 0;
-            let out = jsonwalk::restore_json_counted_pub(&body, &mut put, &mut unresolved);
-            Ok(json!({"out": out, "put": put, "unresolved": unresolved}))
-        }
         _ => Err(format!("unknown function {fn_name}")),
+    }?;
+    Ok((v, None))
+}
+
+/// body_answer is a body function's answer: raw beside a null field
+/// where the request was binary, the int array in the field where not.
+fn body_answer(
+    field: &'static str,
+    body: Vec<u8>,
+    binary: bool,
+    make: impl FnOnce(Value) -> Value,
+) -> (Value, BinAnswer) {
+    if binary {
+        (make(Value::Null), Some((field, body)))
+    } else {
+        (make(json!(body)), None)
     }
 }
 
@@ -192,7 +242,12 @@ fn arg_now(args: &[Value], i: usize) {
     predicates::set_now(now, offset);
 }
 
-fn arg_bytes(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
+fn arg_bytes(args: &[Value], i: usize, bin: &Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    if i == 0 {
+        if let Some(body) = bin {
+            return Ok(body.clone());
+        }
+    }
     match args.get(i) {
         Some(Value::Array(a)) => Ok(a
             .iter()
@@ -203,20 +258,26 @@ fn arg_bytes(args: &[Value], i: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-fn call_result(fn_name: &str, args: Vec<Value>) -> Value {
+fn call_result(fn_name: &str, args: Vec<Value>, bin: Option<Vec<u8>>) -> (Value, BinAnswer) {
     // A panic in the engine is this call's error, not the process's
     // death: the thread, the connection and the values register
     // survive it, and Go's fallback answers the call. The register's
     // locks are poison-tolerant (values::lock), so a panic that held
     // one does not wedge every later call either.
-    guarded(fn_name, || call(fn_name, args))
+    guarded(fn_name, || call(fn_name, args, bin))
 }
 
-fn guarded(fn_name: &str, f: impl FnOnce() -> Result<Value, String>) -> Value {
+fn guarded(
+    fn_name: &str,
+    f: impl FnOnce() -> Result<(Value, BinAnswer), String>,
+) -> (Value, BinAnswer) {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     match outcome {
-        Ok(Ok(v)) => json!({"ok": v}),
-        Ok(Err(e)) => json!({"error": e}),
+        Ok(Ok((v, bin))) => match &bin {
+            Some((field, _)) => (json!({"ok": v, "bin": field}), bin),
+            None => (json!({"ok": v}), None),
+        },
+        Ok(Err(e)) => (json!({"error": e}), None),
         Err(payload) => {
             let what = payload
                 .downcast_ref::<&str>()
@@ -224,12 +285,15 @@ fn guarded(fn_name: &str, f: impl FnOnce() -> Result<Value, String>) -> Value {
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "unknown panic".to_string());
             eprintln!("redact-serve: {fn_name} panicked: {what}");
-            json!({"error": format!("redact-serve panicked in {fn_name}: {what}")})
+            (
+                json!({"error": format!("redact-serve panicked in {fn_name}: {what}")}),
+                None,
+            )
         }
     }
 }
 
-fn respond(req: &Value) -> Value {
+fn respond(req: &Value, bin: Option<Vec<u8>>) -> (Value, BinAnswer) {
     if let Some(batch) = req.get("batch").and_then(Value::as_array) {
         let out: Vec<Value> = batch
             .iter()
@@ -240,10 +304,10 @@ fn respond(req: &Value) -> Value {
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default();
-                call_result(fn_name, args)
+                call_result(fn_name, args, None).0
             })
             .collect();
-        return json!({"batch": out});
+        return (json!({"batch": out}), None);
     }
     let fn_name = req.get("fn").and_then(Value::as_str).unwrap_or("");
     let args = req
@@ -251,7 +315,50 @@ fn respond(req: &Value) -> Value {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    call_result(fn_name, args)
+    call_result(fn_name, args, bin)
+}
+
+/// respond_frame answers one frame's payload with the next frame's:
+/// a binary frame (marker, header length, header, raw body) where the
+/// connection negotiated it, plain JSON otherwise.
+fn respond_frame(payload: &[u8], bin_negotiated: bool) -> io::Result<Vec<u8>> {
+    if payload.first() == Some(&0x01) {
+        if !bin_negotiated {
+            let answer = json!({"error": "binary frame on a connection that did not negotiate binbody"});
+            return Ok(serde_json::to_vec(&answer).expect("json"));
+        }
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
+        if payload.len() < 5 {
+            return Err(bad("binary frame shorter than its header length"));
+        }
+        let n = u32::from_le_bytes(payload[1..5].try_into().unwrap()) as usize;
+        if 5 + n > payload.len() {
+            return Err(bad("binary frame header past the frame"));
+        }
+        let req: Value = serde_json::from_slice(&payload[5..5 + n])
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        if req.get("bin").and_then(Value::as_u64) != Some(0) {
+            let answer = json!({"error": "binary frame body is not argument 0"});
+            return Ok(serde_json::to_vec(&answer).expect("json"));
+        }
+        let (answer, bin) = respond(&req, Some(payload[5 + n..].to_vec()));
+        let header = serde_json::to_vec(&answer).expect("json");
+        return Ok(match bin {
+            Some((_, body)) => {
+                let mut out = Vec::with_capacity(5 + header.len() + body.len());
+                out.push(0x01);
+                out.extend_from_slice(&(header.len() as u32).to_le_bytes());
+                out.extend_from_slice(&header);
+                out.extend_from_slice(&body);
+                out
+            }
+            None => header,
+        });
+    }
+    let req: Value =
+        serde_json::from_slice(payload).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let (answer, _) = respond(&req, None);
+    Ok(serde_json::to_vec(&answer).expect("json"))
 }
 
 fn read_frame(r: &mut impl Read) -> io::Result<Option<Vec<u8>>> {
@@ -320,9 +427,17 @@ fn handle_conn(stream: TcpStream, token: String) -> io::Result<()> {
         );
         return Ok(());
     }
+    // the caps the client offered: binbody is answered where offered,
+    // and only then may the connection carry binary frames. An older
+    // magpie offers none and is answered as it always was.
+    let bin_negotiated = h
+        .and_then(|x| x.get("caps"))
+        .and_then(Value::as_array)
+        .is_some_and(|caps| caps.iter().any(|c| c.as_str() == Some("binbody")));
     match version {
         Some(v) if v as u32 == PROTOCOL_VERSION => {
-            let answer = json!({"hello": {"version": PROTOCOL_VERSION, "functions": functions()}});
+            let caps: Vec<&str> = if bin_negotiated { vec!["binbody"] } else { vec![] };
+            let answer = json!({"hello": {"version": PROTOCOL_VERSION, "functions": functions(), "caps": caps}});
             write_frame(&mut w, &serde_json::to_vec(&answer).expect("json"))?;
         }
         _ => {
@@ -334,10 +449,8 @@ fn handle_conn(stream: TcpStream, token: String) -> io::Result<()> {
         }
     }
     while let Some(frame) = read_frame(&mut r)? {
-        let req: Value = serde_json::from_slice(&frame)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let answer = respond(&req);
-        write_frame(&mut w, &serde_json::to_vec(&answer).expect("json"))?;
+        let answer = respond_frame(&frame, bin_negotiated)?;
+        write_frame(&mut w, &answer)?;
     }
     Ok(())
 }
@@ -439,19 +552,19 @@ mod tests {
 
     #[test]
     fn dispatch_and_batch() {
-        let out = call("RuleKind", vec![json!("api key")]).unwrap();
+        let (out, _) = call("RuleKind", vec![json!("api key")], None).unwrap();
         assert_eq!(out, json!("API_KEY"));
         let req = json!({"batch": [
             {"fn": "SecretHeader", "args": ["Authorization"]},
             {"fn": "KindName", "args": ["bad kind!"]}
         ]});
-        let answer = respond(&req);
+        let (answer, _) = respond(&req, None);
         assert_eq!(answer, json!({"batch": [{"ok": true}, {"ok": false}]}));
     }
 
     #[test]
     fn a_panic_is_the_calls_error() {
-        let out = guarded("Mask", || panic!("boom"));
+        let (out, _) = guarded("Mask", || panic!("boom"));
         let err = out.get("error").and_then(Value::as_str).unwrap_or("");
         assert!(
             err.contains("panicked in Mask") && err.contains("boom"),
@@ -459,7 +572,7 @@ mod tests {
         );
         // and the next call is answered as before
         assert_eq!(
-            call_result("KindName", vec![json!("X")]),
+            call_result("KindName", vec![json!("X")], None).0,
             json!({"ok": true})
         );
     }
@@ -471,6 +584,33 @@ mod tests {
         assert_eq!(a.len(), 32);
         assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn a_binary_body_crosses_raw() {
+        // bytes no JSON string or int array would carry as they are
+        let body: Vec<u8> = vec![b'{', b'"', b'a', b'"', b':', b'"', 0x00, 0xff, 0xfe, b'"', b'}'];
+        let header = serde_json::to_vec(&json!({"fn": "RestoreJSON", "args": [null], "bin": 0})).unwrap();
+        let mut payload = vec![0x01u8];
+        payload.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        payload.extend_from_slice(&header);
+        payload.extend_from_slice(&body);
+        let answer = respond_frame(&payload, true).unwrap();
+        assert_eq!(answer[0], 0x01);
+        let n = u32::from_le_bytes(answer[1..5].try_into().unwrap()) as usize;
+        let head: Value = serde_json::from_slice(&answer[5..5 + n]).unwrap();
+        assert_eq!(head["bin"], json!("body"));
+        assert_eq!(head["ok"]["body"], Value::Null);
+        assert_eq!(&answer[5 + n..], &body[..]);
+        // not negotiated: an error answer, not a crash or a misread
+        let answer = respond_frame(&payload, false).unwrap();
+        let head: Value = serde_json::from_slice(&answer).unwrap();
+        assert!(head["error"].as_str().unwrap().contains("binbody"), "{head}");
+        // and the old int array still answers as it did
+        let req = serde_json::to_vec(&json!({"fn": "RestoreJSON", "args": [body]})).unwrap();
+        let answer = respond_frame(&req, false).unwrap();
+        let head: Value = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(head["ok"]["body"], json!(body));
     }
 
     #[test]
