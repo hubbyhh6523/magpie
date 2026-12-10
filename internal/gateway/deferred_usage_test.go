@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -111,8 +112,55 @@ func TestTranslatedReplyTellsOwnUsageBillsDeferred(t *testing.T) {
 	if a.InputTokens+a.CacheReadInputTokens+a.CacheCreationInputTokens != 1371 || a.OutputTokens != 48 {
 		t.Fatalf("told Claude Code %+v", a)
 	}
+	if a.Deferred == nil || a.Deferred.InputTokens+a.Deferred.CacheReadInputTokens+a.Deferred.CacheCreationInputTokens != 2619 || a.Deferred.OutputTokens != 106 {
+		t.Fatalf("told magpie_deferred %+v", a.Deferred)
+	}
 	if b := res.Usage.billed(); b.prompt() != 1371+2619 || b.Output != 48+106 {
 		t.Fatalf("billed %+v", b)
+	}
+}
+
+// Through the whole gateway: a client's standard input and cache fields tell
+// strictly the request's own context size while magpie_deferred carries the
+// earlier calls' billable counts, and the ledger carries both
+// (#1053, #9584). own 0 is a step whose event showed late: only its deferred
+// is in the reply.
+func TestDeferredUsageThroughTheGateway(t *testing.T) {
+	const deferred = `"magpie_deferred":{"prompt_tokens":181270,"completion_tokens":1913,"cached_tokens":177533,"cache_write_tokens":3735}`
+	own := `"usage":{"prompt_tokens":185670,"completion_tokens":2240,"prompt_tokens_details":{"cached_tokens":181266,"cache_write_tokens":4400},` + deferred + `}`
+	none := `"usage":{"prompt_tokens":0,"completion_tokens":0,` + deferred + `}`
+	chat := func(usage string) string {
+		return `{"id":"c","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"tool_calls"}],` + usage + `}`
+	}
+	stream := func(usage string) string {
+		return sse(`data: {"id":"c","model":"m1","choices":[{"index":0,"delta":{"content":"ok"}}]}`,
+			`data: {"id":"c","model":"m1","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],`+usage+`}`, "data: [DONE]")
+	}
+	for _, c := range []struct {
+		name, ctype, reply, path, request string
+		in, out, read, write              int
+	}{
+		{"chat reply", "application/json", chat(own), "/v1/chat/completions", `{"model":"m1","messages":[{"role":"user","content":"hi"}]}`, 6, 4153, 358799, 8135},
+		{"chat stream", "", stream(own), "/v1/chat/completions", `{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`, 6, 4153, 358799, 8135},
+		{"translated for Claude Code", "", stream(own), "/v1/messages", `{"model":"m1","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`, 6, 4153, 358799, 8135},
+		{"own is 0", "application/json", chat(none), "/v1/chat/completions", `{"model":"m1","messages":[{"role":"user","content":"hi"}]}`, 2, 1913, 177533, 3735},
+		{"own is 0, streamed", "", stream(none), "/v1/chat/completions", `{"model":"m1","stream":true,"messages":[{"role":"user","content":"hi"}]}`, 2, 1913, 177533, 3735},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			setup(t, provider.Chat, &fake{ctype: c.ctype, reply: c.reply})
+			// No OTel in this fork (internal/otlp deleted): the ledger
+			// assertions below are upstream's, the span export is not.
+			code, body := post(t, c.path, c.request)
+			if code != 200 {
+				t.Fatalf("gateway: %d %s", code, body)
+			}
+			if c.path == "/v1/messages" && (strings.Count(body, `"magpie_deferred"`) != 1 || !strings.Contains(body, `"input_tokens":4,"output_tokens":2240,"cache_read_input_tokens":181266,"cache_creation_input_tokens":4400`)) {
+				t.Errorf("Claude Code usage wrong: %s", body)
+			}
+			if r := lastUsage(t); r.Input != c.in || r.Output != c.out || r.CacheRead != c.read || r.CacheWrite != c.write {
+				t.Errorf("ledger %+v", r)
+			}
+		})
 	}
 }
 

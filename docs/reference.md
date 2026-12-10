@@ -100,7 +100,7 @@ and a plain CLI.
 | Codex        | `~/.codex/config.toml`            | provider, model, effort |
 | Gemini CLI   | `~/.gemini/settings.json`, `~/.gemini/.env` | auth, model |
 | OpenCode     | `~/.config/opencode/opencode.json(c)` (`$OPENCODE_CONFIG_DIR`) | model, small |
-| OpenChamber  | `~/.config/openchamber/preferences.json` (`$OPENCHAMBER_DATA_DIR`; magpie's provider in OpenCode's config) | model, small (its own defaults, over OpenCode's) |
+| OpenChamber  | `~/.config/openchamber/preferences.json` (`$OPENCHAMBER_DATA_DIR`; magpie's provider in OpenCode's config) | model, small (its own defaults, over OpenCode's); its OpenCode lists the models picked for OpenChamber |
 | MiMo Code    | `~/.config/mimocode/mimocode.json(c)` | model, small |
 | DevEco Code  | `~/.config/deveco/deveco.json(c)` (`$DEVECO_CONFIG_DIR`; its key is `magpie-deveco`, as parts of it send OpenCode's User-Agent) | model, small |
 | Pi           | `~/.pi/agent/settings.json`       | model           |
@@ -142,7 +142,7 @@ and a plain CLI.
 | Ante         | `~/.ante/catalog.json` and `settings.json` (`$ANTE_HOME`) | provider, model (a `magpie` provider on OpenAiCompatible, with no auth of magpie's: the gateway lets this machine in with any token and Ante counts a provider with none as authenticated; magpie's models in Ante's model picker, and Ante started on magpie, which is what its settings' `provider` decides) |
 | AstrBot      | `data/cmd_config.json` under `$ASTRBOT_ROOT`, else `~/.astrbot` (the desktop app's) | model (a `magpie` entry in `provider_sources` and magpie's models in `provider`, the user's own entries kept; the default chat model in `agent_runner.config.model.provider_id`, or `provider_settings.default_provider_id` on AstrBot before 4.28's agent runner; restart AstrBot after connecting; Docker installs aren't reached) |
 | QwenPaw      | each agent's `agent.json` in its workspace (`~/.qwenpaw/workspaces/<agent>`, the agents listed in `config.json`), under `$QWENPAW_WORKING_DIR`, else a legacy `~/.copaw`, else `~/.qwenpaw` | model (a `magpie` custom provider in `providers/custom/magpie.json` under QwenPaw's secret folder, `$QWENPAW_SECRET_DIR` or `~/.qwenpaw.secret`, OpenAI Chat at the gateway with magpie's models; the agent's `active_model` set to it, what was there put back on Disconnect; one row per agent, `qwenpaw` the default and `qwenpaw#<id>` the others; an agent on an ACP backend isn't listed; restart QwenPaw after the first connect), effort (the agent's `thinking_level`; magpie's models with reasoning levels are declared `thinking_param_style: "effort"` so QwenPaw applies it) |
-| OpenClaw     | `openclaw.json` in `~/.openclaw` (`$OPENCLAW_CONFIG_PATH`, `$OPENCLAW_STATE_DIR`, `~/.openclaw-<profile>` for `$OPENCLAW_PROFILE`, `~` as `$OPENCLAW_HOME`) | model (a `magpie` provider in `models.providers`, `openai-completions`, with magpie's models in it; `agents.defaults.model`'s primary set to it, what was there put back on Disconnect; `magpie/*` added to a `modelPolicy.allow` that would refuse it; the user's own keys in the provider and its models kept; a chat already on a model keeps it until `/model default`) |
+| OpenClaw     | `openclaw.json` in `~/.openclaw` (`$OPENCLAW_CONFIG_PATH`, `$OPENCLAW_STATE_DIR`, `~/.openclaw-<profile>` for `$OPENCLAW_PROFILE`, `~` as `$OPENCLAW_HOME`) | model (a `magpie` provider in `models.providers`, `openai-completions`, with magpie's models in it; `agents.defaults.model`'s primary set to it, what was there put back on Disconnect; `magpie/*` added to a `modelPolicy.allow` that doesn't let all of magpie's models through; the user's own keys in the provider and its models kept; a chat already on a model keeps it until `/model default`) |
 | jcode        | `config.toml` in `$JCODE_HOME`, else `~/.jcode` | model (a `[providers.magpie]` profile, `openai-compatible`, with magpie's models in it; `[provider] default_provider`/`default_model` set to it, what was there put back on Disconnect; the user's own keys in the profile, such as `headers` and a model's `reasoning_effort`, kept; restart open jcode sessions after connecting) |
 | Dim (alpha, `dima`) | Dim's built-in **Magpie** provider, through Dim's own daemon (`$DIMCODE_HOME`, else `~/.dimcode-alpha`), and magpie's own `dim.json` beside its settings | model (Dim's Magpie provider gets the gateway's `/v1` and magpie's key, is turned on and made Dim's model, so a plain `dima` runs on magpie; no other provider is touched, and a key or address you set on the Magpie entry yourself is kept. Picking Dim's own again turns the entry off and puts back the model Dim was on. When Dim's daemon can't be reached, a `dima` function in your shell profiles starts it with `DIM_BASE_URL`, `DIM_API_KEY`, `DIM_MODEL` and the token limits for that run instead) |
 | Mistral Vibe | `config.toml` in `$VIBE_HOME`, else `~/.vibe` | model (a `[[providers]]` entry named magpie with the gateway's `/v1` and the key as an `Authorization` header in `extra_headers`, since Vibe reads keys only from the environment; one `[[models]]` entry per model, aliased `magpie/<provider>/<model>`; `active_model` set to the alias, what was there put back on Disconnect; a `thinking` level the user set on a model kept; restart open vibe sessions after connecting). Vibe Desktop (bundle `ai.mistral.lechat.desktop`; `le-chat-desktop\Vibe.exe` on Windows) runs the same app server on the same file, lists the agent with no CLI installed, and reads the file when a chat starts |
@@ -170,6 +170,7 @@ and a plain CLI.
 | NewMax       | `newmax.db` (SQLite, the row `app` of its `settings` table) in `$NEWMAX_USER_DATA_DIR`, else `~/.newmax` (every OS) | provider (a `magpie-gateway` entry in its `providers` and `providerOrder`, magpie's models in its model picker; the rest of the row kept byte for byte; refused while NewMax runs, as it writes its settings back whenever one changes) |
 | PopAgent     | the data `providerSettings.document` in its defaults domain `ai.popagent.app` (macOS; the account's own, whatever HOME says) | provider (a custom provider with a fixed id, keyless at `<gateway>/agent/popagent/v1`, magpie's models in its model picker; the rest of the document kept byte for byte; refused while PopAgent runs, as it writes its providers back whenever one changes in it) |
 | Tinycast     | the data `aiConnections` in its defaults domain `com.abueammar.tinycast` (macOS; the account's own, whatever HOME says) | provider (an `openAICompatible` connection with a fixed id, keyless at `<gateway>/agent/tinycast/v1`, magpie's models with their reasoning levels in its AI chat's model picker; the user's connections kept byte for byte; Tinycast reads it at start, so the row offers a Restart) |
+| Wox          | `wox.db` (SQLite, its `wox_settings` row `AIProviders`) in the folder `~/.wox/.userdata.location` names, else `~/.wox/wox-user` (every OS) | provider (an entry of Wox's own `magpie` provider type, no alias, at the gateway's `/v1` with the key that names Wox; the user's other providers kept byte for byte, and one of their own named `magpie` put back on Disconnect; Wox lists magpie's models from the gateway's `/v1/models`; a running Wox holds what it read at start, so the row says to restart it and offers a Restart on macOS) |
 | PI-Desktop   | `pi.sqlite` (SQLite, its `providers` table; the key in `secrets/`, AES-256-GCM under `secrets/.machine-key`) in `$PI_DESKTOP_DATA_DIR`, else the data root of `PI-Desktop/storage-location.json` in the app data folder (`~/Library/Application Support`, `%APPDATA%`, `$XDG_CONFIG_HOME` or `~/.config`), else `~/.pi-desktop` | provider (a `magpie` row on Chat Completions at the gateway's `/v1` with PI-Desktop's own key, magpie's models in its `config_json`; the user's name, on/off and other settings of the row kept; a running PI-Desktop lists it once restarted) |
 | GitHub Copilot | `data.db` (SQLite, its `model_providers` and `provider_models` tables) in `$COPILOT_HOME`, else `~/.copilot`, the folder Copilot CLI keeps its settings in (every OS) | provider (a `custom` provider `magpie` on Chat Completions at the gateway's `/v1`, keyless with an `Authorization` header naming GitHub Copilot, and one row per magpie model; the user's name, other settings and headers, their own providers and the models they added are kept; a running GitHub Copilot lists it once restarted) |
 | LiveAgent    | `config.json` (JSONC, K-brain's) in `$LIVEAGENT_HOME`, else `$K_BRAIN_HOME`, else the folder `~/.liveagent/data-dir.json` points to, else `~/.liveagent` (every OS) | provider (`magpie`, `magpie-responses` and `magpie-anthropic` entries in its `providers`, each model on the one of the API it is served on natively: Chat Completions and Responses at the gateway's `/v1` as OpenAI providers whose request format the user can switch in LiveAgent and magpie keeps, Anthropic Messages at its root; magpie's models in its model picker; a model or provider of magpie's deleted in LiveAgent stays out; a default still K-brain's own demo model becomes magpie's first; refused while LiveAgent or its `k-brain` backend runs, as it writes its settings back whenever one changes) |
@@ -508,9 +509,11 @@ the time from the first output to the last, summed per request: the
 tokens of every timed request over the sum of their windows, so concurrent
 subagents never add up. The first output is the earlier of the first content
 and the first sign the stream gave of reasoning (a reasoning item's or a
-thinking block's start, or reasoning deltas over 100 ms or more; a summary is
-no sign). A reply whose stream didn't show its reasoning being written (none
-of it streamed, sealed thinking first, a summary, or deltas that came at once
+thinking block's start — a vendor's `encrypted_content` on the item seals it
+only when no reasoning follows the start — or reasoning deltas over 100 ms or
+more; a summary is no sign). A reply whose stream didn't show its reasoning
+being written (none of it streamed, sealed thinking that came whole, a start
+with nothing after it, a summary, or deltas that came at once
 or showed far fewer bytes than the reasoning tokens counted) is timed from
 when its request went to the vendor: its reasoning was written before the
 stream showed anything, so counting it in a window that starts after it read
@@ -583,7 +586,8 @@ tokens and cost, by the account that actually answered — the one that took
 over after a failover, the one `X-Magpie-Account` pinned. The account is named
 as the Routing view names it (its email or login, never a token); the CSV
 adds `provider_account` (JSON `providerAccount`), `magpie usage --csv
---account <name>` keeps one account's calls, and the app's Usage page has an
+--account <name>` keeps one account's calls (`--provider <id>` one provider's,
+by the CSV's `provider` column), and the app's Usage page has an
 Accounts list and an Account filter on Requests. An older record names the
 account its call went out as when its host says so (`chatgpt.com as
 dee@example.com`); otherwise it appears as **account not recorded**, never
@@ -677,8 +681,9 @@ says its auto check-in is off. The choice is kept in `checkinOff` in
 A plugin whose `auth` hook has `checkin` checks its own accounts in the same
 way: once a day while its switch under **Settings → Usage → Plugins** is on,
 with the result on each account's Usage card. A check-in the vendor wants a
-captcha for is shown as such (check in in the vendor's app); magpie never
-solves captchas. See [provider-plugins.md](subsystems/provider-plugins.md#a-plugins-daily-check-in).
+captcha for is shown as such, with the plugin's message saying where to
+answer it when it gives one (plugins#2220), else "check in in its own app";
+magpie never solves captchas. See [provider-plugins.md](subsystems/provider-plugins.md#a-plugins-daily-check-in).
 
 A plugin can also declare its own switches for its provider (`auth.options`).
 They are listed under **Plugin options** in the provider's editor, an Off/On
@@ -745,6 +750,7 @@ magpie gateway-key groups set Work codex/me@example.com   # every key naming Wor
 magpie gateway-key mcp <id> github fs/read_file   # only these MCP servers and tools
 magpie gateway-key mcp <id> none        # no MCP server (all: every one)
 magpie gateway-key quotas <id> on      # told the quotas of what it may use
+magpie gateway-key kinds <id> all      # /v1/models lists its image, video, embedding and rerank models too (chat: chat models alone)
 magpie gateway-key admin <id> local     # may manage magpie through /v1/magpie/admin/, from this computer (any: from the network too; off)
 ```
 
@@ -1028,7 +1034,15 @@ A tunnel that forwards bare TCP (frp's `tcp`, `ssh -R`, socat) adds no header
 and can't be told from an agent here: point it at this computer's LAN
 address with sharing on, not at loopback. A proxy here that signs its
 clients in itself can be trusted with `MAGPIE_TRUST_PROXY=1`, which keeps
-what it forwards local, as before.
+what it forwards local, as before. The refusal names each forwarding header
+that came and its value. Trae CN's custom models arrive this way with no
+proxy of the user's: Trae's servers make the call and Trae's client here
+replays it, with an `X-Forwarded-For` of an address on Trae's side
+(#3439, #5073), so it needs sharing and a gateway key too. No header's
+value makes a request local: a client behind a tunnel can write
+`X-Forwarded-For: 127.0.0.1` itself, and a proxy here in front of
+another (a tunnel into nginx with `X-Forwarded-For $remote_addr`) puts
+loopback in it for everyone.
 
 To let other computers in only from some addresses, list them as IPs and
 CIDR ranges in **Settings → Network and sharing → Allowed addresses**, or in
@@ -1734,7 +1748,7 @@ export function onEvent(ev, ctx) {
 Middleware runs inside the gateway in [moejs](https://github.com/MoeForge/moejs),
 a JavaScript engine written in Go (about a microsecond a streamed event),
 not on Bun: no timers, `fetch` or Node APIs, and imports only of files
-beside it. A hook that throws or takes too long (250 ms a request, 50 ms an
+beside it. A hook that throws or takes too long (15 s a request, 1 s an
 event) leaves what it was given as it was. Settings → Plugins shows each
 middleware's calls, time and failures. The [plugin guide](https://usemagpie.ai/docs/plugins#middleware)
 has the rest.
@@ -2559,7 +2573,9 @@ each of these groups ordered by the share used.
   half-life), and ranks them by the time a 200-token reply would take.
   Those within a tenth of each other count as alike and keep their order.
   One with no answer in the last hour isn't measured: one request in five
-  goes to such a one, so a channel that was slow once is tried again. One
+  goes to such a one, so a channel that was slow once is tried again, and
+  so it is before any is measured. A conversation kept where it is for its
+  cache isn't counted in the five. One
   resting after a failure goes behind the others, as in any routing.
   Replies that aren't streamed tell no speed, and a restart starts the
   measuring over. The Routing page says why the first went first:
@@ -2731,6 +2747,12 @@ fallback or a Claude Code connected to magpie, is refused as kept to
 Claude Code, so no turn runs through Claude Code's SDK mode, which
 spends more of the allowance than Claude Code used on its own (myduso on
 Discord). Their usage is still read and shown.
+
+With either of those ticked, *Switch Codex's account automatically* or
+*Switch Claude Code's account automatically* (or `magpie accounts
+auto-switch <codex|claude> off`) turns magpie's own move off: the agent
+stays on the account you sign it in to, even once that is used up, till
+you pick another (xiaoyumuxi on Discord). It is on till you turn it off.
 
 *Only switch agy's sign-in* under Providers › Antigravity CLI (or
 `magpie accounts switch-only agy-cli on`) does the same for agy (#1908):
@@ -3168,7 +3190,8 @@ with a balance or read on another computer.
 
 `GET /v1/magpie/quotas?kept=1` answers the same list from what magpie last
 read, asking no vendor and never waiting for a read, for something that asks
-often. `magpie statusline` is built on it for Claude Code's status line
+often; `&holds=0` leaves out each window's whole (`holds`, `spend`), a pass
+over the usage log that a status line doesn't show. `magpie statusline` is built on it for Claude Code's status line
 (#1997): Claude Code runs it on every message with the session's JSON on
 stdin, and it prints one line, the model the session's latest turn went to
 (from `/v1/magpie/route`), then each subscription and plan with its windows'
@@ -4350,6 +4373,9 @@ subscription's sign-in installed (Cursor's, Devin's), when it finds no
 agents on its machine, and with `magpie web --gateway`. *Settings › General › Gateway mode* picks Automatic,
 On or Off for this machine (it wins over both); Off brings every page back.
 The app's own window is never in gateway mode.
+`magpie tui` decides it the same way (`magpie tui --gateway` for the flag)
+and then has no Agents page; in gateway mode, or with no agent to set on
+its machine, it opens on Providers.
 
 For a bind-mounted configuration directory, the directory must be writable by
 the non-root container user (uid 65532):
@@ -4600,7 +4626,7 @@ magpie settings set noBird on   # checked and saved as the window saves it
 magpie settings set redactWords acme,globex
 magpie settings reset theme     # back to its default
 magpie settings set dayStart 4   # a day starts at 4:00 (0 to 6): the Usage page and daily and monthly key caps cut days there; the Sessions page does not yet
-magpie settings set timeZone Asia/Shanghai   # this magpie's days and times in that zone, not the computer's: Usage, Sessions, the TUI and CLI, key caps, the menu bar, quota alerts, and every time the window shows; reset follows the system
+magpie settings set timeZone Asia/Shanghai   # this magpie's days and times in that zone, not the computer's: Usage, Sessions, the Routing page's days, each card's credits per day, the day card, the TUI and CLI, key caps, the menu bar, quota alerts, and every time the window shows; reset follows the system
 
 magpie quota                    # what is left of every subscription, plan and key balance
 magpie quota refresh codex      # read Codex's cards again now (once per 30s)
@@ -4990,8 +5016,8 @@ What magpie set on your agents:
 The gateway and usage:
 
 - `usage.jsonl` — one line per request: the Usage page's numbers
-- `routing/` — each day's routing attempts (`<date>.jsonl`), the Routing
-  page's history
+- `routing/` — each day's routing attempts (`<date>.jsonl`, the day in
+  magpie's time zone), the Routing page's history
 - `affinity.json` — which key or account answered each conversation, so a
   restart keeps it there while the vendor has it cached
 - `turn-rules.json` — what a smart group's rules decided for each

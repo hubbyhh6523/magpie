@@ -10,7 +10,7 @@
 //! reused here.
 
 use crate::engine::{self, Options};
-use crate::jsonwalk::walk;
+use crate::jsonwalk::{data_url, walk};
 use crate::port;
 use crate::predicates::go_to_lower;
 
@@ -133,7 +133,7 @@ pub fn scrub_json(body: &[u8]) -> Vec<u8> {
 /// Go's `scrubJSON`: the walk-based part of `ScrubJSON`.
 fn scrub_json_value(b: &[u8]) -> Option<Vec<u8>> {
     let (out, ok) = walk(b, |_path, key, s| {
-        if s.starts_with("data:") {
+        if data_url(s) {
             return s.to_string();
         }
         if !key.is_empty() && secret_name(key) {

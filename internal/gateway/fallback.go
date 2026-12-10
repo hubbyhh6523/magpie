@@ -33,6 +33,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/tidwall/gjson"
+
 	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
@@ -88,6 +90,10 @@ type candidate struct {
 	// it is in (weightedUnits), for affinity to charge the member that
 	// keeps a conversation (weightedKept)
 	seats []wrrSeat
+	// probes are the pools routed Speed first whose orders counted the
+	// request toward their next probe (routes.Probing), for affinity to
+	// take back when it keeps a conversation where it was (speedKept)
+	probes []speedProbe
 	// firstToken is the FirstToken of the innermost group of those the
 	// member is in that sets one (#2246): a group in a group times its own
 	// members' first tokens, the group asked for only those that set none
@@ -262,7 +268,7 @@ func (c candidate) pooledIn(read func(string) map[string]provider.Allowance, now
 	if c.p.Account == nil {
 		return false
 	}
-	return read(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.model, provider.SpentShareOf(c.p.Routing), now)
+	return read(c.p.Account.UsageAgent())[c.p.Account.User].Pooled(c.windowsModel(), provider.SpentShareOf(c.p.Routing), now)
 }
 
 // who is the key or account itself, however many the provider has on: a
@@ -887,7 +893,12 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 				}
 			}
 		}
-		pl.left = append(pl.left, barredOf(barred, m.Provider, false, from, m.Groups())...)
+		for _, w := range barredOf(barred, m.Provider, false, from, m.Groups()) {
+			// it passed the group's hold above: one the group may use
+			// (groupsHeldError, #8603)
+			w.groupMay = true
+			pl.left = append(pl.left, w)
+		}
 		pl.held = append(pl.held, creditsHeld(barred)...)
 		pl.capped = append(pl.capped, capHeldOnly(barred)...)
 		*asides = append(*asides, aside...)
@@ -1000,7 +1011,12 @@ func planLevel(g provider.Group, ms []provider.Member, depth int, from provider.
 			at[c.seat()] = at[c.seat()][1:]
 			u := units[k]
 			if u.cs != nil {
-				out = append(out, u.cs...)
+				// what the group's order counted, its head carries: each
+				// of the unit's carries it too, for affinity (speedKept)
+				for _, uc := range u.cs {
+					uc.probes = append(slices.Clip(uc.probes), c.probes...)
+					out = append(out, uc)
+				}
 				pl.order = append(pl.order, u.order...)
 				continue
 			}
@@ -1110,12 +1126,13 @@ func capHeld(p, acct provider.Provider, model string, now time.Time) *capHold {
 		return nil
 	}
 	al, known := allowances(a.UsageAgent())[a.User]
-	h := al.CapHeld(model, caps, now)
+	m := acct.OwnModelID(model)
+	h := al.CapHeld(m, caps, now)
 	if h == nil {
 		if p.CapCareful {
 			// what can't be told is not spent (plugins#349)
-			if why := carefulDoubt(a, al, known, model, caps, now); why != "" {
-				used, _ := al.For(model, now)
+			if why := carefulDoubt(a, al, known, m, caps, now); why != "" {
+				used, _ := al.For(m, now)
 				return &capHold{cap: capShare(caps), used: used, unread: why}
 			}
 		}
@@ -1462,7 +1479,7 @@ func barredOf(cs []candidate, q provider.Provider, fallback bool, from provider.
 				w.CapBack = &h.back
 			}
 		} else {
-			w.Barred = true
+			w.Barred, w.barredAccount = true, [2]string{c.p.ID, c.p.AccountID()}
 		}
 		out = append(out, w)
 	}
@@ -1630,7 +1647,10 @@ func briefLeftOf(left []candidate) []candidate {
 		if !ok && c.restID() != c.restKey() {
 			r, ok = restOf(c.restID())
 		}
-		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(c, r) {
+		if !ok || r.Why != failRate && r.Why != failOther && r.Why != failSlow || r.there || vendorTimed(r) || overloadRested(r) {
+			// (nor one its vendor said is overloaded: asked through its
+			// rest, a ChatGPT account answering 529 was asked again on
+			// every request, 希莉綾 on Discord; restOverload)
 			continue
 		}
 		hs = append(hs, held{c, r.Until})
@@ -1680,7 +1700,7 @@ func quotaHeld(cs []candidate) (Rest, time.Time, bool) {
 	now := time.Now()
 	for i, c := range cs {
 		r, ok := restingOf(c)
-		if !ok || c.p.Account != nil || r.there || r.Why != failQuota && r.Why != failCredit || !quotaStatus(r.Status) || r.said == "" {
+		if !ok || c.p.Account != nil && !copilotHeld(c, r) || r.there || r.Why != failQuota && r.Why != failCredit || !quotaStatus(r.Status) || r.said == "" {
 			return Rest{}, time.Time{}, false
 		}
 		at := r.asksAt(now)
@@ -1695,6 +1715,15 @@ func quotaHeld(cs []candidate) (Rest, time.Time, bool) {
 		}
 	}
 	return first, back, len(cs) > 0
+}
+
+// copilotHeld says c, a Copilot account, rests on GitHub's 402 for its
+// allowance (copilotQuotaOut): held as a key is, as it spends no resets
+// by itself, and asked again before its rest ends it is refused the same
+// (AlanOpsLab, plugins#2123: a lone copilot/auto asked on every request,
+// 6 to 12 seconds each, its Codex WebSocket again every quarter hour).
+func copilotHeld(c candidate, r Rest) bool {
+	return copilotAccount(c.p) && r.Why == failQuota && r.Status == http.StatusPaymentRequired
 }
 
 // timedHeld is, when every candidate of cs rests on a 429 for as long as
@@ -1705,15 +1734,16 @@ func quotaHeld(cs []candidate) (Rest, time.Time, bool) {
 // every half a second, as the agent retried, until the vendor flagged them
 // both. A key or an account alike, out of its rate or its allowance: the
 // time is the vendor's own, not one magpie guessed (quotaHeld's first
-// refusal asked again). Not a subscription account that spends its resets
-// by itself (autoReset), nor another computer's model (Rest.there).
+// refusal asked again). A Codex account that spends its resets by itself
+// too: autoReset looks at its reset on the held refusal. Not another
+// computer's model (Rest.there).
 func timedHeld(cs []candidate) (Rest, time.Time, bool) {
 	var first Rest
 	var back time.Time
 	now := time.Now()
 	for i, c := range cs {
 		r, ok := restingOf(c)
-		if !ok || !vendorTimed(c, r) {
+		if !ok || !vendorTimed(r) {
 			return Rest{}, time.Time{}, false
 		}
 		at := r.asksAt(now)
@@ -1730,21 +1760,84 @@ func timedHeld(cs []candidate) (Rest, time.Time, bool) {
 	return first, back, len(cs) > 0
 }
 
-// vendorTimed says whether r, c's rest, is a 429's for the time its vendor
+// overloadHeld is, when every candidate of cs rests and at least one
+// of them because its vendor said it is overloaded (restOverload), the
+// rest of the first overloaded one, and when the first of them is
+// asked again. The others rest for a time their vendor named, or out
+// of their allowance (vendorTimed, or a quota or credit rest not asked
+// again before then): asked before then, an overloaded one is overloaded
+// still, and asked as the agent retries — Codex retries a 529 by itself
+// — it was asked again every few seconds for days (希莉綾 on Discord: two
+// ChatGPT Business accounts banned after days of 529s). The agent is
+// answered the 529 at once, with when the first is back as
+// Retry-After. Not another computer's model (Rest.there): that magpie
+// holds its own rests.
+func overloadHeld(cs []candidate) (Rest, time.Time, bool) {
+	var first Rest
+	var back time.Time
+	over := false
+	now := time.Now()
+	for _, c := range cs {
+		r, ok := restingOf(c)
+		if !ok || r.there {
+			return Rest{}, time.Time{}, false
+		}
+		at := r.asksAt(now)
+		if !now.Before(at) {
+			return Rest{}, time.Time{}, false
+		}
+		switch {
+		case overloadRested(r):
+			if !over {
+				first, over = r, true
+			}
+		case vendorTimed(r), r.Why == failQuota || r.Why == failCredit:
+		default:
+			return Rest{}, time.Time{}, false
+		}
+		if back.IsZero() || at.Before(back) {
+			back = at
+		}
+	}
+	return first, back, over
+}
+
+// overloadResting says c rests because its vendor said it is
+// overloaded (restOverload), and isn't back yet.
+func overloadResting(c candidate) bool {
+	r, ok := restingOf(c)
+	return ok && !r.there && overloadRested(r) && time.Now().Before(r.asksAt(time.Now()))
+}
+
+// overloadedFailure says a try's failure is its vendor too busy for the
+// request, as restAfterMarked reads it to rest the model on the account
+// (vendorOverloaded, restOverload).
+func overloadedFailure(c candidate, status int, header http.Header, body []byte) bool {
+	status = failedNamed(header, carriedStatus(status, body))
+	if c.model == "" || failureOf(c, status, body) != failOther {
+		return false
+	}
+	if modelRefused(status, body) || codeAssistModelMissing(c.p, status, body) || zcodeTrialBlocked(c, status, body) {
+		return false
+	}
+	return vendorOverloaded(status, body)
+}
+
+// vendorTimed says whether r, a rest, is a 429's for the time its vendor
 // named: its Retry-After or rate-limit reset headers, or the reset its
-// refusal gave (rateRest, Rest.By "retry-after" or "resets").
-func vendorTimed(c candidate, r Rest) bool {
+// refusal gave (rateRest, Rest.By "retry-after" or "resets"). A Codex
+// account that spends its resets by itself is no different: the held
+// refusal is a failure out of its allowance as one asked is, and autoReset
+// looks at its reset on it, so the reset is spent without asking ChatGPT
+// for the refusal again (TestCodexHeldAccountSpendsItsResetFirst). Left
+// unheld, a used-up account holding no reset, or waiting for its week's
+// renewal, was asked on every request and refused each time
+// (JasonLeeForOnly on Discord).
+func vendorTimed(r Rest) bool {
 	if r.there || r.Status != http.StatusTooManyRequests || r.By != "retry-after" && r.By != "resets" {
 		return false
 	}
-	switch r.Why {
-	case failRate:
-		return true
-	case failQuota, failCredit:
-		a := c.p.Account
-		return a == nil || !provider.AutoResetsWeek(a.Agent, a.User)
-	}
-	return false
+	return r.Why == failRate || r.Why == failQuota || r.Why == failCredit
 }
 
 // quotaStatus is a status a vendor says a key is out of its allowance with.
@@ -1988,8 +2081,9 @@ func restOf(id string) (Rest, bool) {
 }
 
 // quotaWords are how vendors say "out of quota" or "slow down" when their
-// status code doesn't: some answer 400 or 403 with it.
-var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
+// status code doesn't: some answer 400 or 403 with it. AStudio's spent
+// points (pointsSpent) too.
+var quotaWords = lazyre.New(`(?i)quota|insufficient|balance|credit|billing|` + pointsSpent + `|out of budget|budget (exceeded|exhausted)|exceeded|rate.?limit|usage.?limit|limit.?reached|(?:hit|reached) your .*limit|limit.{0,24}resets|too many requests|overloaded|余额|额度|欠费|限流|频率|频繁|速率|套餐|用量|上限`)
 
 // quotaSaid is whether an error's words, with no status to go by, say
 // out of quota or slow down: quotaWords, unless they say the conversation
@@ -2421,6 +2515,9 @@ func elsewhereWeighed(left []candidate, w []Weighed, c candidate) ([]candidate, 
 // that failed this way: the vendor was busy, out of quota or failing, or
 // this key or provider can't serve it — not the request itself at fault.
 func retryable(status int, body []byte) bool {
+	if bodyArrivalTimeout(status, body) {
+		return true
+	}
 	raw := body
 	// the words are matched decoded, too (#1669)
 	body = wordsOf(body)
@@ -2812,6 +2909,11 @@ const (
 	// lastRetries is how many times the last one left is tried again after
 	// a failure that passes — a busy vendor, a dropped connection.
 	lastRetries = 2
+	// overloadAsks: one request asks a model on one account its vendor
+	// said is overloaded (vendorOverloaded) at most this many times, the
+	// second once its rest is over (restOverload, noteBusy); then the
+	// next account is asked, or the agent is told
+	overloadAsks = 2
 	// rateRetries is as many for a rate limit, which takes longer to
 	// clear than a busy moment: pauses of 1, 2 and 4s, or what Retry-After
 	// says, under half a minute in all
@@ -2826,6 +2928,22 @@ var longestPause = 8 * time.Second
 // retryPause is the first pause before the last one left is tried again;
 // each pause after is twice the one before.
 var retryPause = time.Second
+
+// bodyArrivalTimeout is Command Code's upload timeout, whose request can
+// be sent again after a pause (#9146).
+func bodyArrivalTimeout(status int, body []byte) bool {
+	if status != http.StatusBadRequest {
+		return false
+	}
+	var e struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error.Code == "invalid_request" &&
+		e.Error.Message == "The request body did not arrive in time."
+}
 
 // passing says whether a failure is one that may be gone a moment later,
 // and how long to wait before trying the same one again, the again'th time.
@@ -2842,6 +2960,8 @@ func passing(status int, header http.Header, body []byte, again int) (time.Durat
 	switch {
 	case wait > longestPause:
 		return 0, false
+	case bodyArrivalTimeout(status, body):
+		return wait, again < lastRetries
 	case busyStatus(status):
 		if restrictedSaid(status, body) {
 			// an account its vendor restricted is out till the vendor
@@ -2997,11 +3117,11 @@ func roomy(cs []candidate, pl planned, from provider.Protocol, body []byte) (out
 	if len(windows) < 2 || least == 0 || len(body)/4 < least {
 		return cs, pl, nil, nil
 	}
-	req, err := parse(from, body)
-	if err != nil {
+	f := parsedOf(from, body, false, true)
+	if !f.ok {
 		return cs, pl, nil, nil
 	}
-	tokens := estimate(req)
+	tokens := f.tokens
 	var order []Weighed
 	parallel := len(pl.order) == len(cs)
 	for i, c := range cs {
@@ -3234,6 +3354,9 @@ type holdWriter struct {
 	// the agent's shape, was WorkBuddy's 400 11133 (wbModelState): the
 	// told body no longer has the code (writeVendorErrorFrom)
 	modelState bool
+	// arrivalError keeps an upload timeout's original code and message for
+	// retry classification before writeVendorErrorFrom adds context
+	arrivalError []byte
 	// budgeted says firstWait was cut to what was left of the walk's
 	// total time (groupBudget), so its running out is the budget's end,
 	// not this member being slow (#5113)
@@ -4141,6 +4264,9 @@ func (h *holdWriter) errBody() []byte {
 	if h.failure != 0 {
 		return []byte(h.failMsg)
 	}
+	if len(h.arrivalError) > 0 {
+		return h.arrivalError
+	}
 	return h.held.Bytes()
 }
 
@@ -4264,7 +4390,7 @@ func (h *holdWriter) handBack() bool {
 // times as Settings' RefusalRetries says, every one left when it is unset
 // (#248).
 func refusalAsksAgain(n int) bool {
-	retries := settings.Load().RefusalRetries
+	retries := settings.Shared().RefusalRetries
 	return retries == nil || *retries < 0 || n <= *retries
 }
 
@@ -4651,6 +4777,7 @@ const refusedStatus = http.StatusBadRequest
 var filterReasons = map[string]string{
 	"refusal":                  "refusal",
 	"content_filter":           "content_filter",
+	"content-filter":           "content_filter",
 	"content_policy_violation": "content_filter",
 	// Factory's usage policy check, a 403 whose code droid 0.245.0 tells
 	// apart from an account's 403 the same way (the Factory plugin keeps
@@ -4820,10 +4947,17 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 	if name == "" && len(data) == 0 {
 		return eventLead, 0, "" // a comment, a keep-alive
 	}
+	return eventOf(name, data)
+}
+
+// eventOf is streamEvent of an event already read: its name, "" for
+// none, and its data.
+func eventOf(name string, data []byte) (kind, status int, msg string) {
 	var v struct {
 		Type     string          `json:"type"`
 		Error    json.RawMessage `json:"error"`
 		Message  json.RawMessage `json:"message"` // a Responses error's; an Anthropic start's is the message
+		Code     json.RawMessage `json:"code"`    // a Responses error event's own
 		Response struct {
 			Error             json.RawMessage `json:"error"`
 			Status            string          `json:"status"`
@@ -4866,6 +5000,13 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 		var m string
 		if json.Unmarshal(v.Message, &m) == nil && m != "" {
 			msg += " " + m
+		}
+		if c := ""; !carries(raw) && json.Unmarshal(v.Code, &c) == nil && c != "" {
+			// Responses' own error event says its code beside its
+			// message, {"type":"error","code":"server_is_overloaded",…}:
+			// read with only the message, an overload whose words don't
+			// say so failed as a 502 (#9421)
+			msg = c + " " + msg
 		}
 		if said := namedStatusOf(raw); said != 0 {
 			// the error names its own status, and it is the one it fails
@@ -5156,6 +5297,9 @@ var magpieRefusedLine = lazyre.New(`(?:^|\n)magpie: [^\n]* refused this request 
 // not the request at fault, as another 400 is: another account or model
 // may answer it (#248).
 func policyRefusal(raw []byte) (string, bool) {
+	if said, ok := nimScreened(raw); ok {
+		return refusedNote("content_safety") + " — " + said, true
+	}
 	var e struct {
 		Code    any    `json:"code"`
 		Type    string `json:"type"`
@@ -5209,6 +5353,40 @@ func policyRefusal(raw []byte) (string, bool) {
 		// group ended at it). Its member's words go on, without its line.
 		msg, _, _ = strings.Cut(msg, magpieSays)
 		return note(m[1])
+	}
+	return "", false
+}
+
+// nimScreenedWords are NVIDIA NIM's whole message when its content safety
+// screening turns the request's input away, with HTTP 422: "input
+// rejected by content safety screening" (till on Discord, a speed group's
+// thinkingmachines/finkling-2-small member). The input is refused, not the
+// key: another member's model may answer it.
+var nimScreenedWords = lazyre.New(`(?i)^input rejected by content safety screening\.?$`)
+
+// nimScreened is NVIDIA NIM's screening refusal (nimScreenedWords) and its
+// words, read from the error's own message only: NVIDIA's problem+json
+// detail ({"type":"about:blank","title":…,"status":422,"detail":…}, as its
+// gateway answers), FastAPI's detail, an OpenAI error object's message or
+// a bare error string. Only that message, whole: a 422 with other words,
+// or a body that quotes them elsewhere (an input echo, an answer), is not
+// one.
+func nimScreened(raw []byte) (string, bool) {
+	if !gjson.ValidBytes(raw) {
+		return "", false
+	}
+	v := gjson.ParseBytes(raw)
+	if !v.IsObject() {
+		return "", false
+	}
+	for _, k := range []string{"detail", "message", "error.message", "error"} {
+		m := v.Get(k)
+		if m.Type != gjson.String {
+			continue
+		}
+		if said := strings.TrimSpace(m.String()); nimScreenedWords.MatchString(said) {
+			return said, true
+		}
 	}
 	return "", false
 }
@@ -5562,7 +5740,14 @@ func streamStatus(msg string) int {
 		return 400
 	case strings.Contains(l, "overloaded"):
 		return 529
-	case creditWords.MatchString(msg) && !strings.Contains(l, "rate"):
+	case demanded(wordsOf([]byte(msg))):
+		// the vendor too busy for anyone just now ("We're experiencing
+		// high demand right now … or upgrade to a monthly subscription"),
+		// as overloaded, never a 402 (煮酒 on Discord, 12-07)
+		return 529
+	case creditWords.Match(wordsOf([]byte(msg))) && !strings.Contains(l, "rate"):
+		// the words without a plugin's own (pluginGloss): AutoClaw's
+		// "credits route" is how the plugin checked the sign-in
 		return 402
 	case strings.Contains(l, "rate_limit"), strings.Contains(l, "rate limit"), strings.Contains(l, "too many"), quotaSaid(msg):
 		return 429

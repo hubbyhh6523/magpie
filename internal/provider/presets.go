@@ -211,10 +211,14 @@ var alibabaPlanModels = []string{"auto", "qwen4-max", "qwen4-max-preview", "qwen
 // speech on audio/tts/SpeechSynthesizer and transcription on
 // multimodal-generation. Its realtime model is on /api-ws/v1/realtime,
 // which /v1/realtime reaches (realtime.go). Qwen Cloud's plan also draws
-// with Qwen-Image 2.0.
+// with Qwen-Image 2.0. HappyWan (happywan, its all-reference video model:
+// text, image, video and audio references) is on the same video-synthesis
+// API in all four, per each plan's overview and video-generation guide
+// (read 12-09; Hank on Discord). Its faster happywan-prime is
+// pay-as-you-go only.
 var (
 	alibabaPlanDrawers      = []string{"qwen-image-3.0-pro", "wan2.7-image", "wan2.7-image-pro"}
-	alibabaPlanVideos       = []string{"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v"}
+	alibabaPlanVideos       = []string{"wan3.0-video", "happyhorse-1.1-t2v", "happyhorse-1.1-i2v", "happyhorse-1.1-r2v", "happywan"}
 	alibabaPlanSpeakers     = []string{"qwen-audio-3.0-tts-plus"}
 	alibabaPlanTranscribers = []string{"qwen-audio-3.0-asr-flash"}
 )
@@ -270,9 +274,13 @@ var presets = []PresetDef{
 	// requests carry fields of their own, so they are translated instead
 	// of passed through. A Muse Code plan's credential is "for use with
 	// Muse Code only" (docs/muse-code/subscriptions), so this is the
-	// pay-as-you-go key alone.
+	// pay-as-you-go key alone. Its /v1/models lists the text models
+	// alone, so Muse Image, drawn at /v1/images/generations
+	// (dev.meta.ai/docs/api-reference/images/create-image), is named
+	// here (#9153).
 	{ID: "meta", Name: "Meta Model API", Short: "Meta", Icon: "meta-color", Kind: KindVendor, Catalog: "meta",
 		Chat: "https://api.meta.ai/v1", Responses: "https://api.meta.ai/v1",
+		Drawers: []string{"muse-image-1.0"},
 		Website: "https://dev.meta.ai/docs", KeysURL: "https://dev.meta.ai"},
 	// Kimi's key pages and sites carry its referral (aff=magpie), as its
 	// partner card's do: Kimi sponsors magpie

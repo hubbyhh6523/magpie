@@ -1021,6 +1021,19 @@ fn in_strings(s: &str, found: Vec<Span>) -> Vec<Span> {
     }
     let mut out = Vec::new();
     for mut f in found {
+        // Go's sweep keeps an empty span strictly inside a string
+        // (strA < start == end < strB); one at the string's first byte
+        // or its closing quote is dropped, as the bare check below does.
+        if f.start == f.end {
+            let p = f.start;
+            if p > 0 && p < s.len() && inside[p - 1] != 0 && inside[p - 1] == inside[p] {
+                out.push(f);
+            } else if bare_value(s, f.start, f.end) {
+                f.bare = true;
+                out.push(f);
+            }
+            continue;
+        }
         let mut a = f.start;
         while a < f.end && inside[a] == 0 {
             a += 1;
@@ -1205,6 +1218,18 @@ mod tests {
         let (out, n, _) = mask("the Nightjar flies", &o);
         assert!(out.contains("{{TERM_"), "got {out}");
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn in_strings_empty_span() {
+        // {"a":"xyz"}: the string's interior is bytes 6..9.
+        let s = "{\"a\":\"xyz\"}";
+        let kept = in_strings(s, vec![Span::new(7, 7, "TERM", BY_RULE)]);
+        assert_eq!(kept.len(), 1, "strictly inside: kept");
+        for p in [6, 9] {
+            let kept = in_strings(s, vec![Span::new(p, p, "TERM", BY_RULE)]);
+            assert!(kept.is_empty(), "at {p}: dropped");
+        }
     }
 
     #[test]

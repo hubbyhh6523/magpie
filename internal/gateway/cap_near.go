@@ -109,6 +109,18 @@ func releaseOnce(s chan struct{}) func() {
 	return func() { once.Do(func() { <-s }) }
 }
 
+// readTold counts who's turns come back by back as in the reading just
+// read (lanes.readThrough), under the check that reads an account's usage
+// and then the turns in it (nearCapOf). Counted between the two, another
+// session's check paired the usage from before the read with the turns
+// it has, saw room that wasn't there, and let an eighth four-point turn
+// in at 88% of a 90% cap, to 92% (#9237).
+func (s *Server) readTold(who string, back int) {
+	s.nearCap.check.Lock()
+	defer s.nearCap.check.Unlock()
+	s.lanes.readThrough(who, back)
+}
+
 // nearCapOf says whether c's account is within nearCapPoints of a usage
 // cap set on it, by what is known of its usage at now and what is ahead
 // of it: added to its reading, what its turns not in the reading yet will
@@ -119,10 +131,11 @@ func (s *Server) nearCapOf(c candidate, now time.Time) (used, ahead float64, nea
 	if !ok {
 		return 0, 0, false
 	}
-	used, _ = al.For(c.model, now)
+	m := c.windowsModel()
+	used, _ = al.For(m, now)
 	out, _, turns := s.lanes.out(c.who())
 	ahead = s.turnSpend.ahead(c.who(), used, turns, s.lanes.inReading(c.who()), out)
-	return used, ahead, al.NearCap(c.model, caps, nearCapPoints+ahead, now)
+	return used, ahead, al.NearCap(m, caps, nearCapPoints+ahead, now)
 }
 
 // nearCapOf says whether c's account is within points of a usage cap set
@@ -130,10 +143,11 @@ func (s *Server) nearCapOf(c candidate, now time.Time) (used, ahead float64, nea
 // the model.
 func nearCapOf(c candidate, now time.Time, points float64) (float64, bool) {
 	al, caps, ok := capWatched(c)
-	if !ok || !al.NearCap(c.model, caps, points, now) {
+	m := c.windowsModel()
+	if !ok || !al.NearCap(m, caps, points, now) {
 		return 0, false
 	}
-	used, _ := al.For(c.model, now)
+	used, _ := al.For(m, now)
 	return used, true
 }
 
@@ -334,7 +348,7 @@ func (s *Server) nearCapHeld(c candidate, now time.Time) *capHold {
 	if turn+ahead <= 0 {
 		return nil
 	}
-	h := al.CapHeldWithin(c.model, caps, turn+ahead, now)
+	h := al.CapHeldWithin(c.windowsModel(), caps, turn+ahead, now)
 	if h == nil {
 		return nil
 	}

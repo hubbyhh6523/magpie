@@ -24,9 +24,11 @@
 //! UNCERTAIN: `shapes_entries` is sorted in `restore_shapes` and
 //! `outside_shapes` for determinism. `outside_shapes` is a conjunction of
 //! filters, and `shape_tail` is a pure `max` aggregation, so map order
-//! cannot change their results; `restore_shapes` could only differ where
-//! one stand-in's original value contained another stand-in, a case Go's
-//! own random map order already leaves nondeterministic.
+//! cannot change their results; `restore_shapes` follows Go's two passes
+//! (non-fold stand-ins replaced at once, then fold ones in turn) and
+//! could only differ where two stand-ins overlap in the text or a fold
+//! stand-in's value contained another, cases Go's own random map order
+//! already leaves nondeterministic.
 //! UNCERTAIN: `netip.ParseAddr`/`Addr.String` vs `std::net::IpAddr`:
 //! textual acceptance (e.g. scoped `%zone` addresses, which std rejects)
 //! and formatting can differ at the edges; `Unmap` is handled here via
@@ -242,45 +244,105 @@ where
 // (canonical). A key's made-up form is put back only as written: a key's
 // case is part of it.
 pub fn restore_shapes(s: &str, mut put: Option<&mut HashMap<String, usize>>) -> String {
-    let mut s = s.to_string();
-    let mut lower = String::new(); // s in small letters, made when first needed
-    let mut stale = true;
     // UNCERTAIN: sorted for determinism (see the header). Go's map order
-    // is random; no observable difference unless one value held another
-    // stand-in, which Go itself leaves unordered.
+    // is random; pass 1's simultaneous replacement can only differ where
+    // two stand-ins overlap in s, and pass 2 where one stand-in's value
+    // held another fold stand-in, cases Go itself leaves unordered.
     let mut entries = shapes_entries();
     entries.sort();
-    for (f, kind) in entries {
-        if !fold_stand_in(&kind) {
-            let n = s.matches(&f).count();
-            if n > 0 {
-                // Go: strings.ReplaceAll(s, f, values[f]); a missing value
-                // reads as "" there, as unwrap_or_default does here.
-                s = s.replace(&f, &values_read(&f).unwrap_or_default());
-                stale = true;
-                if let Some(put) = put.as_deref_mut() {
-                    *put.entry(f).or_insert(0) += n;
-                }
+    if entries.is_empty() || s.is_empty() {
+        return s.to_string();
+    }
+    // Pass 1: the non-fold stand-ins, replaced at once (Go's
+    // strings.NewReplacer): a value put back is not read again for
+    // another stand-in, as a sequential ReplaceAll of each would.
+    // Counts are of s as it came, as Go counts before replacing.
+    let mut has_fold = false;
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for (f, kind) in &entries {
+        if fold_stand_in(kind) {
+            has_fold = true;
+            continue;
+        }
+        if put.is_some() {
+            let n = s.matches(f.as_str()).count();
+            if n == 0 {
+                continue;
             }
+            if let Some(put) = put.as_deref_mut() {
+                *put.entry(f.clone()).or_insert(0) += n;
+            }
+        } else if !s.contains(f.as_str()) {
+            continue;
+        }
+        pairs.push((f.clone(), values_read(f).unwrap_or_default()));
+    }
+    let mut s = if pairs.is_empty() {
+        s.to_string()
+    } else {
+        replace_simultaneous(s, &pairs)
+    };
+    if !has_fold {
+        return s;
+    }
+    // Pass 2: case-folded stand-ins (USERNAME, IP), each in turn,
+    // recomputing lower_ascii only when one actually changed s.
+    let mut lower = String::new();
+    let mut stale = true;
+    for (f, kind) in &entries {
+        if !fold_stand_in(kind) {
             continue;
         }
         if stale {
             lower = lower_ascii(&s);
             stale = false;
         }
-        if !lower.contains(&f) {
+        if !lower.contains(f.as_str()) {
             continue;
         }
         let whole: Option<fn(&str, usize, usize) -> bool> =
             if kind == "IP" { Some(whole_addr) } else { None };
-        let v = values_read(&f).unwrap_or_default();
-        let out = replace_stand_in(&s, &lower, &f, &v, put.as_deref_mut(), whole);
+        let v = values_read(f).unwrap_or_default();
+        let out = replace_stand_in(&s, &lower, f, &v, put.as_deref_mut(), whole);
         if out != s {
             s = out;
             stale = true;
         }
     }
     s
+}
+
+/// Go's `strings.NewReplacer(pairs...).Replace(s)`: left to right, at
+/// each place the first pair that matches there wins, and what it puts
+/// there is not read again.
+fn replace_simultaneous(s: &str, pairs: &[(String, String)]) -> String {
+    let bytes = s.as_bytes();
+    let mut first = [false; 256];
+    for (f, _) in pairs {
+        if let Some(&c) = f.as_bytes().first() {
+            first[c as usize] = true;
+        }
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let mut matched = false;
+        if first[bytes[i] as usize] {
+            for (f, v) in pairs {
+                if !f.is_empty() && bytes[i..].starts_with(f.as_bytes()) {
+                    out.extend_from_slice(v.as_bytes());
+                    i += f.len();
+                    matched = true;
+                    break;
+                }
+            }
+        }
+        if !matched {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 // foldStandIn says a made-up key of kind is a stand-in of lowercase
@@ -617,4 +679,29 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn lower_ascii_bytes(b: &[u8]) -> Vec<u8> {
     b.iter().map(|c| c.to_ascii_lowercase()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn simultaneous_replace_does_not_cascade() {
+        // The first pair's value holds the second pair's stand-in; Go's
+        // NewReplacer does not read it again.
+        let pairs = vec![
+            ("fake-one".to_string(), "real fake-two".to_string()),
+            ("fake-two".to_string(), "real-two".to_string()),
+        ];
+        assert_eq!(
+            replace_simultaneous("fake-one fake-two", &pairs),
+            "real fake-two real-two"
+        );
+        // At one place the first matching pair wins.
+        let pairs = vec![
+            ("fake".to_string(), "short".to_string()),
+            ("fake-one".to_string(), "long".to_string()),
+        ];
+        assert_eq!(replace_simultaneous("fake-one", &pairs), "short-one");
+    }
 }

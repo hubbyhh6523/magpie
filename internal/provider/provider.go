@@ -28,7 +28,6 @@ import (
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lastgood"
-	"github.com/yetone/magpie/internal/lazyre"
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/settings"
@@ -236,7 +235,12 @@ type Provider struct {
 	// ThisDevice keeps the provider on this computer: sync never sends it
 	// out, and what another computer's sync brings neither replaces nor
 	// removes it. For a local model that exists only here (treydtw on X).
+	// A provider served on this computer's loopback is kept here without
+	// it, unless SyncLocal (OnThisDevice).
 	ThisDevice bool `json:"thisDevice,omitempty"`
+	// SyncLocal syncs a provider served on loopback all the same: the user
+	// turned Only on this device off for it (OnThisDevice).
+	SyncLocal bool `json:"syncLocal,omitempty"`
 
 	// MaxConcurrency is how many requests may be out at the vendor at once
 	// on each of its keys or accounts (Discord, Lemon: a Codex account is
@@ -486,10 +490,11 @@ type Provider struct {
 	// Discord): SocketAuto tries it and falls back to HTTP, and leaves the
 	// host to HTTP for a while once it refuses the handshake, as
 	// chatgpt.com is; SocketOn tries it every time and falls back without
-	// that; SocketOff is HTTP alone. "", the default, is auto on OpenAI's
-	// own API and HTTP alone elsewhere (SocketMode). Only a provider of a
-	// key with a Responses URL takes it (TakesSocket). Set with `magpie
-	// provider set <id> socket=`.
+	// that; SocketOff is HTTP alone. "", the default, is auto for ChatGPT
+	// and a key's provider at an https Responses URL, HTTP alone elsewhere
+	// (SocketMode). ChatGPT and a provider of a key with a Responses URL
+	// take it (TakesSocket), and a Copilot account takes off (#9074). Set
+	// with `magpie provider set <id> socket=`.
 	Socket string `json:"socket,omitempty"`
 
 	// NativeCompaction has Codex's compaction_trigger go to the provider
@@ -596,12 +601,16 @@ type Provider struct {
 	// TakesResolve is; a plugin's requests are made by its host, which has
 	// no way to be told. See netproxy.WithResolve and CheckResolve.
 	Resolve map[string][]string `json:"resolve,omitempty"`
-	// Addresses are a Remote magpie's other addresses: the same
-	// computer's magpie reached another way (evjohnicu on X: at home its
-	// LAN address, from outside through Tailscale or EasyTier). A request
-	// goes to the one that last answered first, and to the next when it
-	// takes no connection; an answer, a refusal too, is the remote's own.
-	// Each is a root as the base URL is (remoteMagpieEndpoints). See
+	// Addresses are the provider's other addresses: a Remote magpie's,
+	// the same computer's magpie reached another way (evjohnicu on X: at
+	// home its LAN address, from outside through Tailscale or EasyTier),
+	// and those of one the user added with a base URL of their own, its
+	// backup base URLs (acezan on Discord). A request goes to the one that
+	// last answered first, and to the next when it takes no connection; an
+	// answer, a refusal or a 5xx too, is the provider's own. A Remote
+	// magpie's are each a root as the base URL is (remoteMagpieEndpoints);
+	// a custom provider's are kept as typed and mapped onto its URLs when
+	// asked (customRoots). Taken where TakesAddresses is. See
 	// netproxy.WithFailover.
 	Addresses []string `json:"addresses,omitempty"`
 
@@ -868,6 +877,15 @@ type Provider struct {
 	// magpie's, /v1/models' ?kind=video) and of Automatic's choice. A
 	// request that names one still makes its video.
 	HiddenVideomakers []string `json:"hiddenVideomakers,omitempty"`
+	// HiddenAPIModels are its embedding, rerank, speech-to-text and
+	// text-to-speech models unticked in its editor, as HiddenDrawers are
+	// its image models (南京最清纯 on Discord: Qwen (China)'s embedding
+	// models looked unticked and couldn't be ticked): left out of what
+	// lists them to pick from (/v1/models' ?kind=embedding, rerank,
+	// speech and transcription, another magpie's, Settings › Models ›
+	// Speech) and of Speech's Automatic. A request that names one is
+	// still served. One list for the four kinds: a model id is of one.
+	HiddenAPIModels []string `json:"hiddenApiModels,omitempty"`
 	// Off switches the provider off without removing it: its keys and
 	// settings stay, but agents aren't given its models, no request,
 	// routing group or fallback goes to it, and its balance isn't asked,
@@ -1242,6 +1260,7 @@ func (p Provider) clone() Provider {
 	p.Addresses = slices.Clone(p.Addresses)
 	p.HiddenDrawers = slices.Clone(p.HiddenDrawers)
 	p.HiddenVideomakers = slices.Clone(p.HiddenVideomakers)
+	p.HiddenAPIModels = slices.Clone(p.HiddenAPIModels)
 	if p.Resolve != nil {
 		m := make(map[string][]string, len(p.Resolve))
 		for k, v := range p.Resolve {
@@ -1383,6 +1402,8 @@ func accountSettings(a, pk Provider) Provider {
 	a.SwitchOnly, a.RestartApp, a.AutoSwitch, a.AutoSwitchSet = pk.SwitchOnly, pk.RestartApp, pk.AutoSwitch, pk.AutoSwitchSet
 	a.Sink, a.NoModels, a.BestInFamily, a.FreeOnly = pk.Sink, pk.NoModels, pk.BestInFamily, pk.FreeOnly
 	a.NativeCompaction = pk.NativeCompaction
+	// ChatGPT's socket=, and a Copilot account's socket=off (#9074)
+	a.Socket = pk.Socket
 	a.PromptAsWritten = pk.PromptAsWritten
 	// a deferred tool a tool search loaded goes where it was loaded, set
 	// with `magpie provider set <id> additional-tools=on` (#2660, #4738)
@@ -1427,6 +1448,7 @@ func accountSettings(a, pk Provider) Provider {
 	// the image models unticked in its editor (HiddenDrawers)
 	a.HiddenDrawers = pk.HiddenDrawers
 	a.HiddenVideomakers = pk.HiddenVideomakers
+	a.HiddenAPIModels = pk.HiddenAPIModels
 	// and the headers of its replies passed on (#4145)
 	a.ReplyHeaders = pk.ReplyHeaders
 	// and the headers of the agent's requests passed on
@@ -1518,11 +1540,76 @@ func readElsewhere() string {
 	return fmt.Sprintf("\n  this magpie reads its files from %s, as XDG_CONFIG_HOME says; the app opened from the Dock or Start menu keeps them in %s. Run it with XDG_CONFIG_HOME unset (env -u XDG_CONFIG_HOME magpie …) to use those", appdir.Config(), def)
 }
 
-var idRe = lazyre.New(`[^a-z0-9]+`)
-
 // Slug derives an id from a name: "My Relay" → "my-relay".
 func Slug(name string) string {
-	return strings.Trim(idRe.ReplaceAllString(strings.ToLower(name), "-"), "-")
+	// Fast check: already a canonical lowercase [a-z0-9-] slug with no
+	// leading, trailing, or consecutive '-'.
+	n := len(name)
+	if n == 0 {
+		return ""
+	}
+	nonASCII := false
+	clean := name[0] != '-' && name[n-1] != '-'
+	prevDash := false
+	for i := range n {
+		c := name[i]
+		if c >= 0x80 {
+			nonASCII = true
+			clean = false
+			break
+		}
+		if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+			prevDash = false
+		} else if c == '-' && !prevDash {
+			prevDash = true
+		} else {
+			clean = false
+		}
+	}
+	if clean {
+		return name
+	}
+	var stack [64]byte
+	var b []byte
+	if !nonASCII {
+		if n <= len(stack) {
+			b = stack[:0]
+		} else {
+			b = make([]byte, 0, n)
+		}
+		pending := false
+		for i := range n {
+			c := name[i]
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if ('a' <= c && c <= 'z') || ('0' <= c && c <= '9') {
+				if pending {
+					b = append(b, '-')
+					pending = false
+				}
+				b = append(b, c)
+			} else if len(b) > 0 {
+				pending = true
+			}
+		}
+		return string(b)
+	}
+	low := strings.ToLower(name)
+	b = make([]byte, 0, len(low))
+	pending := false
+	for _, r := range low {
+		if ('a' <= r && r <= 'z') || ('0' <= r && r <= '9') {
+			if pending {
+				b = append(b, '-')
+				pending = false
+			}
+			b = append(b, byte(r))
+		} else if len(b) > 0 {
+			pending = true
+		}
+	}
+	return string(b)
 }
 
 // Save adds or replaces a provider.
@@ -1964,6 +2051,9 @@ func AddCopy(p Provider, from string) (string, error) {
 	if p.HiddenVideomakers == nil {
 		p.HiddenVideomakers = slices.Clone(src.HiddenVideomakers)
 	}
+	if p.HiddenAPIModels == nil {
+		p.HiddenAPIModels = slices.Clone(src.HiddenAPIModels)
+	}
 	p.Searches = p.Searches || src.Searches
 	p.Unredacted = p.Unredacted || src.Unredacted
 	p.NoStandIn = p.NoStandIn || src.NoStandIn
@@ -2033,7 +2123,7 @@ func freeName(name string) string {
 var accountIDs = []string{"antigravity", "claude", "codex", CommandCodePlanID, "copilot", "cursor", "devin", "factory", "gemini", "grok", "kiro", MiMoID, ChatGPTAPIID, "qoder", QoderCNID, "workbuddy", WorkBuddyAIID, "zcode", "zed"}
 
 func stored(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return true
 		}
@@ -2042,7 +2132,7 @@ func stored(id string) bool {
 }
 
 func hiddenAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Hidden
 		}
@@ -2051,7 +2141,7 @@ func hiddenAccount(id string) bool {
 }
 
 func quietAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Quiet
 		}
@@ -2060,7 +2150,7 @@ func quietAccount(id string) bool {
 }
 
 func tuckedAccount(id string) bool {
-	for _, p := range load().Providers {
+	for _, p := range storedFile().Providers {
 		if p.ID == id {
 			return p.Tucked
 		}
@@ -2402,6 +2492,9 @@ func normalize(p Provider) Provider {
 	// a pick whose URL is gone (cleared from the CLI) is no pick
 	if p.BaseAPI != "" && p.baseOf(p.BaseAPI) == "" {
 		p.BaseAPI = ""
+	}
+	if !p.IsRemoteMagpie() {
+		p.customAddresses() // against its base URL as written above
 	}
 	p.Models = cleanList(p.Models)
 	if p.ID == "devin" {

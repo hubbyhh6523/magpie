@@ -509,8 +509,8 @@ pub const SENT_KNOWN: u8 = 2;
 
 #[derive(Default)]
 struct SentMemo {
-    cur: Option<HashMap<[u8; 32], Vec<Span>>>,
-    old: Option<HashMap<[u8; 32], Vec<Span>>>,
+    cur: Option<HashMap<[u8; 16], Vec<Span>>>,
+    old: Option<HashMap<[u8; 16], Vec<Span>>>,
 }
 
 static SENT_MEMO: LazyLock<Mutex<SentMemo>> = LazyLock::new(|| Mutex::new(SentMemo::default()));
@@ -625,7 +625,9 @@ fn push_part(out: &mut Vec<u8>, part: &str) {
     out.push(0);
 }
 
-fn sent_key(what: u8, s: &str, o: &Options) -> [u8; 32] {
+/// Go's `sentKey`: the first half of the text's keyed hash (128 bits keep
+/// the texts remembered apart as well as 256 do).
+fn sent_key(what: u8, s: &str, o: &Options) -> [u8; 16] {
     let mut input = Vec::new();
     // Exact fmt.Fprintf input: "%d\0%q\0%t\0%t\0".
     push_part(&mut input, &what.to_string());
@@ -648,7 +650,8 @@ fn sent_key(what: u8, s: &str, o: &Options) -> [u8; 32] {
     // "%s\0", followed by the original text without another separator.
     push_part(&mut input, &kinds.join(","));
     input.extend_from_slice(s.as_bytes());
-    hmac_sha256(&key(), &input)
+    let h = hmac_sha256(&key(), &input);
+    h[..16].try_into().expect("16-byte sent key")
 }
 
 /// The spans produced by `find` (model_spans or known_spans, according to
@@ -695,16 +698,22 @@ where
         return sp;
     }
     let sp = find();
-    let mut memo = SENT_MEMO.lock().unwrap_or_else(|e| e.into_inner());
-    sent_add(&mut memo, k, sp.clone());
-    sent_changed(); // a text new to the file, written for the next start
-    drop(memo);
+    // Go's sentPlaces: a span the memo can't keep (a place past 4 GB, or
+    // start past end) leaves the text unremembered.
+    if sp
+        .iter()
+        .all(|x| x.start <= x.end && x.end <= u32::MAX as usize)
+    {
+        let mut memo = SENT_MEMO.lock().unwrap_or_else(|e| e.into_inner());
+        sent_add(&mut memo, k, sp.clone());
+        sent_changed(); // a text new to the file, written for the next start
+    }
     sp
 }
 
 /// Add to the current generation with SENT_MEMO held. When the newer map is
 /// full, it becomes the older one.
-fn sent_add(memo: &mut SentMemo, k: [u8; 32], sp: Vec<Span>) {
+fn sent_add(memo: &mut SentMemo, k: [u8; 16], sp: Vec<Span>) {
     if memo.cur.is_none()
         || memo
             .cur
@@ -785,7 +794,7 @@ fn by_static(s: &str) -> &'static str {
     }
 }
 
-fn dump_gen(m: &Option<HashMap<[u8; 32], Vec<Span>>>) -> serde_json::Value {
+fn dump_gen(m: &Option<HashMap<[u8; 16], Vec<Span>>>) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     if let Some(m) = m {
         for (k, sp) in m {
@@ -805,16 +814,16 @@ fn dump_gen(m: &Option<HashMap<[u8; 32], Vec<Span>>>) -> serde_json::Value {
     serde_json::Value::Object(obj)
 }
 
-fn parse_gen(node: &serde_json::Value) -> Option<HashMap<[u8; 32], Vec<Span>>> {
+fn parse_gen(node: &serde_json::Value) -> Option<HashMap<[u8; 16], Vec<Span>>> {
     let obj = node.as_object()?;
     let mut m = HashMap::new();
     for (hex, arr) in obj {
-        if hex.len() != 64 {
+        if hex.len() != 32 {
             continue;
         }
-        let mut k = [0u8; 32];
+        let mut k = [0u8; 16];
         let mut ok = true;
-        for i in 0..32 {
+        for i in 0..16 {
             match u8::from_str_radix(&hex[2 * i..2 * i + 2], 16) {
                 Ok(b) => k[i] = b,
                 Err(_) => {
@@ -859,4 +868,59 @@ pub fn import_sent(v: &serde_json::Value) {
     let mut memo = SENT_MEMO.lock().unwrap_or_else(|e| e.into_inner());
     memo.cur = cur;
     memo.old = old;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sent_hex_is_32_chars() {
+        let mut m: HashMap<[u8; 16], Vec<Span>> = HashMap::new();
+        m.insert(
+            [0xabu8; 16],
+            vec![Span {
+                start: 1,
+                end: 4,
+                kind: "EMAIL".to_string(),
+                by: crate::engine::BY_KNOWN,
+                score: 0.0,
+                bare: false,
+            }],
+        );
+        let dumped = dump_gen(&Some(m));
+        let obj = dumped.as_object().unwrap();
+        assert_eq!(obj.keys().collect::<Vec<_>>(), [&"ab".repeat(16)]);
+        let parsed = parse_gen(&dumped).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[&[0xabu8; 16]][0].kind, "EMAIL");
+        // A 64-char key of the old 32-byte form is not read.
+        let old = serde_json::json!({ "ab".repeat(32): [] });
+        assert!(parse_gen(&old).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sent_spans_does_not_remember_an_unkeepable_span() {
+        let o = Options {
+            secrets: true,
+            route: "test-unkeepable-span".to_string(),
+            ..Default::default()
+        };
+        let calls = std::cell::Cell::new(0);
+        for _ in 0..2 {
+            let sp = sent_spans(SENT_KNOWN, "a text long enough", &o, || {
+                calls.set(calls.get() + 1);
+                vec![Span {
+                    start: 5,
+                    end: 2,
+                    kind: "EMAIL".to_string(),
+                    by: crate::engine::BY_KNOWN,
+                    score: 0.0,
+                    bare: false,
+                }]
+            });
+            assert_eq!(sp.len(), 1);
+        }
+        assert_eq!(calls.get(), 2, "an unkeepable span was remembered");
+    }
 }

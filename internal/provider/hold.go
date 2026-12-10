@@ -76,16 +76,7 @@ func heldFreshLocked(look bool) {
 var environSeed = maphash.MakeSeed()
 
 // environSum is a hash of this process's environment: the folders every
-// file and account is read from are named by it.
-func environSum() uint64 {
-	var h maphash.Hash
-	h.SetSeed(environSeed)
-	for _, kv := range os.Environ() {
-		h.WriteString(kv)
-		h.WriteByte(0)
-	}
-	return h.Sum64()
-}
+// file and account is read from are named by it (environ_*.go).
 
 type heldValue struct {
 	v  any
@@ -558,7 +549,7 @@ func heldFrom[T any](key string, entries []Entry, build func([]Entry) T) T {
 // heldSettings is the settings, read once while a request holds the
 // catalog: a look at the agents asks them for every model of every agent.
 // Only for reading — what it gives is shared by the request's look-ups.
-func heldSettings() settings.Settings { return heldOf("settings", settings.Load) }
+func heldSettings() settings.Settings { return heldOf("settings", settings.Shared) }
 
 // HeldSettings is the settings as heldSettings reads them, for a look
 // outside the package made many times in one request.

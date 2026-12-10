@@ -69,7 +69,7 @@ async function downloadArchive(name, b) {
   const q = `date=${encodeURIComponent(date)}&id=${encodeURIComponent(aid)}`;
   if (web) {
     const a = el("a");
-    a.href = "/api/archive/file?" + q;
+    a.href = "api/archive/file?" + q;
     a.download = "";
     a.click();
     return;
@@ -741,6 +741,8 @@ function balanceRepeated(q, ws = q.windows) {
   const n = Number(m[2].replace(/,/g, "") + "." + (m[3] || 0)), near = 0.5 / 10 ** (m[3]?.length || 0) + 1e-9;
   const cur = SIGN_UNIT[(m[1] + m[4]).trim()], money = Object.values(SIGN_UNIT);
   return (ws || []).some((w) => {
+    // requests left are never money (OpenRouter's free models, #4599)
+    if (cur && w.unit === "requests") return false;
     const left = w.balance ?? (w.limit > 0 && !w.text && !w.unlimited ? w.limit - (w.amount || 0) : NaN);
     return Math.abs(left - n) <= near && (!cur || !money.includes(w.unit) || w.unit === cur);
   });
@@ -1218,7 +1220,7 @@ function usageSum(groups) {
       if (typeof v === "number") s[k] = (s[k] || 0) + v;
       else if (k === "own" && v) s.own = add(s.own || {}, v);
       // the speeds' histograms too: Other's speed is the median of all its
-      // replies, as the speed ranking's Other is (#8806)
+      // replies, not of their medians (#8806)
       else if (k === "rates" && v) s.rates = ledRatesPlus(s.rates, v);
     }
     return s;
@@ -1863,12 +1865,16 @@ function fromName(q) {
 // folded with the card; then the card's provider's cost, calls and tokens
 // through magpie in the period, once the period is read
 function drawBound(card, first, part) {
+  if (first.remote) {
+    card.classList.add("subscription-remote");
+    card.style.setProperty("--remote-providers", first.bound.length);
+  }
   for (const subs of first.bound) {
     const q = subs[0];
     const box = card.appendChild(el("div", "subscription-acct subscription-bound"));
     box.dataset.bound = q.provider;
     const head = el("div", "subscription-account");
-    head.append(icon(q.icon), el("b", "", first.remote ? fromName(q) : quotaName(q)));
+    head.append(first.remote ? remoteUsageHandle(q, box, card) : icon(q.icon), el("b", "", first.remote ? fromName(q) : quotaName(q)));
     if (!q.user && (q.plan || q.until)) head.append(planSpan(q));
     box.append(head);
     for (const s of subs) part(s, subs, box, !!card.dataset.folded || !usageAcctOpen(s, subs));
@@ -1879,6 +1885,76 @@ function drawBound(card, first, part) {
   const row = spendRow({ provider: first.provider, spend: usage.providers?.find((g) => g.id === first.provider) || { calls: 0 } });
   row.title = t("Calls through magpie in this period");
   card.append(row);
+}
+// remoteUsageHandle: a provider's logo on a remote's card is its handle,
+// as a card's is (usageHandle): it moves among that remote's providers
+// only, the card's heading staying where it is
+const remoteUsageBoxes = (card) => [...card.querySelectorAll(":scope > .subscription-bound")];
+function remoteUsageHandle(q, box, card) {
+  const b = el("button", "ag-handle us-handle");
+  b.type = "button";
+  b.setAttribute("aria-label", t("Arrange {agent}", { agent: fromName(q) }));
+  b.title = t("Drag to reorder · Alt+arrow keys to move");
+  b.append(icon(q.icon));
+  const focus = () => $(`#subscriptionUsage [data-bound="${CSS.escape(q.provider)}"] .us-handle`)?.focus(NO_SCROLL);
+  b.onkeydown = (e) => {
+    const step = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.key];
+    if (!e.altKey || !step || usageArranging) return;
+    e.preventDefault();
+    const keys = remoteUsageBoxes(card).map((c) => c.dataset.bound);
+    const saved = moveRemoteUsage(keys, q.provider, keys.indexOf(q.provider) + step);
+    // drawn anew, and again should the save fail: the keyboard stays here
+    focus();
+    saved.then(() => { if (document.activeElement === document.body) focus(); });
+  };
+  b.onpointerdown = (e) => {
+    if (usageArranging) return;
+    const boxes = remoteUsageBoxes(card), keys = boxes.map((c) => c.dataset.bound);
+    const gap = parseFloat(getComputedStyle(card).rowGap) || 0;
+    usageArranging = dragCards(e, b, box, card, boxes, (to) => moveRemoteUsage(keys, q.provider, to), () => {
+      usageArranging = false;
+      if (usageRenderPending) { usageRenderPending = false; renderQuotas(); }
+    }, (rects) => remoteUsageLayout(rects, gap));
+    if (usageArranging) unpin($("#view-usage"));
+  };
+  return b;
+}
+// remoteUsageLayout: dragCards' layout for a remote's providers, a grid
+// row as tall as its tallest box in the order tried
+function remoteUsageLayout(rects, gap) {
+  const left = [...new Set(rects.map((r) => r.left))];
+  return (order) => {
+    const at = [];
+    let top = rects[0].top;
+    for (let i = 0; i < order.length; i += left.length) {
+      const row = order.slice(i, i + left.length);
+      row.forEach((k, col) => { at[k] = { left: left[col], top }; });
+      top += Math.max(...row.map((k) => rects[k].height)) + gap;
+    }
+    return at;
+  };
+}
+// moveRemoteUsage is moveUsage for a remote's providers: saved after the
+// cards on the page, so the remote's card keeps its place (byUsageOrder),
+// what isn't on the page after them. Put back if the save fails.
+async function moveRemoteUsage(keys, key, to) {
+  const from = keys.indexOf(key);
+  if (from < 0 || to < 0 || to >= keys.length || from === to) return;
+  keys = [...keys];
+  keys.splice(to, 0, ...keys.splice(from, 1));
+  const prev = state.settings.usageOrder || [], shown = [...usageKeys(), ...keys];
+  const order = [...shown, ...prev.filter((k) => !shown.includes(k))];
+  state.settings = { ...state.settings, usageOrder: order };
+  unpin($("#view-usage"));
+  renderQuotas();
+  try {
+    const s = await api("usage/arrange", { order });
+    state.settings = { ...state.settings, usageOrder: s.usageOrder || [] };
+  } catch (e) {
+    state.settings = { ...state.settings, usageOrder: prev };
+    renderQuotas();
+    statusErr(e);
+  }
 }
 // A card's quota rows can be hidden one by one (wangshaowei39 on X:
 // Antigravity's Claude & GPT rows unwanted), by provider and row group, a
@@ -2012,7 +2088,7 @@ function quotaCardMenu(target, card, subs, from) {
   while (part && !part.classList.contains("subscription-account") && !part.classList.contains("subscription-head")) part = part.previousElementSibling;
   const who = part?.classList.contains("subscription-account") && subs.find((q) => trayCardID(q) === part.dataset.card);
   const of = who ? [who] : subs;
-  const anchor = from || card.querySelector(".us-handle") || card.querySelector(".subscription-head");
+  const anchor = from || card.querySelector(":scope > .subscription-head .us-handle") || card.querySelector(".subscription-head");
   const again = agentMenu?.anchor === anchor;
   closeAgentMenu();
   if (again) return;
@@ -4700,7 +4776,7 @@ function renderLedger() {
     // in a browser the file comes to it; in the app it goes to Downloads
     if (web) {
       const a = el("a");
-      a.href = "/api/usage/requests.csv?" + ledParams();
+      a.href = "api/usage/requests.csv?" + ledParams();
       a.download = "";
       a.click();
       return;

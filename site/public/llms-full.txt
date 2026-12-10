@@ -2349,6 +2349,7 @@ If OpenRouter says a model isn’t served on the endpoint magpie chose, magpie b
 - **Cost..** The Usage tab prices each call with OpenRouter’s prices from models.dev, or the model maker’s list price when the catalog has none. A model listed at $0, such as one ending in `:free`, shows free beside it in magpie’s pickers.
 - **Which provider answered..** OpenRouter names the provider that served each reply. magpie keeps it, and the call’s details in the Usage tab show it as Upstream provider.
 - **Credits..** The OpenRouter row shows what is left of the credits purchased, in dollars: total credits purchased less total usage, read from `/api/v1/credits`. OpenRouter’s API doesn’t report grants, so credits granted to the account aren’t in the figure, and the card says so. It’s the whole account’s figure, so each key of one account shows the same.
+- **Free models a day..** Beside the balance, a Free models window counts the requests made today to models whose id ends in `:free` against the account’s daily limit (50 a day, 1,000 once 10 credits have been bought), read from `/api/v1/key`. It starts again at 00:00 UTC. When OpenRouter doesn’t answer, the balance is shown without it.
 
 ## Several keys and free models
 
@@ -2404,7 +2405,7 @@ OpenRouter’s free models take 20 requests a minute. Set `magpie provider rpm o
 
 ### Does magpie show my OpenRouter credits?
 
-Yes. magpie reads OpenRouter’s credits endpoint and shows what is left of the credits purchased, in dollars: total credits purchased less total usage. OpenRouter’s API doesn’t report grants, so they aren’t included. The figure is for the whole account, so every key of one account shows the same.
+Yes. magpie reads OpenRouter’s credits endpoint and shows what is left of the credits purchased, in dollars: total credits purchased less total usage. OpenRouter’s API doesn’t report grants, so they aren’t included. The figure is for the whole account, so every key of one account shows the same. Beside it, the free models’ requests used today are shown against the daily limit, which starts again at 00:00 UTC.
 
 ### Why does magpie fetch OpenRouter’s model list from /api/v1?
 
@@ -9390,10 +9391,11 @@ magpie usage                      # the last 30 days: tokens and cost per agent,
 magpie usage today                # or 7d, 30d, all
 magpie usage --last 24h           # a window ending now (90m, 1.5 days…)
 magpie usage --csv 7d             # every request as CSV
-magpie usage --csv --account  30d
+magpie usage --csv --account <name> 30d
+magpie usage --csv --provider <id> 30d
 ```
 
-`--last` and `--days` count a window ending now, not from a midnight. Each CSV row is one request: the model asked for, sent and served, tokens, cost, time, status and account.
+`--last` and `--days` count a window ending now, not from a midnight. `--account` and `--provider` keep one account's or one provider's calls. Each CSV row is one request: the model asked for, sent and served, tokens, cost, time, status and account.
 
 ## What each session cost
 
@@ -9876,7 +9878,7 @@ Vercel's `/v1/models` says each row's type, and magpie sorts by it:
 ## Notes
 
 - Vercel AI Gateway is a relay: put it in a routing group beside OpenRouter or a maker's own account, and when one fails the group's next member answers.
-- Vercel's billing and credit are in the Vercel dashboard; magpie's Usage records each request's tokens.
+- The Vercel row shows the team's AI Gateway credits left, in dollars, read from `/v1/credits` with the key, and the Token Pass credit left beside it when the team has a pass (the balance doesn't include it). It's the team's figure, so every key of one team shows the same. magpie's Usage records each request's tokens.
 
 ## FAQ
 
@@ -10855,7 +10857,9 @@ magpie gateway-key add remote-box
 magpie gateway-key memory <id> on
 ```
 
-While magpie is shared, that agent uses `http://<this computer>:3425/mcp/magpie/memory` with `Authorization: Bearer <key>`, or finds `magpie-memory` in the MCP router. What it saves goes into every agent’s instructions here, so no other key gets it: not the sharing key, a read-only, issued or short-lived key, nor a web page, with the key or without.
+While magpie is shared, that agent uses `http://<this computer>:3425/mcp/magpie/memory` with `Authorization: Bearer <key>`, or finds `magpie-memory` in the MCP router. What it saves goes into every agent’s instructions here, so no other key gets it: not the sharing key, a read-only, issued or short-lived key, nor a web page, with the key or without. In the app, the sharing key’s Advanced shows Magpie Memory turned off and says why.
+
+Through the MCP router, the same key is also given the Library’s skills (`get_skill`), even when it is held to some models, accounts or a spend limit, as long as it isn’t held to some MCP servers. See [Skills on other computers](https://usemagpie.ai/docs/docker#skills). At `127.0.0.1` there is no `get_skill`: an agent there is on this computer, and the Library puts the skills in its own folder.
 
 The Library’s other MCP servers through the MCP router: a key with a model, account or spend limit isn’t given the ones that run as programs on the shared computer. See [From another computer](https://usemagpie.ai/docs/mcp-router#away).
 
@@ -10979,7 +10983,7 @@ An app on the host or another machine reaches the [MCP router](https://usemagpie
 
 ## Skills on other computers
 
-An agent on a computer with no magpie of its own gets the Library’s skills from the container in two ways. Both need a gateway key with no model, account, spend or MCP limit (a key for MCP servers only is fine); a key with such a limit is told it gets none (the pull below stops at `curl: (22) … 403`; at `401`, the key isn’t one of that magpie’s).
+An agent on a computer with no magpie of its own gets the Library’s skills from the container in two ways. Both need a gateway key with no MCP limit, and either no model, account or spend limit (a key for MCP servers only is fine) or [Magpie Memory](https://usemagpie.ai/docs/remote#memory) allowed from any computer, which marks the key as yours; any other key is told it gets none and how to get them (the pull below stops at `curl: (22) … 403`; at `401`, the key isn’t one of that magpie’s).
 
 **Through the MCP router.** An agent connected to the [MCP router](https://usemagpie.ai/docs/mcp-router) is told the skills in its instructions and given a `get_skill` tool, which gives a skill’s `SKILL.md` and each of its files. Nothing is installed on that computer. At `/mcp/magpie/hub/claude` it gets the skills ticked for Claude Code and those ticked for no agent, which in a container is every skill.
 
@@ -11333,11 +11337,11 @@ Requests go straight through when the vendor speaks your API, and are translated
 
 ### The key names your app
 
-On this machine the gateway takes any key. Send `magpie-<your-app-id>` (`Authorization: Bearer magpie-acme`, or `x-api-key`) and every call is counted as `acme` in Usage, the Requests log and the routing rules that match on agents. Without it, magpie counts the call by the first word of your `User-Agent` (`Acme/1.4 (darwin)` is `Acme`); an SDK’s own User-Agent (`OpenAI/JS …`, `ai-sdk/…`) would count it as that SDK. From another computer (Settings → Share on local network) the key must be one of the user’s gateway keys, and the User-Agent names your app.
+On this machine the gateway takes any key. Send `magpie-<your-app-id>` (`Authorization: Bearer magpie-acme`, or `x-api-key`) and every call is counted as `acme` in Usage, the Requests log and the routing rules that match on agents. Without it, magpie counts the call by the first word of your `User-Agent` (`Acme/1.4 (darwin)` is `Acme`); an SDK’s own User-Agent (`OpenAI/JS …`, `ai-sdk/…`) would count it as that SDK. With an SDK’s User-Agent or none, a gateway key the user made names the call by its own name (a key named `Home Assistant` counts as `Home-Assistant`); an Electron app is counted by the name its User-Agent gives before Chrome’s, and a web page by its site. From another computer (Settings → Share on local network) the key must be one of the user’s gateway keys, and the User-Agent, or else the key’s name, names your app.
 
 ### Models
 
-`GET /v1/models` lists what the user has turned on: `id` (`provider/model`, or a routing group’s name, sent as it is), `display_name`, `owned_by` (the provider), `reasoning` and `supported_reasoning_levels` (`[{"effort":"low"},…]`, and the same as plain names in `reasoning_levels`), `context_window` and `max_output_tokens` when known, and `modalities` when magpie knows whether it takes images. List them from there rather than shipping a list: the user adds and removes providers in magpie. Reasoning is asked in your API’s own field (`reasoning_effort`, `reasoning.effort`, Anthropic’s `thinking` or `output_config.effort`). `?format=text` gives the ids one a line. The list holds chat models alone: ask for image, video, embedding and rerank models with `?kind=image,video,embedding,rerank` (or `?kind=all`). Each is marked `"kind": "image"`, `"video"`, `"embedding"` or `"rerank"` and goes to `/v1/images/generations`, `/v1/videos`, `/v1/embeddings` or `/v1/rerank`, not a chat route. Cherry Studio, which can’t ask and tells an image or embedding model from a chat one by its id, is listed every kind.
+`GET /v1/models` lists what the user has turned on: `id` (`provider/model`, or a routing group’s name, sent as it is), `display_name`, `owned_by` (the provider), `reasoning` and `supported_reasoning_levels` (`[{"effort":"low"},…]`, and the same as plain names in `reasoning_levels`), `context_window` and `max_output_tokens` when known, and `modalities` when magpie knows whether it takes images. List them from there rather than shipping a list: the user adds and removes providers in magpie. Reasoning is asked in your API’s own field (`reasoning_effort`, `reasoning.effort`, Anthropic’s `thinking` or `output_config.effort`). `?format=text` gives the ids one a line. The list holds chat models alone: ask for image, video, embedding, rerank, text-to-speech and speech-to-text models with `?kind=image,video,embedding,rerank,speech,transcription` (or `?kind=all`). Each is marked `"kind": "image"`, `"video"`, `"embedding"`, `"rerank"`, `"speech"` or `"transcription"` and goes to `/v1/images/generations`, `/v1/videos`, `/v1/embeddings`, `/v1/rerank`, `/v1/audio/speech` or `/v1/audio/transcriptions`, not a chat route. Cherry Studio, which can’t ask and tells an image or embedding model from a chat one by its id, is listed every kind but speech and transcription. So is a gateway key set to in magpie (Gateway keys › the key’s menu › Advanced › Models listed, or `magpie gateway-key kinds <id> all`), for an app that can’t ask either, and only the models the key may use. `GET /v1/models/{id}` finds a model of any kind by its id.
 
 A vendor’s own fields: `/v1/images/generations` and `/v1/videos` take OpenAI’s fields and pass the others on to a vendor that takes them, such as Volcengine Ark’s `content` (reference video and audio, `draft_task`), `ratio`, `resolution`, `duration: -1`, `tools`, `watermark` and `sequential_image_generation`, and a video’s answer carries Ark’s own fields (`content.last_frame_url`, `usage`). For the rest of a vendor’s API use `/v1/magpie/native/<provider>/<path>`: `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, with `<path>` joined to the provider’s host (not its base URL), in the vendor’s own shape on the user’s key for that provider, a stream as it comes; Ark’s task list is `GET /v1/magpie/native/ark/api/v3/contents/generations/tasks`. It serves a provider added with an API key, not a subscription or sign-in, and Ark’s short paths (`images/generations`, `contents/generations/tasks`) still work under the key’s base. It takes the same gateway key as every route, and a key held to models, accounts or a budget is refused it.
 
@@ -11883,6 +11887,8 @@ throw Object.assign(new Error("Acme refused the sign-in; sign in again"), { sign
     runsOutAt: "2026-10-05T00:00:00Z", runsOut: 120, // when the soonest credits left are lost, and how many
     outlasts: 80,               // how much of what is left, in unit, outlasts the reset (extra credits in a total that renews with the plan's)
     balance: 6291,              // a prepaid wallet: what is left, in unit; no used or limit
+    balanceText: "6,291",        // with balance: the words shown in place of “6,291 points left”
+    marker: 28.2,               // a share used (0–100) where the meter draws a line: a point the vendor names on the allowance
   }],
   resets: { count: 2, until: "…", byWindow: false, fiveHour: 1, weekly: 1 }, // resets the account may spend
   signIn: "kept",               // as X-Magpie-Sign-In
@@ -11893,6 +11899,10 @@ throw Object.assign(new Error("Acme refused the sign-in; sign in again"), { sign
 Times are ISO strings or epoch numbers, in seconds or in milliseconds. Without `signIn`, an `error` that says to sign in again marks the account, and a clean read clears the mark.
 
 Leave `used` out when the vendor doesn’t tell it, never send 0 for “not known”. Left out with `amount` and `limit`, the share is theirs (370 of 1000 is 37 used). Left out with no count, the window is its `display` alone: routing doesn’t read it, and an account whose windows all say nothing is weighed as one never read, not as the one with the most left. A window with `aside: true` is shown on the account’s card, with its share and count, and in `GET /v1/magpie/quotas`, but routing never reads it: using it up doesn’t stop the account or weigh it against the others, whatever `amount` and `limit` say. Leave `aside` off a window the account really stops at.
+
+A window with `balance` is a prepaid wallet: magpie shows “6,291 points left” and routing goes by the figure, the account with more left first, and one at 0 used up. When the window’s name already says it is what is left, send `balanceText` with the figure as it should read (“6,291”); magpie shows those words in place of its own and still routes by `balance`. Don’t put a figure only in `display` for this: a window with no `used`, count or `balance` is text that routing doesn’t read.
+
+A window may send `marker`, a share used from 0 to 100, and its meter draws a thin line there, apart from the tick for the time gone by: a point the vendor names on the allowance, such as the credits a plan grants before overage. It is drawn only: routing doesn’t read it. A window with no share that sends one (its `display` alone) gets an empty meter with the line on it.
 
 ## Check-in
 
@@ -11918,10 +11928,10 @@ It answers `{ outcome, credit?, streak?, message? }`:
 | `done` | Checked in already today. A vendor that answers 2xx with nothing left to claim is `done`, not `failed`. |
 | `ineligible` | The account can’t take part. |
 | `inactive` | No check-in is running. |
-| `captcha` | The vendor asks for a captcha. Never solve it: the user checks in in the vendor’s own app. |
+| `captcha` | The vendor asks for a captcha. Never solve it: the user answers it. Say where in `message` (the app or page, and by when); magpie shows it in place of “check in in its own app”. |
 | `failed` | It didn’t work. magpie asks again later that day. |
 
-`streak` is the days in a row, and `message` is shown as it is. A hook that throws, or answers no outcome above, is `failed`. It runs in the account’s scope, so a token it renews with `client.auth.set` is saved to that account.
+`streak` is the days in a row, and `message` is shown as it is, as plain text, up to 300 characters. A hook that throws, or answers no outcome above, is `failed`. It runs in the account’s scope, so a token it renews with `client.auth.set` is saved to that account.
 
 ## Card actions
 
@@ -12008,6 +12018,7 @@ magpie hands a plugin what OpenCode’s `PluginInput` has, as far as it has mean
 | Field | In magpie |
 | --- | --- |
 | `client.auth.set` / `.remove` | Saves or forgets the sign-in of the account in scope. |
+| `client.auth.lock({ path: { id } }, fn)` | Runs `fn(stored)` holding the account’s renewal lock, which magpie’s own renewal and every other magpie process take too, and returns what it returns. `stored` is the sign-in as saved now: when its refresh token isn’t the one you were about to spend, another process renewed it already, so use it instead. Save inside `fn`. An older magpie answers `{ data: undefined }` without running `fn`, so note whether it ran. |
 | `client.app.log` | Writes to magpie’s log as `plugin [level]: [service] message`. |
 | `client.tui.showToast` | Written to magpie’s log. |
 | `client.config.get` | The config after every plugin’s `config` hook. |
@@ -12072,7 +12083,7 @@ Optional async `onSignIn(event, ctx)` hears of a subscription account that has t
 
 It runs in Bun once per agent request, before the JS gateway middleware, for every provider, Codex's own ChatGPT sign-in included. body is the agent API object. ctx contains `protocol`, `model`, `stream`, `path`, `agent`, `caller`, `key`, `session`, `cwd`, `query`, `options` and `signal`. `caller` is `{agent, name, via}`, as the middleware’s `ctx.caller`, in `onRequest` and `onResponse` alike. `key` is `{id, name}`, the gateway key the request came with, as Gateway keys lists it; it is absent with no key and never holds the secret. A request hook can’t turn a request away; a middleware’s `ctx.reject` can, before any provider is asked. The query is the latest user text, excluding tool results and images. Missing identity fields are empty; authorization headers are never included.
 
-Return an object to replace the request, or undefined to keep it. A hook that changes the model, streaming, the client's tools or its tool choice is rolled back, as a failure, and gets no `onResponse` for that request. Each hook receives a clone; mutations from failed or undefined hooks are discarded. Successful changes follow enabled plugin order. Each hook defaults to one second; `gatewayTimeoutMs` accepts integers from 100 to 30000 milliseconds; a value outside that range is clamped to the nearer bound. The chain sums budgets, clamped to 2–10 seconds, or takes the longest hook's own timeout when that is longer; host startup is bounded to 11 seconds, and startup plus RPC to the chain budget plus one second (at least 11 seconds). Settings → Plugins offers JSON options and call, latency, failure and outcome diagnostics. `ctx.report(code, bytes)` accepts ready/empty/unbound/unauthorized/unavailable/invalid/skipped and byte counts only. Statistics reset on reload and retain no private text. Use `ctx.signal` with fetch. Errors, invalid returns, timeouts and a host busy starting keep the request. Bun plugins have host privileges; install trusted code.
+Return an object to replace the request, or undefined to keep it. A hook that changes the model, streaming, the client's tools or its tool choice is rolled back, as a failure, and gets no `onResponse` for that request. Each hook receives a clone; mutations from failed or undefined hooks are discarded. Successful changes follow enabled plugin order. Each hook defaults to one second; `gatewayTimeoutMs` accepts integers from 100 to 30000 milliseconds; a value outside that range is clamped to the nearer bound. The chain sums budgets, clamped to 2–10 seconds, or takes the longest hook's own timeout when that is longer; host startup is bounded to 11 seconds, and the RPC after it to the chain budget plus one second (at least 11 seconds), so a slow start takes none of the hooks’ time. Settings → Plugins offers JSON options and call, latency, failure and outcome diagnostics. `ctx.report(code, bytes)` accepts ready/empty/unbound/unauthorized/unavailable/invalid/skipped and byte counts only. Statistics reset on reload and retain no private text. Use `ctx.signal` with fetch. Errors, invalid returns, timeouts and a host busy starting keep the request. Bun plugins have host privileges; install trusted code.
 
 Install with `magpie plugin add ./my-plugin`; save options with `magpie plugin options my-plugin '&lbrace;"serverUrl":"http://127.0.0.1:8000"&rbrace;'`. On/off and options changes reload the host; source-only edits need a configuration reload. Internal title/classifier requests skip the hook.
 
@@ -12158,14 +12169,14 @@ export function onRequest(body, ctx) {
 
 ### When a hook fails
 
-A hook has 250 ms for a request, a provider’s try or a whole reply and 50 ms for an event; loading has a second. A hook that throws, runs out of time or returns something else goes on as if it weren’t there: the request or the event is sent as it was. Settings → Plugins shows each middleware’s hooks, how many calls it had, the average time each took and how many failed, with the last error. The hooks see what the agent sent and gets back, before magpie’s redaction on the way out and after it on the way back. magpie’s own requests (thread titles, the router’s classifier, the web searches and image descriptions it makes for an agent’s request) don’t go through middleware.
+A hook has 15 seconds for a request, an account or a provider’s try, 5 seconds for a whole reply and a second for an event; loading has 15 seconds. These are far past what a hook needs, so a busy computer doesn’t cut one short: a request waits rather than go out unchanged and miss the provider’s prompt cache. A hook that throws, runs out of time or returns something else goes on as if it weren’t there: the request or the event is sent as it was. A middleware that runs out of time sits out the rest of that request. Settings → Plugins shows each middleware’s hooks, how many calls it had, the average time each took and how many failed, with the last error. The hooks see what the agent sent and gets back, before magpie’s redaction on the way out and after it on the way back. magpie’s own requests (thread titles, the router’s classifier, the web searches and image descriptions it makes for an agent’s request) don’t go through middleware.
 
 ### Routings and usage rows
 
 The same module can also export `strategies` and `onUsage`. Such a file can be named `*.gateway.js`, and a package can say `"magpie": { "gateway": "./gw.js" }`.
 
-- **Routings..** Each `strategies[name]` is a routing named `<plugin>/<name>` (the package’s short name, or the file’s name without `.gateway.js`), offered in every routing picker of a provider, a pool and a group while the plugin is on. It is a function `(pool, seats, options)`, or an object with `order`, and returns the order to try the seats in, as indexes. Each seat has `key`, `account`, `known`, `learns`, `used`, `soon` (when its windows renew, in ms), `pace`, `weight`, `resting` and `tokens` (what it was sent lately). It has 20 ms; if it throws, takes longer or returns something else, the seats are tried in their listed order. Off, a provider or group routed by it is too.
-- **Usage..** `onUsage(row, options)` gets each request’s usage row after it ends: provider, account and key, model, tokens, `ms`, `ttftMs`, status, error type and cost, never a body, prompt or error text. It runs on its own, so a request never waits for it; rows that come while it is busy past a queue are dropped and counted. It has 250 ms.
+- **Routings..** Each `strategies[name]` is a routing named `<plugin>/<name>` (the package’s short name, or the file’s name without `.gateway.js`), offered in every routing picker of a provider, a pool and a group while the plugin is on. It is a function `(pool, seats, options)`, or an object with `order`, and returns the order to try the seats in, as indexes. Each seat has `key`, `account`, `known`, `learns`, `used`, `soon` (when its windows renew, in ms), `pace`, `weight`, `resting` and `tokens` (what it was sent lately). It has 5 seconds; if it throws, takes longer or returns something else, the seats are tried in their listed order. Off, a provider or group routed by it is too.
+- **Usage..** `onUsage(row, options)` gets each request’s usage row after it ends: provider, account and key, model, tokens, `ms`, `ttftMs`, status, error type and cost, never a body, prompt or error text. It runs on its own, so a request never waits for it; rows that come while it is busy past a queue are dropped and counted. It has a second.
 
 ```
 // spread.gateway.js

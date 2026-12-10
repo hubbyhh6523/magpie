@@ -429,12 +429,15 @@ func sentFileEntries() map[string]any {
 	if err != nil {
 		return nil
 	}
-	m, err := decodeSent(b)
-	if err != nil || len(m) == 0 {
+	sentMemo.Lock()
+	defer sentMemo.Unlock()
+	g, _, err := decodeSentAt(b) // a tail an append left uncounted is not read, as loadSent
+	if err != nil || len(g.texts) == 0 {
 		return nil
 	}
-	old := make(map[string][]map[string]any, len(m))
-	for k, sp := range m {
+	old := make(map[string][]map[string]any, len(g.texts))
+	for k, v := range g.texts {
+		sp := sentSpansOf(g.placesOf(v))
 		arr := make([]map[string]any, len(sp))
 		for i, s := range sp {
 			arr[i] = map[string]any{"start": s.start, "end": s.end, "kind": s.kind,
@@ -488,23 +491,29 @@ func sidecarFlushSent() bool {
 		sidecarErrors.Add(1)
 		return true
 	}
-	all := map[[32]byte][]span{}
-	for _, gen := range []string{"old", "cur"} {
+	sentMemo.Lock()
+	var cur, old sentGen
+	for gen, g := range map[string]*sentGen{"old": &old, "cur": &cur} {
 		for hexKey, sp := range gens[gen] {
 			kb, err := hex.DecodeString(hexKey)
-			if err != nil || len(kb) != 32 {
+			if err != nil || (len(kb) != 16 && len(kb) != 32) {
 				continue
 			}
-			var k [32]byte
-			copy(k[:], kb)
+			var k sentKey
+			copy(k[:], kb) // a 32-byte key from an older sidecar: its first half
 			arr := make([]span, len(sp))
 			for i, s := range sp {
 				arr[i] = span{start: s.Start, end: s.End, kind: s.Kind, by: s.By, score: s.Score, bare: s.Bare}
 			}
-			all[k] = arr
+			if pl, ok := sentPlaces(arr); ok {
+				g.put(k, pl)
+			}
 		}
 	}
-	if err := writeSent(path, encodeSent(all)); err != nil {
+	b := encodeSentGens(&cur, &old, 0)
+	sentMemo.Unlock()
+	sentDisk = sentDiskState{} // written whole here; the next Go write is whole too
+	if err := writeSent(path, b); err != nil {
 		sidecarErrors.Add(1)
 	}
 	return true

@@ -13,6 +13,11 @@ func isSelf(s *Server) bool {
 	return !s.Remote() && len(s.Args) >= 2 && s.Args[0] == "mcp" && s.Args[1] == "image"
 }
 
+// usesWSLPaths is whether the Windows bridge needs the agent's distro.
+func usesWSLPaths(s *Server) bool {
+	return isSelf(s) || ownServer(s) && len(s.Args) >= 2 && (s.Args[1] == "artifacts" || s.Args[1] == "vision")
+}
+
 // isBuiltinWSL is whether s is one of magpie's own `magpie mcp <name>`
 // servers (image, search, artifacts, browser, vision, memory, sessions,
 // api, and any added later). Upstream starts them in WSL through interop;

@@ -346,9 +346,14 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 	// panel's, the Usage page's, routing's): each saved Claude account's
 	// /usage is run too, as its card's refresh runs it (#5380); opening
 	// the page asks without it.
+	// &open=1 is the tray panel's Allowances opened: with the background
+	// refresh on (provider.QuotaEvery), what it read last comes back at
+	// once, and no vendor is asked (Axel Burks on Discord).
 	mux.HandleFunc("GET /api/usage/quotas", func(rw http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		if q := r.URL.Query(); q.Get("asked") != "" {
+		if q := r.URL.Query(); q.Get("open") != "" && provider.QuotaEvery() > 0 {
+			ctx = provider.KeptOnly(ctx)
+		} else if q.Get("asked") != "" {
 			if q.Get("all") != "" {
 				provider.AskEveryClaudeUsage()
 			} else {
@@ -374,6 +379,9 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		// for the Overview and the tray panel to leave out (Axel Burks on
 		// Discord)
 		qs = provider.WithModelsOff(qs)
+		// and which are of an account turned off or paused, for the tray
+		// panel and the accounts' strip to leave out (蛋仔 on Discord)
+		qs = provider.WithAccountsOff(qs)
 		// and which models each of the rest counts, when not every one,
 		// for a Routing seat to show only its model's (chen on Discord)
 		qs = provider.WithModelScope(qs)
@@ -399,7 +407,7 @@ func usageRoutes(mux *http.ServeMux, w Windows) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		defer cancel()
 		provider.RefreshUsage(ctx, id, r.URL.Query().Get("user"))
-		writeJSON(rw, withTrayKinds(provider.WithModelScope(provider.WithModelsOff(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx))), usage.Clock()), usage.Clock())), usage.Clock())))))
+		writeJSON(rw, withTrayKinds(provider.WithModelScope(provider.WithAccountsOff(provider.WithModelsOff(provider.WithHeldWindows(provider.WithWindowPeriods(provider.WithWindowStarts(usage.WithWindowHolds(provider.InProviderOrder(provider.WithCheckins(provider.Quotas(ctx))), usage.Clock()), usage.Clock())), usage.Clock()))))))
 	})
 	// WorkBuddy's daily check-in pressed now, from the Usage card, for
 	// each account not in yet today, as `magpie accounts checkin` does; the

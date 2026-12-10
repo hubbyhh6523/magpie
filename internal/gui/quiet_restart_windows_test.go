@@ -510,3 +510,29 @@ func (l *lockedLog) String() string {
 	defer l.mu.Unlock()
 	return l.b.String()
 }
+
+// markOldQuietRestart writes the mark as a version before this one did,
+// minimised when its window was. (Upstream keeps it in
+// quiet_restart_test.go, which this fork doesn't carry: that file tests
+// the self-update restart.)
+func markOldQuietRestart(minimised bool) {
+	markQuietRestart(false)
+	if minimised {
+		f := filepath.Join(settings.Dir(), quietRestartFile)
+		b, _ := os.ReadFile(f)
+		os.WriteFile(f, []byte(strings.TrimSpace(string(b))+" "+quietMinimisedWord+"\n"), 0o644)
+	}
+}
+
+// eventually is handover_unix_test.go's, for Windows tests: upstream
+// keeps the shared one in update_wait_test.go, which this fork doesn't
+// carry (self-update).
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatal(what)
+}

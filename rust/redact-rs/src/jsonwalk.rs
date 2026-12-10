@@ -136,9 +136,47 @@ pub fn under(path: &str, roots: &[String]) -> bool {
     false
 }
 
+/// Go's `dataURL`: s is a file's encoded data, a base64 data: URL
+/// (data:image/png;base64,iVBOR…), which goes as written. Only that: a
+/// string that merely starts with "data:", a tool's output of a stream's
+/// events ("data: {…}") or a line the user wrote, is masked like any other.
+pub(crate) fn data_url(s: &str) -> bool {
+    let b = s.as_bytes();
+    if !b.starts_with(b"data:") {
+        return false;
+    }
+    let mut comma = None;
+    for i in 5..b.len() {
+        let c = b[i];
+        if c == b',' {
+            comma = Some(i);
+            break;
+        }
+        if !media_type_byte(c) {
+            return false;
+        }
+    }
+    let Some(comma) = comma else {
+        return false;
+    };
+    if !b[5..comma].ends_with(b";base64") {
+        return false;
+    }
+    b[comma + 1..].iter().all(|&c| base64_byte(c))
+}
+
+fn media_type_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || b"!#$&^_.+-/;=".contains(&c)
+}
+
+/// Go's `base64Byte`: a byte of standard or URL-safe base64, padding too.
+fn base64_byte(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=' | b'-' | b'_')
+}
+
 /// Go's `keepIn`.
 fn keep_in(path: &str, key: &str, s: &str, args: &[String], defs: &[String]) -> bool {
-    if s.starts_with("data:") {
+    if data_url(s) {
         return true;
     }
     if under(path, args) {
@@ -252,6 +290,10 @@ fn scan(body: &[u8]) -> (Vec<String>, Vec<String>, Vec<String>) {
         }
     }
     found = found || body_contains(body, b"tool_use\"") || body_contains(body, b"_call\"");
+    // An escaped key ("sign\u0061ture") decodes to a mark the raw bytes
+    // don't hold; Go's scanMarks carry \u for it, and serde_json decodes
+    // the keys below.
+    found = found || body_contains(body, b"\\u");
     for k in DEF_KEYS {
         if body_contains(body, format!("\"{k}\"").as_bytes()) {
             found = true;
@@ -482,8 +524,8 @@ where
 // ---- jsonEscape -----------------------------------------------------------------
 
 /// Go's `jsonEscape`: s as it goes between the quotes of a JSON string, with
-/// `SetEscapeHTML(false)`. This matches Go's `encodeString`: `"` and `\` get
-/// their escapes; control bytes use `\n`, `\r`, `\t` or `\u00XX`; U+2028 and
+/// `SetEscapeHTML(false)`. This matches Go's `writeJSONEscaped`: `"` and `\` get
+/// their escapes; control bytes use `\b`, `\f`, `\n`, `\r`, `\t` or `\u00XX`; U+2028 and
 /// U+2029 are escaped as `\u2028`/`\u2029`; other runes go as UTF-8. `<`, `>`
 /// and `&` are *not* escaped (escape HTML is off).
 pub fn json_escape(s: &str) -> String {
@@ -493,6 +535,8 @@ pub fn json_escape(s: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0c}' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
@@ -578,7 +622,7 @@ pub fn mask_json(body: &[u8], o: &Options) -> (Vec<u8>, i64, Vec<Hit>) {
     // the main pass
     let out1: Vec<u8> = {
         let f = |path: &str, key: &str, s: &str| -> String {
-            if s.starts_with("data:") || (!signed.is_empty() && under(path, &signed)) {
+            if data_url(s) || (!signed.is_empty() && under(path, &signed)) {
                 return s.to_string();
             }
             if o.secrets && under(path, &args) && named_secret(key, s) {
@@ -1113,4 +1157,63 @@ pub fn restore_json_counted_pub(
     unresolved: &mut i64,
 ) -> Vec<u8> {
     restore_json_counted(body, Some(put), Some(unresolved))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_url_table() {
+        // Go's TestDataURL.
+        for (s, want) in [
+            ("data:image/png;base64,iVBORw0KGgo=", true),
+            ("data:image/jpeg;base64,/9j/4AAQSkZJRg-_", true),
+            ("data:;base64,", true),
+            ("data: {\"email\":\"a@b.co\"}", false),
+            ("data:image/png;base64,iVBOR w0", false),
+            ("data:text/plain,13800138000", false),
+            ("data:image/png;base64,abc\nmail a@b.co", false),
+            ("data:image/png;base64", false),
+            ("xdata:image/png;base64,iVBORw0KGgo=", false),
+            ("data:image/svg+xml;utf8,<svg></svg>", false),
+            ("data:image/png;BASE64,iVBORw0KGgo=", false),
+        ] {
+            assert_eq!(data_url(s), want, "data_url({s:?})");
+        }
+    }
+
+    #[test]
+    fn json_escape_backspace_formfeed() {
+        assert_eq!(json_escape("\u{08}\u{0c}\u{0b}"), "\\b\\f\\u000b");
+    }
+
+    #[test]
+    fn scan_reads_escaped_signature_key() {
+        let body = br#"{"messages":[{"content":[{"type":"thinking","sign\u0061ture":"sig123","thinking":"x"}]}]}"#;
+        let (signed, _, _) = scan(body);
+        assert_eq!(signed, ["messages.0.content.0"]);
+        // A duplicate signature overwritten empty is not sealed.
+        let body = br#"{"content":[{"type":"thinking","signature":"sig123","signature":"","thinking":"x"}]}"#;
+        let (signed, _, _) = scan(body);
+        assert!(signed.is_empty(), "signed {signed:?}");
+    }
+
+    #[test]
+    fn mask_json_data_prefix_is_not_an_exemption() {
+        let img = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAA+k5zM7Md7tM9ehxd51xF/isvM9==";
+        let body = format!(
+            "{{\"messages\":[{{\"role\":\"user\",\"content\":\"data: mail zoe.lin@kelvarn.io\"}},\
+             {{\"role\":\"user\",\"content\":[{{\"type\":\"image\",\"source\":{{\"type\":\"url\",\"url\":\"{img}\"}}}}]}}]}}"
+        );
+        let o = Options {
+            secrets: true,
+            personal: true,
+            ..Default::default()
+        };
+        let (out, _, _) = mask_json(body.as_bytes(), &o);
+        let out = String::from_utf8_lossy(&out);
+        assert!(!out.contains("zoe.lin@kelvarn.io"), "leaked: {out}");
+        assert!(out.contains(img), "data URL changed: {out}");
+    }
 }
