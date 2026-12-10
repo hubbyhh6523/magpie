@@ -49,6 +49,15 @@ func (l *loops) Go(name string, f func()) {
 			}
 			l.mu.Unlock()
 		}()
+		// a background loop that panics is named in the log and
+		// ends; it does not take the gateway -- and every request
+		// in flight -- down with it. The loop's work stops, which
+		// the log says, rather than the process silently going.
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("gateway: background loop %s panicked and ended: %v", name, r)
+			}
+		}()
 		f()
 	})
 }

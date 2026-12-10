@@ -40,6 +40,27 @@ func TestGatewayEndWaitsForItsLoops(t *testing.T) {
 	}
 }
 
+// A background loop that panics ends alone: the process, and the
+// loops beside it, carry on.
+func TestPanickingLoopEndsAlone(t *testing.T) {
+	var bg loops
+	bg.Go("boom", func() { panic("boom") })
+	ran := make(chan struct{})
+	bg.Go("beside", func() { close(ran) })
+	select {
+	case <-ran:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loop beside the panicking one never ran")
+	}
+	ended := make(chan struct{})
+	go func() { bg.end(); close(ended) }()
+	select {
+	case <-ended:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the end waited on the panicked loop")
+	}
+}
+
 // A loop that doesn't end with its ctx is left, and the gateway's end
 // doesn't wait on it for ever.
 func TestGatewayEndBoundsItsWaitForLoops(t *testing.T) {
