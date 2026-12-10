@@ -52,7 +52,11 @@ jobs:
           # against upstream tags only. Plain describe prefers the
           # annotated fork tag over nearer lightweight upstream tags, so
           # after sync #6 it still reported v0.1.5861-fork.1-440-... for
-          # a v0.1.6092 tree.
+          # a v0.1.6092 tree. Upstream tags are not in this repo, so
+          # fetch them first; without network the build falls back to
+          # the commit hash, as before.
+          git remote add upstream https://github.com/yetone/magpie 2>/dev/null || true
+          git fetch -q upstream --tags 2>/dev/null || true
           VERSION="$(git describe --tags --exact-match 2>/dev/null || git describe --tags --exclude '*-fork.*' --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')"
           [ -n "$VERSION" ] || VERSION=dev
           # Numeric x.y.z for the exe version resource and the installer,
@@ -153,7 +157,11 @@ jobs:
           # against upstream tags only. Plain describe prefers the
           # annotated fork tag over nearer lightweight upstream tags, so
           # after sync #6 it still reported v0.1.5861-fork.1-440-... for
-          # a v0.1.6092 tree.
+          # a v0.1.6092 tree. Upstream tags are not in this repo, so
+          # fetch them first; without network the build falls back to
+          # the commit hash, as before.
+          git remote add upstream https://github.com/yetone/magpie 2>/dev/null || true
+          git fetch -q upstream --tags 2>/dev/null || true
           VERSION="$(git describe --tags --exact-match 2>/dev/null || git describe --tags --exclude '*-fork.*' --always --dirty 2>/dev/null | tr -cd 'A-Za-z0-9._+-')"
           [ -n "$VERSION" ] || VERSION=dev
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
