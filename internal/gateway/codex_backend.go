@@ -577,7 +577,7 @@ func (s *Server) sealedReaders(cands []candidate, pl planned, sealers []string) 
 // Given a lead's own conversation, it is the provider that answered the
 // lead.
 func leadProvider(scope, parent string) string {
-	parent = strings.TrimSpace(parent)
+	parent = boundSessionID(strings.TrimSpace(parent)) // as stickKey keys the lead
 	if parent == "" {
 		return ""
 	}
@@ -681,13 +681,14 @@ func leadFirst(scope, parent string, cands []candidate, pl planned) ([]candidate
 	if parent == "" {
 		return cands, pl, ""
 	}
+	key := boundSessionID(parent) // as stickKey keys the lead; loggedAnswers reads the log by parent itself
 	sticks.Lock()
-	st, had := stickOf(scope + "|" + parent)
+	st, had := stickOf(scope + "|" + key)
 	if !had {
 		// a group with rules keeps the lead's conversation under its
 		// first words too
 		for k, v := range sticks.m {
-			if strings.HasPrefix(k, scope+"|") && strings.HasSuffix(k, "|"+parent) {
+			if strings.HasPrefix(k, scope+"|") && strings.HasSuffix(k, "|"+key) {
 				st, had = v, true
 				break
 			}

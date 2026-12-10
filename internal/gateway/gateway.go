@@ -13334,18 +13334,20 @@ func nativeSessionOf(in http.Header) string {
 // cache mark an agent moves on from turn to turn doesn't move the id.
 // affinityID is the conversation a turn's account is kept for: an agent's
 // own session (conversationID), else the caller's X-Magpie-Session, else
-// the conversation's hash. Two callers that send the same opening with
+// the conversation's hash. A session id past sessionIDMost is hashed
+// (boundSessionID): it is a key in memory and on disk, of the caller's
+// choosing. conversationID, which goes upstream, is not. Two callers that send the same opening with
 // their own X-Magpie-Session are two conversations (#5242). It is magpie's
 // own key and never goes upstream: conversationID, which a vendor or a
 // plugin is sent (Kilo, ConversationHeader), doesn't read X-Magpie-Session.
 func affinityID(in http.Header, body []byte) string {
 	for _, h := range sessionHeaders {
 		if v := sessionIn(in, h); v != "" {
-			return v
+			return boundSessionID(v)
 		}
 	}
 	if v := strings.TrimSpace(in.Get(SessionHeader)); v != "" {
-		return v
+		return boundSessionID(v)
 	}
 	return conversationID(in, body)
 }

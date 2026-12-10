@@ -87,7 +87,67 @@ const (
 	stickKeep = 30 * 24 * time.Hour
 	// sticksKept is how many conversations, the latest, are kept on disk.
 	sticksKept = 4096
+	// The affinity tables' hard bounds in memory. stickKeep alone held
+	// them only by age: thirty days of conversations, however many a
+	// gateway is sent, all stayed, and leastHeld and saveSticks walked
+	// or sorted the whole of it. Past a bound the least recently used
+	// go (trimOldest), down to three quarters of it, so the walk that
+	// trims is paid once in a while, not on every answer. The bounds
+	// are far past a person's own agents: sticksMost is what the file
+	// already kept, and opening counts only first requests still out.
+	sticksMost   = sticksKept
+	openingMost  = 4096
+	forksMost    = 4096
+	refusedMost  = 1024 // conversations × who refused their seals
+	sealsMost    = 4096 // one conversation's refused seals
+	overflowMost = 4096
+	// sessionIDMost is the longest session id kept as it came: a
+	// header's value is the caller's to choose, up to the header
+	// limit, and it became a stick's key and was written to
+	// affinity.json whole. Past it the id is hashed (boundSessionID),
+	// as sessionOf already cut what it shows to 128.
+	sessionIDMost = 128
 )
+
+// boundSessionID is id as a conversation is keyed by it: itself while
+// it is short, as every agent's own id is and as affinity.json already
+// has it, and past sessionIDMost a hash of the whole of it, so the
+// same session still finds its stick and two sessions meet only on a
+// 128-bit hash. A stick kept under a long id itself, from before, is
+// not found again: that conversation is routed afresh once, and its
+// old entry goes with the next save.
+func boundSessionID(id string) string {
+	if len(id) <= sessionIDMost {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return "magpie-session-" + hex.EncodeToString(sum[:16])
+}
+
+// trimOldest drops m's least recently used entries until it holds at
+// most three quarters of most, keep never among them: the entry just
+// written, whose use is now. Called with m's lock held, only once m
+// is past most, so sorting it is amortised over the entries that fill
+// the quarter again. An entry past its keep (stickKeep) is the oldest
+// there is, so expiry goes first without a walk of its own.
+func trimOldest[V any](m map[string]V, most int, keep string, at func(V) time.Time) {
+	if len(m) <= most {
+		return
+	}
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		if k != keep {
+			ks = append(ks, k)
+		}
+	}
+	slices.SortFunc(ks, func(a, b string) int { return at(m[a]).Compare(at(m[b])) })
+	for _, k := range ks {
+		if len(m) <= most*3/4 {
+			break
+		}
+		delete(m, k)
+	}
+}
 
 // coldAfter is how long p's vendor keeps a prompt cached without it being
 // read: cacheCold, chatGPTCold for a ChatGPT account, or deepseekCold on
@@ -337,6 +397,12 @@ func stickOf(key string) (stick, bool) {
 		return stick{}, false
 	}
 	sticks.from, sticks.mod = path, fi.ModTime()
+	// the file this magpie writes holds sticksKept conversations of a
+	// few hundred bytes; one far past that is another version's, or
+	// damaged, and is not read whole into memory on a miss
+	if fi.Size() > 16<<20 {
+		return stick{}, false
+	}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return stick{}, false
@@ -346,7 +412,10 @@ func stickOf(key string) (stick, bool) {
 		return stick{}, false
 	}
 	for k, v := range saved {
-		if time.Since(v.At) > stickKeep || v.Who == "" {
+		// a key far past scope, a bounded session id and a subagent's
+		// (stickKey) is a long id kept whole from before they were
+		// bounded: no request keys a conversation by it now
+		if len(k) > 1024 || time.Since(v.At) > stickKeep || v.Who == "" {
 			continue
 		}
 		if st, ok := sticks.m[k]; ok && !st.at.Before(v.At) {
@@ -355,6 +424,7 @@ func stickOf(key string) (stick, bool) {
 		sticks.m[k] = stick{rest: v.Rest, who: v.Who, model: v.Model, effort: v.Effort, turn: v.Turn, at: v.At, cacheRead: v.CacheRead, cacheWrite: v.CacheWrite,
 			hour: hourCache{tokens: v.CacheHour, at: v.CacheHourAt}, stoodIn: v.StoodIn, pin: v.Pin}
 	}
+	trimOldest(sticks.m, sticksMost, key, func(st stick) time.Time { return st.at })
 	st, ok := sticks.m[key]
 	return st, ok
 }
@@ -660,13 +730,14 @@ func strictStick(scope string, in http.Header, key string, written []byte) (stic
 		} else if pst, ok := stickOf(from); !ok || time.Since(pst.at) > stickKeep {
 			sticks.forks[at] = key // the one it was is gone
 		}
-		if len(sticks.forks) > 4096 {
-			for h, k := range sticks.forks {
-				if pst, ok := sticks.m[k]; !ok || time.Since(pst.at) > stickKeep {
-					delete(sticks.forks, h)
-				}
+		// a fork is as old as the conversation it points at; one
+		// pointing at a conversation gone is the oldest there is
+		trimOldest(sticks.forks, forksMost, at, func(k string) time.Time {
+			if pst, ok := sticks.m[k]; ok {
+				return pst.at
 			}
-		}
+			return time.Time{}
+		})
 		return st, had, false
 	}
 	from, ok := sticks.forks[at]
@@ -1209,6 +1280,7 @@ func leastHeldAt(scope, key string, cs []candidate, pl planned, ready bool) ([]c
 	defer func() {
 		// counted from now until it is answered or ends
 		sticks.opening[key] = stick{rest: cs[0].rest, who: cs[0].who(), model: cs[0].model, effort: cs[0].effort, at: now, pin: pinOf(cs[0].p)}
+		trimOldest(sticks.opening, openingMost, key, func(st stick) time.Time { return st.at })
 	}()
 	if len(held) == 0 {
 		return cs, pl, 0
@@ -1500,13 +1572,7 @@ func answeredStanding(key string, c candidate, turn int, u Usage, stoodIn bool) 
 	hour = hour.after(u, now)
 	sticks.m[key] = stick{rest: c.rest, who: c.who(), model: c.model, effort: c.effort, turn: turn, at: now, cacheRead: cacheRead, cacheWrite: cacheWrite, hour: hour, stoodIn: stoodIn, pin: pinOf(c.p)}
 	delete(sticks.opening, key)
-	if len(sticks.m) > 4096 {
-		for k, st := range sticks.m {
-			if now.Sub(st.at) > stickKeep {
-				delete(sticks.m, k)
-			}
-		}
-	}
+	trimOldest(sticks.m, sticksMost, key, func(st stick) time.Time { return st.at })
 	sticks.Unlock()
 	noteSticks()
 }
@@ -1651,13 +1717,17 @@ func noteRefused(key, who string, ss [][sha256.Size]byte) {
 	}
 	r.at = now
 	refusedSeals.m[k] = r
-	if len(refusedSeals.m) > 4096 {
-		for k, r := range refusedSeals.m {
-			if now.Sub(r.at) > stickKeep {
-				delete(refusedSeals.m, k)
+	if len(r.seals) > sealsMost {
+		// which seals go is arbitrary, as sealedWho's are: one let
+		// through is refused again and noted again
+		for h := range r.seals {
+			if len(r.seals) <= sealsMost*3/4 {
+				break
 			}
+			delete(r.seals, h)
 		}
 	}
+	trimOldest(refusedSeals.m, refusedMost, k, func(r sealsRefused) time.Time { return r.at })
 }
 
 // withoutRefused takes out of a Responses request what who already
@@ -1946,19 +2016,17 @@ func noteOverflow(key string, c candidate, size int) {
 		overflowLearned.m[key] = m
 	}
 	m[c.p.ID+"\x00"+c.model] = refusedLong{at: now, bytes: size}
-	if len(overflowLearned.m) > 4096 {
-		for k, m := range overflowLearned.m {
-			old := true
-			for _, r := range m {
-				if now.Sub(r.at) <= stickKeep {
-					old = false
-				}
-			}
-			if old {
-				delete(overflowLearned.m, k)
+	// a conversation is as old as the last refusal it remembers; its
+	// inner map is bounded by the providers and models configured
+	trimOldest(overflowLearned.m, overflowMost, key, func(m map[string]refusedLong) time.Time {
+		var last time.Time
+		for _, r := range m {
+			if r.at.After(last) {
+				last = r.at
 			}
 		}
-	}
+		return last
+	})
 }
 
 // forgetOverflow drops what was remembered of c's model refusing this
