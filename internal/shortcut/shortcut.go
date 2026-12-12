@@ -158,6 +158,23 @@ const LegacyProductCode = "magpie"
 // package by its name and publisher, so this one matches magpie's only.
 const Publisher = "yetone"
 
+// InstallerUninstaller is the uninstaller this fork's NSIS installer
+// writes beside magpie.exe (packaging/windows/magpie.nsi,
+// WriteUninstaller). Its presence means an installer put exe there and
+// registered its own Installed apps entry for it.
+const InstallerUninstaller = "Uninstall.exe"
+
+// installerEntry reports whether exe sits beside an installer's
+// uninstaller, so the installer's Installed apps entry is the one for
+// it and magpie registering its own too listed it twice (seen on
+// teddysun: the fork installer's entry beside ai.usemagpie.magpie).
+// A magpie with none beside it — the portable exe — registers its own
+// as before.
+func installerEntry(exe string) bool {
+	_, err := os.Stat(filepath.Join(filepath.Dir(exe), InstallerUninstaller))
+	return err == nil
+}
+
 // OwnUninstall reports whether cmd, an entry's UninstallString, is the
 // one magpie writes (UninstallCommand): the entry is magpie's. Another
 // app's entry under the same name (newdee.Magpie's runs its

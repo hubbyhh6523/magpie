@@ -52,7 +52,14 @@ Unicode True
 !ifndef ESTIMATED_SIZE_KB
   !define ESTIMATED_SIZE_KB 102870
 !endif
-!define UNINSTALL_KEY   "Software\Microsoft\Windows\CurrentVersion\Uninstall\Magpie"
+; The entry's key name is its product code to winget: under "Magpie"
+; winget took the entry for newdee.Magpie, an unrelated app declaring
+; that code, so this fork's entry is named for the fork. The old name
+; and the app's own ai.usemagpie.magpie entry are cleared on install
+; (RemoveDuplicateEntries) so Installed apps lists magpie once.
+!define UNINSTALL_KEY   "Software\Microsoft\Windows\CurrentVersion\Uninstall\hubbyhh6523.Magpie"
+!define LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Magpie"
+!define APP_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\ai.usemagpie.magpie"
 !define UNINSTALL_ROOT  "Software\Microsoft\Windows\CurrentVersion\Uninstall"
 !define RUN_KEY         "Software\Microsoft\Windows\CurrentVersion\Run"
 
@@ -248,6 +255,41 @@ scan_loop_${SUFFIX}:
   Goto scan_loop_${SUFFIX}
 scan_done_${SUFFIX}:
 !macroend
+
+; One hive of the duplicate-entry cleanup: the app's own entry
+; (ai.usemagpie.magpie, UninstallString running magpie's uninstall
+; window) and this installer's entry under its old name "Magpie"
+; (UninstallString running this folder's Uninstall.exe) go, so the
+; entry written below is the only one. Anything else under those
+; names — a real official entry included — stays.
+!macro RemoveDuplicatesHive ROOT SUFFIX
+  ReadRegStr $ScanUninstall ${ROOT} "${APP_UNINSTALL_KEY}" "UninstallString"
+  StrCpy $C_Hay $ScanUninstall
+  StrCpy $C_Needle "uninstall --window"
+  Call Contains
+  ${If} $C_Result == 1
+    DeleteRegKey ${ROOT} "${APP_UNINSTALL_KEY}"
+  ${EndIf}
+  ReadRegStr $ScanUninstall ${ROOT} "${LEGACY_UNINSTALL_KEY}" "UninstallString"
+  StrCpy $C_Hay $ScanUninstall
+  StrCpy $C_Needle "$INSTDIR\Uninstall.exe"
+  Call Contains
+  ${If} $C_Result == 1
+    DeleteRegKey ${ROOT} "${LEGACY_UNINSTALL_KEY}"
+  ${EndIf}
+!macroend
+
+Function RemoveDuplicateEntries
+  ; The app is 64-bit and registers in the 64-bit view; this
+  ; installer is 32-bit, so both views of both hives are checked.
+  SetRegView 64
+  !insertmacro RemoveDuplicatesHive HKCU 64cu
+  !insertmacro RemoveDuplicatesHive HKLM 64lm
+  SetRegView 32
+  !insertmacro RemoveDuplicatesHive HKCU 32cu
+  !insertmacro RemoveDuplicatesHive HKLM 32lm
+  SetRegView 32
+FunctionEnd
 
 Function ScanOfficial
   StrCpy $OffCount 0
@@ -568,6 +610,7 @@ Section "Magpie (required)" SecMain
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" ${ESTIMATED_SIZE_KB}
+  Call RemoveDuplicateEntries
 
   ; Clear any previous auto-start entry; the optional section below
   ; re-adds it when left checked, so unchecking it really disables it.
@@ -601,5 +644,22 @@ Section "Uninstall"
   ; User config lives outside the install folder and is left untouched.
   DeleteRegValue HKCU "${RUN_KEY}" "Magpie"
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
+  ; The duplicates RemoveDuplicateEntries clears on install, in case
+  ; an older build wrote them after: only exact matches for this
+  ; folder's own commands go.
+  SetRegView 64
+  ReadRegStr $0 HKCU "${APP_UNINSTALL_KEY}" "UninstallString"
+  StrCmp $0 '"$INSTDIR\magpie.exe" uninstall --window' 0 +2
+    DeleteRegKey HKCU "${APP_UNINSTALL_KEY}"
+  ReadRegStr $0 HKCU "${LEGACY_UNINSTALL_KEY}" "UninstallString"
+  StrCmp $0 '"$INSTDIR\Uninstall.exe"' 0 +2
+    DeleteRegKey HKCU "${LEGACY_UNINSTALL_KEY}"
+  SetRegView 32
+  ReadRegStr $0 HKCU "${APP_UNINSTALL_KEY}" "UninstallString"
+  StrCmp $0 '"$INSTDIR\magpie.exe" uninstall --window' 0 +2
+    DeleteRegKey HKCU "${APP_UNINSTALL_KEY}"
+  ReadRegStr $0 HKCU "${LEGACY_UNINSTALL_KEY}" "UninstallString"
+  StrCmp $0 '"$INSTDIR\Uninstall.exe"' 0 +2
+    DeleteRegKey HKCU "${LEGACY_UNINSTALL_KEY}"
   DeleteRegKey HKCU "Software\Magpie"
 SectionEnd

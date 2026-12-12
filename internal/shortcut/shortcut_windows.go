@@ -25,6 +25,13 @@ func registerAppPath(exe string) {
 		_ = k.SetStringValue("Path", filepath.Dir(exe))
 		k.Close()
 	}
+	if installerEntry(exe) {
+		// The installer's entry is the one Installed apps lists; an
+		// entry of magpie's own beside it is the duplicate, so it
+		// goes (another copy's stays, as in Remove).
+		_ = unregisterUninstall(exe)
+		return
+	}
 	registerUninstall(exe)
 }
 

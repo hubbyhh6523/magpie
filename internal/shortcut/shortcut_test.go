@@ -1,6 +1,8 @@
 package shortcut
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,5 +95,24 @@ func TestInstalledAppsEntryIsNoOtherPackages(t *testing.T) {
 	}
 	if !strings.EqualFold(LegacyProductCode, "magpie") {
 		t.Errorf("LegacyProductCode = %q: the entry older magpies wrote is magpie", LegacyProductCode)
+	}
+}
+
+// An exe beside the fork installer's Uninstall.exe is the installer's
+// to list in Installed apps; one without registers its own entry.
+func TestInstallerEntry(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "magpie.exe")
+	if installerEntry(exe) {
+		t.Fatal("no uninstaller beside it, yet the installer's entry")
+	}
+	if err := os.WriteFile(filepath.Join(dir, InstallerUninstaller), []byte("MZ"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !installerEntry(exe) {
+		t.Fatal("Uninstall.exe beside it, yet not the installer's entry")
+	}
+	if installerEntry(filepath.Join(dir, "elsewhere", "magpie.exe")) {
+		t.Fatal("another folder's exe took this folder's uninstaller")
 	}
 }

@@ -207,3 +207,35 @@ func TestInstalledAppsEntryMovesOffTheSharedName(t *testing.T) {
 		t.Fatal("an entry stayed after magpie's uninstall")
 	}
 }
+
+// Beside the fork installer's Uninstall.exe, a start registers no entry
+// of magpie's own — the installer's is the one Installed apps lists —
+// and an own entry an earlier version wrote there goes, so the list
+// holds magpie once. App Paths is still registered.
+func TestInstallerEntryListsOnce(t *testing.T) {
+	read := testKeys(t)
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "magpie.exe")
+	for _, f := range []string{exe, filepath.Join(dir, InstallerUninstaller)} {
+		if err := os.WriteFile(f, []byte("MZ"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	registerUninstall(exe) // the duplicate an earlier version wrote
+	if read("UninstallString") == "" {
+		t.Fatal("no entry to clear")
+	}
+	registerAppPath(exe)
+	if got := read("UninstallString"); got != "" {
+		t.Fatalf("own entry stayed beside the installer's: %q", got)
+	}
+	if !registeredAppPath() {
+		t.Fatal("App Paths not registered")
+	}
+	// and a start with no uninstaller beside it registers its own again
+	os.Remove(filepath.Join(dir, InstallerUninstaller))
+	registerAppPath(exe)
+	if got := read("UninstallString"); got != UninstallCommand(exe) {
+		t.Fatalf("portable entry = %q", got)
+	}
+}
