@@ -1,0 +1,19 @@
+services:
+  magpie:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      MAGPIE_ADDR: 0.0.0.0:3000
+      PORT: "3000"
+    volumes:
+      - magpie-config:/config
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 1G
+    restart: unless-stopped
+
+volumes:
+  magpie-config:
