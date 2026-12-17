@@ -6,6 +6,8 @@ services:
     environment:
       MAGPIE_ADDR: 0.0.0.0:3000
       PORT: "3000"
+      OMP_NUM_THREADS: "1"
+      ORT_NUM_THREADS: "1"
     volumes:
       - magpie-config:/config
     deploy:
