@@ -261,12 +261,19 @@ func (s *Server) askSearchAPIKeys(ctx context.Context, a provider.SearchAPI, que
 	for _, i := range searchKeyOrder(a, keys, time.Now()) {
 		one := a
 		one.Key = keys[i]
-		ctx, _ := withSearchWire(ctx, one.Key)
-		ctx, cancel := context.WithTimeout(ctx, searchTimeout/4)
-		start := time.Now()
-		pages, err := s.askSearchAPI(ctx, one, query)
-		cancel()
-		s.logSearchAPI(ctx, one, query, start, len(pages), err)
+		var pages []foundPage
+		var err error
+		for attempt := 0; ; attempt++ {
+			c, _ := withSearchWire(ctx, one.Key)
+			c, cancel := context.WithTimeout(c, searchTimeout/4)
+			start := time.Now()
+			pages, err = s.askSearchAPI(c, one, query)
+			cancel()
+			s.logSearchAPI(c, one, query, start, len(pages), err)
+			if err == nil || attempt >= searchTransientRetries || !searchTransient(ctx, err) || !waitSearchRetry(ctx, attempt) {
+				break
+			}
+		}
 		if err == nil {
 			wakeSearchKey(a.Vendor, keys[i])
 			return pages, nil
@@ -334,8 +341,12 @@ func (s *Server) logSearch(ctx context.Context, rec usage.Record, query string, 
 		}
 		rec.Error = keepMsg(said)
 		var r searchRefused
-		if errors.As(err, &r) {
+		var sf searchFailed
+		switch {
+		case errors.As(err, &r):
 			rec.Status = r.status
+		case errors.As(err, &sf):
+			rec.Status = sf.status
 		}
 	case found == 0:
 		rec.Error = "found nothing"
@@ -356,6 +367,71 @@ type searchRefused struct {
 }
 
 func (e searchRefused) Error() string { return e.msg }
+
+// searchFailed is a search API's non-key-refusal HTTP error (such as 400
+// or a transient 5xx): unlike searchRefused it never rests the key/account,
+// while preserving the upstream status for logging and transient retries (#10225).
+type searchFailed struct {
+	status int
+	msg    string
+}
+
+func (e searchFailed) Error() string { return e.msg }
+
+var (
+	searchTransientRetries = 2
+	searchRetryWait        = 500 * time.Millisecond
+)
+
+// searchTransient reports whether err is an explicit transient upstream
+// failure worth retrying briefly on the same key/account (#10225): 408,
+// 502/503/504, per-attempt timeout while the caller's ctx is live, or an
+// upstream "temporarily unavailable" / gateway message. Hard 500s, key
+// refusals, and caller cancellations still fail fast or rotate immediately.
+func searchTransient(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil {
+		return false
+	}
+	var r searchRefused
+	if errors.As(err, &r) {
+		return false
+	}
+	var sf searchFailed
+	if errors.As(err, &sf) {
+		switch sf.status {
+		case http.StatusRequestTimeout, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return searchTransientText(sf.msg)
+	}
+	if err.Error() == "no answer in time" || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	return searchTransientText(err.Error())
+}
+
+func searchTransientText(msg string) bool {
+	low := strings.ToLower(msg)
+	return strings.Contains(low, "temporarily unavailable") ||
+		strings.Contains(low, "service unavailable") ||
+		strings.Contains(low, "bad gateway") ||
+		strings.Contains(low, "gateway timeout")
+}
+
+func waitSearchRetry(ctx context.Context, attempt int) bool {
+	d := searchRetryWait * time.Duration(attempt+1)
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
 
 // keyRefusal is whether an answer's status is about the key it was asked
 // with (searchRefused).
@@ -451,6 +527,17 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		// 100 results; no markdownOptions or highlightsOptions, which cost
 		// more and need a key, so its pages are their descriptions
 		post("/v1/web/search", map[string]any{"query": firstRunes(query, contextDevQueryMax), "numResults": n})
+	case "keenable":
+		// Keenable's Search API (docs.keenable.ai/api-reference/search):
+		// with a key POST /v1/search, without one its keyless twin
+		// /v1/search/public, the same body and reply; 1 to 50 results,
+		// each snippet capped to what a page is given here (it runs to
+		// thousands of characters otherwise)
+		path := "/v1/search"
+		if a.Key == "" {
+			path = "/v1/search/public"
+		}
+		post(path, map[string]any{"query": query, "max_results": min(n, 50), "snippet_max_length": pageText})
 	case "searxng":
 		get("/search", url.Values{"q": {query}, "format": {"json"}})
 	case "you":
@@ -479,11 +566,16 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 	if a.Vendor == "jina" {
 		r.Header.Set("X-Respond-With", "no-content")
 	}
+	if a.Vendor == "keenable" && a.Key == "" {
+		// its keyless search needs the app named, or it answers 400
+		// "Missing app identifier" (docs.keenable.ai/api-reference)
+		r.Header.Set("X-Keenable-Title", "magpie")
+	}
 	if a.Key != "" {
 		switch a.Vendor {
 		case "brave":
 			r.Header.Set("X-Subscription-Token", a.Key)
-		case "exa", "you", "tinyfish":
+		case "exa", "you", "tinyfish", "keenable":
 			r.Header.Set("X-API-Key", a.Key)
 		default:
 			r.Header.Set("Authorization", "Bearer "+a.Key)
@@ -532,9 +624,10 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		if volcMsg != "" {
 			msg = volcMsg
 		}
-		if a.Vendor == "you" {
+		if a.Vendor == "you" || a.Vendor == "keenable" {
 			// You.com's error is a code ("payment_required"), its message
-			// beside it the words
+			// beside it the words; Keenable's error is a heading ("Rate
+			// limit exceeded"), its message what happened and until when
 			var e struct{ Message string }
 			if json.Unmarshal(b, &e) == nil && e.Message != "" {
 				msg = e.Message
@@ -565,7 +658,7 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 		if keyRefusal(status) {
 			return nil, searchRefused{status, msg, res.Header.Get("Retry-After")}
 		}
-		return nil, errors.New(msg)
+		return nil, searchFailed{status, msg}
 	}
 	pages, err := readSearchAPI(a.Vendor, b)
 	if err != nil {
@@ -599,6 +692,9 @@ func (s *Server) askPluginSearch(ctx context.Context, a provider.SearchAPI, v pr
 			}
 			if keyRefusal(r.Status) {
 				return nil, searchRefused{r.Status, msg, r.RetryAfter}
+			}
+			if r.Status > 0 {
+				return nil, searchFailed{r.Status, msg}
 			}
 			return nil, errors.New(msg)
 		}
@@ -653,12 +749,13 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		Text          string `json:"text"`
 		Markdown      string `json:"markdown"`
 		Summary       string `json:"summary"`       // deepseek: its longer text for a model
-		Snippet       string `json:"snippet"`       // deepseek: its short one; tinyfish's only text
+		Snippet       string `json:"snippet"`       // deepseek: its short one; tinyfish's and keenable's only text
 		Date          string `json:"date"`          // deepseek: RFC 3339, or null; tinyfish: news and some web pages; jina: age or date
 		PublishedTime string `json:"publishedTime"` // jina: when the page says it was published
+		PublishedAt   string `json:"published_at"`  // keenable: RFC 3339, left out when unknown
 	}
 	var out struct {
-		Results []result `json:"results"` // tavily, exa, searxng, deepseek, ollama, tinyfish
+		Results []result `json:"results"` // tavily, exa, searxng, deepseek, ollama, tinyfish, keenable
 		Web     struct {
 			Results []result `json:"results"`
 		} `json:"web"` // brave
@@ -702,10 +799,7 @@ func readSearchAPI(vendor string, b []byte) ([]foundPage, error) {
 		if title == "" {
 			title = r.URL
 		}
-		age := r.Date
-		if age == "" {
-			age = r.PublishedTime
-		}
+		age := cmp.Or(r.Date, r.PublishedTime, r.PublishedAt)
 		pages = append(pages, foundPage{Title: title, URL: r.URL, Text: clipText(searchPlain(text), pageText), Age: age})
 	}
 	return pages, nil

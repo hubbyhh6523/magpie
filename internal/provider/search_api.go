@@ -3,7 +3,7 @@ package provider
 // Search APIs answer a model's web search when no provider can (#419):
 // Tavily, Brave Search, Exa, Firecrawl, You.com, DeepSeek, Ollama,
 // Volcengine's Doubao Search, Tencent Cloud's Yuanbao Search, TinyFish,
-// Jina, Context.dev, a SearXNG of the user's. They are kept in
+// Jina, Context.dev, Keenable, a SearXNG of the user's. They are kept in
 // providers.json beside the providers, their keys with theirs.
 
 import (
@@ -122,6 +122,11 @@ var SearchVendors = []SearchVendor{
 	// or none: a search with no key is rate limited and never billed
 	// (docs.context.dev/keyless)
 	{ID: "contextdev", Name: "Context.dev", Base: "https://api.context.dev", KeysURL: "https://www.context.dev/dashboard/api-keys", KeyOptional: true, Paths: []string{"/v1/web/search"}},
+	// Keenable's Search API (docs.keenable.ai/api-reference/search, xMopf7RF
+	// on X): POST /v1/search with a key from its console in X-API-Key (a
+	// free key has 100,000 requests a month), or none: /v1/search/public,
+	// limited by address and never billed
+	{ID: "keenable", Name: "Keenable", Base: "https://api.keenable.ai", KeysURL: "https://app.keenable.ai/console/api-keys", KeyOptional: true, Paths: []string{"/v1/search", "/v1/search/public"}},
 	{ID: "searxng", Name: "SearXNG", KeyOptional: true, Paths: []string{"/search"}},
 }
 
@@ -268,12 +273,39 @@ func MaskSearchKey(k string) string {
 	return Mask(k)
 }
 
-// Name is the vendor's name.
+// Name is the vendor's name. A plugin's API that no plugin on gives now
+// (switched off, removed or withdrawn, as the Antigravity plugin's) is
+// named for its plugin, its id's part before the colon: the whole id
+// ("antigravity:antigravity") said the one name twice (Guanran928 on X).
 func (a SearchAPI) Name() string {
 	if v, ok := SearchVendorOf(a.Vendor); ok {
 		return v.Name
 	}
+	if short, _, ok := strings.Cut(a.Vendor, ":"); ok && short != "" {
+		return short
+	}
 	return a.Vendor
+}
+
+// SearchPluginGone says a plugin's search API (an id "short:id") has no
+// plugin that is on to give it: its plugin is switched off, removed or
+// withdrawn, so nothing asks it. A plugins list that can't be read says
+// not gone: unknown, never gone.
+func SearchPluginGone(id string) bool {
+	short, _, ok := strings.Cut(id, ":")
+	if !ok {
+		return false
+	}
+	l, err := plugin.LoadNow()
+	if err != nil {
+		return false
+	}
+	for _, e := range l.Plugins {
+		if !e.Off && plugin.SearchShort(e.Spec) == short {
+			return false
+		}
+	}
+	return true
 }
 
 // Base is the address it is asked at, without a slash at its end, nor

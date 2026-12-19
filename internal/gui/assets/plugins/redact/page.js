@@ -4,9 +4,14 @@
 // them too; Try it uses this page's maskMatches in turn). What a
 // placeholder stood for is in this magpie's memory alone, never on disk,
 // so after a restart it is gone; so is the text a request went out with
-// (/api/masking/sent), kept for the newest requests only.
+// (/api/masking/sent), kept for the newest requests only. A record says
+// restarted only when it was made before this magpie started (masking.go);
+// one let go for newer requests says that instead (sppp on Discord).
 
 const stillMotion = calm;
+// what a value's tip says once memory no longer has it: the core's
+// restart text only where it was masked before this magpie started
+const maskGone = (restarted) => restarted ? t("Not in memory: magpie has restarted since. The value itself is never written to disk") : t("No longer in memory: magpie keeps values for the newest requests only. The value itself is never written to disk");
 // a placeholder magpie sent for a value, {{KIND_xxxx}}; only this page reads it
 const PLACEHOLDER = /\{\{[^{}\s]{1,64}\}\}/g;
 // maskMatches is text's stand-ins as matchAll gives them: its {{…}}
@@ -129,23 +134,26 @@ function drawMaskCard() {
   const head = el("div", "msk-head"), words = el("div", "msk-title");
   words.append(el("h2", "", t("Kept from vendors")),
     el("span", "msk-sub", on ? t("Masked on this computer before each request left it, and put back in each answer") : t("Masking is off: requests go to vendors as they are")));
-  head.append(words, el("span", "grow"));
+  // the controls go under the words together, never one beside a
+  // squeezed title and the rest a row lower (Datenschutz & Sicherheit)
+  const acts = el("div", "msk-acts");
+  head.append(words, el("span", "grow"), acts);
   if (!on) {
     const b = el("button", "text", t("Turn on masking"));
     b.type = "button";
     b.onclick = maskTurnOn;
-    head.append(b);
+    acts.append(b);
   } else {
     // back to its settings (netube99 on X), unless Turn off goes there
     if (!maskSettings().redactWords?.length) {
       const set = el("button", "link", t("Settings") + " › " + $("#setTab-privacy").textContent);
       set.type = "button";
       set.onclick = (e) => openSettingsAt(e, "privacy", "#redactList .row");
-      head.append(set);
+      acts.append(set);
     }
-    head.append(maskOffButton());
+    acts.append(maskOffButton());
   }
-  if (sum?.requests || maskDays === 30) head.append(segs([["7", t("7 days")], ["30", t("30 days")]], String(maskDays), (v) => {
+  if (sum?.requests || maskDays === 30) acts.append(segs([["7", t("7 days")], ["30", t("30 days")]], String(maskDays), (v) => {
     maskDays = +v;
     try { localStorage.setItem("magpie.maskDays", v); } catch {}
     maskLoad(true)?.then(() => { drawMaskCard(); drawMaskList(); });
@@ -168,8 +176,8 @@ function drawMaskCard() {
   stat(t("Requests"), sum.requests);
   if (sum.blocked) stat(t("Held back"), sum.blocked, "held");
   if (sum.putBack || sum.notPutBack) {
-    stat(t("Put back"), sum.putBack);
-    stat(t("Not put back"), sum.notPutBack, sum.notPutBack ? "held" : "");
+    stat(t("Put back"), sum.putBack ?? 0);
+    stat(t("Not put back"), sum.notPutBack ?? 0, sum.notPutBack ? "held" : "");
   }
   nums.append(stats);
   const days = el("div", "msk-days");
@@ -192,7 +200,7 @@ function maskOffCard(box) {
   b.type = "button";
   b.onclick = maskTurnOn;
   const also = el("span", "msk-also");
-  const link = el("button", "text", t("Settings › Privacy"));
+  const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
   link.onclick = (e) => openSettingsAt(e, "privacy");
   also.append(el("span", "", t("You can also change it in")), link);
@@ -211,7 +219,7 @@ function maskNone() {
     return box;
   }
   box.append(el("span", "", t("Only keys, passwords and tokens are masked now, and a request that carries one shows here as it goes. Emails and phone numbers are masked once Mask personal data is on, in")));
-  const link = el("button", "text", t("Settings › Privacy"));
+  const link = el("button", "text", t("Settings › Privacy & Security"));
   link.type = "button";
   link.onclick = (e) => openSettingsAt(e, "privacy");
   box.append(" ", link);
@@ -250,7 +258,7 @@ function maskChecked(sum) {
 }
 // the way off, beside the way on (ZekeXiao on X: "脱敏好像只有一个打开
 // 开关，不能关？"). Both switches go off at once. Your own words mask with neither
-// on, and only Settings › Privacy can take them out, so with words the
+// on, and only Settings › Privacy & Security can take them out, so with words the
 // button opens it there, and says so, rather than leave the page
 // saying off while words still mask
 function maskOffButton() {
@@ -258,7 +266,7 @@ function maskOffButton() {
   const b = el("button", "text", t(words ? "Turn off in Settings" : "Turn off masking"));
   b.type = "button";
   if (words) {
-    b.title = t("Your own masked words still mask until you take them out, in Settings › Privacy");
+    b.title = t("Your own masked words still mask until you take them out, in Settings › Privacy & Security");
     b.onclick = (e) => openSettingsAt(e, "privacy");
     return b;
   }
@@ -717,7 +725,8 @@ function maskRecordRow(r) {
 }
 
 // the values masked most, as the summary ranks them: what a facet can
-// narrow them by; one opens the requests with its kind
+// narrow them by; one opens the requests with its kind, and a right-click
+// opens the same menu as a value in one request
 function maskValueList(box, sum) {
   const f = maskL.facet;
   const vs = (sum?.values || []).filter((v) => (!maskL.kind || v.kind === maskL.kind) && (f !== "secret" || MASK_SECRET_KINDS.includes(v.kind)) && (f !== "rule" && f !== "model" || v.by === f) && f !== "blocked");
@@ -735,8 +744,15 @@ function maskValueList(box, sum) {
     const kind = el("span", "k");
     kind.append(maskDot(v.kind), el("span", "", maskKindName(v.kind)));
     c.append(el("span", "i", String(i + 1).padStart(2, "0")), el("span", "sh", sh), kind, el("span", "by", maskByName(v.by)), bar, el("span", "x", fmtN(v.n)));
-    maskTipOn(c, { p: v.p, kind: v.kind, by: v.by, meta: t(v.requests === 1 ? "In 1 request, {when}" : "In {n} requests, most recently {when}", { n: fmtN(v.requests), when: ago(v.last) }) });
+    maskTipOn(c, { p: v.p, kind: v.kind, by: v.by, gone: maskGone(v.restarted), meta: t(v.requests === 1 ? "In 1 request, {when}" : "In {n} requests, most recently {when}", { n: fmtN(v.requests), when: ago(v.last) }) });
     c.onclick = () => { maskL.mode = "req"; maskNarrow({ kind: v.kind, facet: "" }); };
+    // a right-click opens a request's value menu here too (cxzlw on
+    // Discord): Copy it, or put it on Never mask, while this magpie still
+    // knows it
+    c.oncontextmenu = (e) => {
+      e.preventDefault();
+      maskValue(v.p).then((s) => { if (typeof s === "string" && c.isConnected) maskValueMenu(c, { p: v.p, b: v.by }, { vals: maskValues }); });
+    };
     list.append(c);
   }
   box.append(head, list);
@@ -861,7 +877,10 @@ function drawMaskOne() {
 function maskSteps(r, o) {
   const ol = el("ol", "msk-steps");
   ol.setAttribute("aria-label", t("What happened"));
-  const memory = o.sent || o.vals.size || Object.keys(r.snips || {}).length;
+  // held: this run's memory has the record, so what its answer put back
+  // is known, none included, though Show request content keeps no text
+  // of it (masking.go)
+  const memory = o.sent || o.vals.size || Object.keys(r.snips || {}).length || r.held;
   const back = Object.values(r.back || {}).reduce((a, n) => a + n, 0);
   const by = [...new Set((r.values || []).map((x) => maskByName(x.b)))].join(", ");
   const a = maskWho(r.agent, "agent").name, p = r.provider ? maskWho(r.provider, "provider").name : t("A vendor");
@@ -873,7 +892,7 @@ function maskSteps(r, o) {
     r.blocked ? ["none", t("Put back"), t("Nothing was sent")]
       : back ? ["", t(back === 1 ? "Put back 1" : "Put back {n}", { n: fmtN(back) }), t("In the answer, before {agent} got it", { agent: a })]
       : memory ? ["none", t("Nothing to put back"), t("The answer named no placeholder")]
-      : ["none", t("Put back"), t("Not known after a restart")],
+      : ["none", t("Put back"), r.restarted ? t("Not known after a restart") : t("No longer in memory")],
   ];
   steps.forEach(([cls, title, sub], i) => {
     const li = el("li", cls);
@@ -930,8 +949,12 @@ function maskInk(into, text, here, o, info) {
       mark = el("mark", "msk-orig" + (typeof v === "string" ? "" : " gone"), typeof v === "string" ? v : maskShape(x.h, x.l));
       mark.style.setProperty("--k", maskColor(x.k));
       mark.tabIndex = 0;
-      maskTipOn(mark, { p: m[0], kind: x.k, by: x.b });
-    } else mark = maskPlace("msk-ph", m[0], x);
+      maskTipOn(mark, { p: m[0], kind: x.k, by: x.b, gone: maskGone(o.r?.restarted) });
+    } else {
+      // as the core's maskPlace, with this page's word for a value let go
+      mark = maskPlace("msk-ph", m[0], x);
+      maskTipOn(mark, { p: m[0], kind: x.k || m[0].slice(2, -2).replace(/_[^_]*$/, ""), by: x.b || "known", gone: maskGone(o.r?.restarted) });
+    }
     mark.dataset.p = m[0];
     maskActsOn(mark, x, o);
     into.append(mark);
@@ -957,7 +980,7 @@ function maskActsOn(mark, x, o) {
   };
 }
 // maskValueMenu: Copy puts the value itself on the clipboard; Never mask
-// adds it to Settings › Privacy's list of that name (/api/masking/allow,
+// adds it to Settings › Privacy & Security's list of that name (/api/masking/allow,
 // the same list), so new messages send it as written while the ones sent
 // before stay masked and the vendor's cache of them still matches
 // (redact's allowkept.go, NicoleS76448271 on X). A value of the user's
@@ -1012,12 +1035,23 @@ function maskContent(r, o, info) {
   // (brianeee2 on X, in Docker). A request held back sent nothing, and its
   // card says so.
   const snips = o.leaves || o.sent === undefined ? null : maskSnipTexts(r);
+  // Show request content off (in gateway mode unless turned on) keeps
+  // none of it: said as the context card says it (ctxtext.js), never as
+  // a restart (rigentei on X, magpie in Docker)
+  const hidden = !!r.hidden && !known && !r.blocked;
   const gone = !snips || r.blocked ? ""
+    : hidden ? (gatewayMode ? t("magpie keeps none of what requests said") : t("Show request content is off in Settings › Privacy & Security: magpie keeps none of what requests said"))
     : o.unread && !known ? t("magpie couldn't read this request's text or its values just now, so only what the vendor saw can be shown.")
     : snips.length ? (o.vals.size
       ? t("This request's whole text is no longer in memory: magpie keeps it for the newest requests only. The lines around each value are still here.")
-      : t("What was written is kept in memory only, and magpie has restarted since. Still here: each value's kind, length and first characters, and the line around each placeholder as the vendor got it."))
-    : t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie has restarted since. The record keeps each value's kind, length and first characters.");
+      : r.restarted ? t("What was written is kept in memory only, and magpie has restarted since. Still here: each value's kind, length and first characters, and the line around each placeholder as the vendor got it.")
+      : t("The values masked in this request are no longer in memory: magpie keeps them for the newest requests only. Still here: each value's kind, length and first characters, and the line around each placeholder as the vendor got it."))
+    // restarted only when it was: the server says the record is older
+    // than this magpie, and when it started. Without that, memory let
+    // the request go for newer ones, magpie still running (sppp)
+    : r.restarted ? t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie restarted after it, at {when}. The record keeps each value's kind, length and first characters.", { when: stamp(r.started) })
+    : o.vals.size ? t("This request's text is no longer in memory: magpie keeps it for the newest requests only. The values masked in it are still here.")
+    : t("This request's text and the values masked in it are no longer in memory: magpie keeps them for the newest requests only, never on disk. The record keeps each value's kind, length and first characters.");
   if (!known && o.sent !== undefined) for (const b of sg.querySelectorAll("button")) if (!b.getAttribute("aria-pressed") || b.getAttribute("aria-pressed") === "false") {
     b.disabled = true;
     if (gone) b.title = gone;
@@ -1026,13 +1060,32 @@ function maskContent(r, o, info) {
   sec.append(head);
   const view = known || o.sent === undefined ? o.view : "vendor";
   if (o.sent === undefined) return sec.append(el("div", "msk-none", t("Loading…"))), sec;
-  if (gone) sec.append(el("p", "msk-gone", gone));
+  if (gone) {
+    const p = sec.appendChild(el("p", "msk-gone", gone));
+    if (hidden && !gatewayMode) {
+      const go = el("button", "text", t("Settings › Privacy & Security"));
+      go.type = "button";
+      go.onclick = (e) => openSettingsAt(e, "privacy", "#hideRequestTextRow");
+      p.append(" ", go);
+    }
+  }
 
+  // the values read off an image the request carried: no text of it has
+  // their placeholders, which were drawn in the image's boxes, so they are
+  // one item of their own, each as written here and as the vendor got
+  // it, beside the images as they went (rigentei on X)
+  const imgPs = (r.values || []).filter((x) => x.img && x.p && x.a !== "warn" && x.a !== "unread").map((x) => x.p);
+  const pics = imgPs.length && o.leaves ? maskPics(o.leaves) : new Map();
+  const imgItem = imgPs.length && (known || pics.size) ? { img: imgPs, pics: [...pics.values()] } : null;
   let items;
   if (o.leaves) {
     items = [];
     let fold = null;
     for (const l of o.leaves) {
+      if (pics.has(l)) {
+        if (imgItem && !items.includes(imgItem)) { fold = null; items.push(imgItem); }
+        continue;
+      }
       const changed = [...maskMatches(l.text, info)].some((m) => info.has(m[0]));
       if (changed) { fold = null; items.push({ leaf: l }); continue; }
       if (!fold) items.push(fold = { fold: [] });
@@ -1043,6 +1096,7 @@ function maskContent(r, o, info) {
     // record: the request's whole text was in memory, and is no longer
     items = snips.map((text) => ({ leaf: { path: "", role: "", text } }));
   }
+  if (imgItem && !items.includes(imgItem)) items.unshift(imgItem);
   const list = el("div", "msk-msgs" + (view === "both" ? " both" : ""));
   if (view === "both") {
     const cols = el("div", "msk-cols");
@@ -1071,6 +1125,7 @@ function maskContent(r, o, info) {
       }
       return list.append(f);
     }
+    if (it.img) return list.append(maskImageItem(it, view, o, info));
     const l = it.leaf, m = el("div", "msk-msg");
     const n = [...maskMatches(l.text, info)].filter((x) => info.has(x[0])).length;
     const mh = el("div", "msk-mhead");
@@ -1104,6 +1159,57 @@ function maskContent(r, o, info) {
   return sec;
 }
 
+// maskPics: the images among a request's leaves, each as the data: URL
+// to show it by: one written as such (Chat, Responses), or the base64 of
+// Anthropic's source.data and Gemini's inlineData.data with its type
+// beside it
+const MASK_PIC = /^data:image\/(png|jpeg|gif|webp);base64,/;
+function maskPics(leaves) {
+  const out = new Map(), byPath = new Map(leaves.map((l) => [l.path, l.text]));
+  for (const l of leaves) {
+    if (MASK_PIC.test(l.text)) { out.set(l, l.text); continue; }
+    const m = /^(.*\.(?:source|inlineData|inline_data))\.data$/.exec(l.path);
+    if (!m || l.text.length < 64) continue;
+    const type = byPath.get(m[1] + ".media_type") || byPath.get(m[1] + ".mimeType") || byPath.get(m[1] + ".mime_type") || "";
+    if (/^image\/(png|jpeg|gif|webp)$/.test(type)) out.set(l, "data:" + type + ";base64," + l.text);
+  }
+  return out;
+}
+// maskImageItem: the values found in images, as written here and as the
+// vendor got them, its placeholders drawn where each value was, with the
+// images as they went under the vendor's side
+function maskImageItem(it, view, o, info) {
+  const m = el("div", "msk-msg msk-imgmsg");
+  const mh = el("div", "msk-mhead");
+  mh.append(el("span", "msk-role", t("Text in images")), el("span", "grow"), el("span", "msk-count", t(it.img.length === 1 ? "1 value" : "{n} values", { n: fmtN(it.img.length) })));
+  m.append(mh);
+  const col = (here) => {
+    const c = el("div", "msk-text");
+    it.img.forEach((p, i) => {
+      if (i) c.append(document.createTextNode("  "));
+      maskInk(c, p, here, o, info);
+    });
+    if (!here && it.pics.length) {
+      const row = el("div", "msk-pics");
+      for (const src of it.pics.slice(0, 4)) {
+        const img = el("img", "msk-pic");
+        img.alt = t("Image");
+        img.decoding = "async";
+        img.src = src;
+        row.append(img);
+      }
+      if (it.pics.length > 4) row.append(el("span", "msk-gap", t("{n} more", { n: fmtN(it.pics.length - 4) })));
+      c.append(row);
+    }
+    return c;
+  };
+  const body = el("div", "msk-mbody");
+  if (view === "both") body.append(col(true), col(false));
+  else body.append(col(view === "here"));
+  m.append(body);
+  return m;
+}
+
 // maskHow: each value, what it became, who found it, where it was, and
 // how often the answer had it put back; picked, its places light up
 function maskHow(r, o, info) {
@@ -1118,7 +1224,7 @@ function maskHow(r, o, info) {
     w.add(l.path);
     where.set(m[0], w);
   }
-  const memory = o.sent || o.vals.size;
+  const memory = o.sent || o.vals.size || r.held;
   for (const x of vs) {
     const b = el("button", "msk-val");
     b.type = "button";
@@ -1129,23 +1235,33 @@ function maskHow(r, o, info) {
     top.append(maskDot(x.k), el("span", "msk-vk", maskKindName(x.k)), el("span", "grow"));
     if (x.a === "warn") top.append(el("span", "mr-act warn", t("Sent as written")));
     else if (x.a === "block") top.append(el("span", "mr-act block", t("Held back")));
+    // an image whose text couldn't be read on this computer went as it
+    // was: no value, nothing to show but how many
+    else if (x.a === "unread") top.append(el("span", "mr-act warn", t("Image unread")));
     top.append(el("span", "msk-vx", "×" + fmtN(x.n || 1)));
+    if (x.a === "unread") {
+      b.append(top);
+      b.disabled = true;
+      aside.append(b);
+      continue;
+    }
     const v = o.vals.get(x.p), shown = o.pick === x.p && typeof v === "string" ? v : maskShape(x.h, x.l);
     const mid = el("div", "msk-vmid");
-    mid.append(el("span", "msk-vshown", shown), svg("M1 8h11M9 5l3 3-3 3", 12, 1.3), el("span", "msk-vph", x.a === "warn" ? t("as written") : x.p));
+    mid.append(el("span", "msk-vshown", shown), svg("M1 8h11M9 5l3 3-3 3", 12, 1.3), el("span", "msk-vph", x.a === "warn" ? t("as written") : x.img && !where.has(x.p) ? t("covered in the image") : x.p));
     const meta = el("dl", "msk-vmeta");
     const add = (k, val) => meta.append(el("dt", "", k), el("dd", "", val));
     add(t("Found by"), maskByName(x.b));
     const w = [...(where.get(x.p) || [])];
     if (w.length) add(t("Where"), w[0] + (w.length > 1 ? " +" + (w.length - 1) : ""));
+    else if (x.img) add(t("Where"), t("In an image"));
     const n = r.back?.[x.p] || 0;
-    add(t("In the answer"), n ? t(n === 1 ? "Put back 1" : "Put back {n}", { n: fmtN(n) }) : r.blocked ? "—" : memory || r.back ? t("Not named") : t("Not known after a restart"));
+    add(t("In the answer"), n ? t(n === 1 ? "Put back 1" : "Put back {n}", { n: fmtN(n) }) : r.blocked ? "—" : memory || r.back ? t("Not named") : r.restarted ? t("Not known after a restart") : t("No longer in memory"));
     b.append(top, mid, meta);
     b.onclick = () => { o.pick = o.pick === x.p ? "" : x.p; drawMaskOne(); };
     b.oncontextmenu = (e) => { if (typeof o.vals.get(x.p) !== "string") return; e.preventDefault(); maskValueMenu(b, x, o); };
     aside.append(b);
   }
-  aside.append(el("p", "msk-note", t("A value itself is in this computer's memory only: shown while it is pointed at or picked, and gone once magpie restarts. The record on disk keeps its kind, length and first characters.")));
+  aside.append(el("p", "msk-note", t("A value itself is in this computer's memory only, for the newest requests: shown while it is pointed at or picked, and gone once newer requests take its place or magpie restarts. The record on disk keeps its kind, length and first characters.")));
   return aside;
 }
 // a value picked lights its places; the rest fade

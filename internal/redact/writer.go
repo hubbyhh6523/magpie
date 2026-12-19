@@ -165,7 +165,10 @@ func (rw *Writer) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		ev := append([]byte(nil), b[:i+n]...)
+		// the event is read where it sits in the buffer: nothing is
+		// written to the buffer before event is done with it, and what
+		// it holds for the next event is copied out
+		ev := b[:i+n]
 		rw.buf.Next(i + n)
 		if err := rw.event(ev); err != nil {
 			return len(p), err
@@ -262,14 +265,23 @@ func (rw *Writer) event(ev []byte) error {
 		_, err := rw.w.Write(rebuild(pre, dispatchRestoreJSONCounted(data, rw.count(), &rw.missed), post))
 		return err
 	}
-	ctx := name + "|" + eventCtx(data)
+	// ctx is read only when an event is held, or one is: it was a walk
+	// of every event's JSON, beside its type's and the one putting
+	// values back
+	ctx := ""
+	ctxOf := func() string {
+		if ctx == "" {
+			ctx = name + "|" + eventCtx(data)
+		}
+		return ctx
+	}
 	var texts *pieces // read once, if this event goes on with a text or holds one
 	// the starts of placeholders the last event ended in go on here, each
 	// on the string of the text it was cut from
 	var carry map[string]string
 	if p := rw.pending; p != nil {
 		var on map[string]bool
-		if p.ctx == ctx {
+		if p.ctx == ctxOf() {
 			texts = piecesOf(data)
 			for path, t := range texts.on(p.tails) {
 				if carry == nil {
@@ -288,11 +300,14 @@ func (rw *Writer) event(ev []byte) error {
 	if typ == "" {
 		typ = name
 	}
-	// The event's texts are gathered first and put back in one batch:
-	// a call per string made a streamed event three to eight serial
-	// round trips to the sidecar. The tail of each is decided here, in
-	// walk order, exactly as the single walk decided it; a held tail's
-	// cut rides in the same batch, uncounted.
+	// With the sidecar on or shadowing, the event's texts are gathered
+	// first and put back in one batch: a call per string made a
+	// streamed event three to eight serial round trips to the sidecar.
+	// The tail of each is decided here, in walk order, exactly as the
+	// single walk decided it; a held tail's cut rides in the same
+	// batch, uncounted. With it off, Go puts each back in the one walk
+	// (TestWriterStreamAllocates).
+	batch := sidecarModeOf() != sidecarOff
 	var tails, text, cuts map[string]string
 	var items []restoreItem
 	// each string of the event in walk order: its place in items, or
@@ -304,12 +319,14 @@ func (rw *Writer) event(ev []byte) error {
 	}
 	var order []gathered
 	var cutAt map[string]int
-	walk(data, func(path, key, s string) string {
+	restored, _ := walk(data, func(path, key, s string) string {
 		if c, ok := carry[path]; ok {
 			s = c + s
 		}
 		if sealedText(key, s) {
-			order = append(order, gathered{-1, s})
+			if batch {
+				order = append(order, gathered{-1, s})
+			}
 			return s
 		}
 		if sidecarModeOf() != sidecarOn {
@@ -335,36 +352,48 @@ func (rw *Writer) event(ev []byte) error {
 					}
 					tails[t] = s[len(s)-n:]
 					text[path] = t
-					cutAt[path] = len(items)
-					items = append(items, restoreItem{s[:len(s)-n], asJSON(key, typ), false})
+					if batch {
+						cutAt[path] = len(items)
+						items = append(items, restoreItem{s[:len(s)-n], asJSON(key, typ), false})
+					} else {
+						cuts[path] = Restore(s[:len(s)-n], asJSON(key, typ))
+					}
 				}
 			}
 		}
-		// counted here only: cut is s again without its tail, and
-		// whichever of the two goes out, the places are these
+		if !batch {
+			// counted here only: cut is s again without its tail, and
+			// whichever of the two goes out, the places are these
+			return restore(s, asJSON(key, typ), rw.count(), nil)
+		}
 		order = append(order, gathered{len(items), ""})
 		items = append(items, restoreItem{s, asJSON(key, typ), true})
 		return s
 	})
-	restoredItems := dispatchRestoreCountedBatch(items, rw.count(), &rw.missed)
-	for path, i := range cutAt {
-		cuts[path] = restoredItems[i]
-	}
-	at := 0
-	restored, _ := walk(data, func(path, key, s string) string {
-		g := order[at]
-		at++
-		if g.item < 0 {
-			return g.sealed
+	if batch {
+		restoredItems := dispatchRestoreCountedBatch(items, rw.count(), &rw.missed)
+		for path, i := range cutAt {
+			cuts[path] = restoredItems[i]
 		}
-		return restoredItems[g.item]
-	})
+		at := 0
+		restored, _ = walk(data, func(path, key, s string) string {
+			g := order[at]
+			at++
+			if g.item < 0 {
+				return g.sealed
+			}
+			return restoredItems[g.item]
+		})
+	}
 	full := rebuild(pre, restored, post)
 	if tails == nil {
 		_, err := rw.w.Write(full)
 		return err
 	}
-	rw.pending = &held{ctx: ctx, tails: tails, text: text, cuts: cuts, full: full, pre: pre, post: post, data: restored}
+	// pre, post and what was put back may be ev's own bytes, which are
+	// the buffer's until the next write
+	rw.pending = &held{ctx: ctxOf(), tails: tails, text: text, cuts: cuts, full: full,
+		pre: bytes.Clone(pre), post: bytes.Clone(post), data: bytes.Clone(restored)}
 	return nil
 }
 

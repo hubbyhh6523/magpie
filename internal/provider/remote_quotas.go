@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -186,7 +187,7 @@ func CachedCards(now time.Time) []SubscriptionQuota {
 	plans, balances = withKeyNames(plans), withKeyNames(balances)
 	plans, balances = withKeyReadings(plans, ps, "plan"), withKeyReadings(balances, ps, "balance")
 	plans, subs = seatCards(plans, subs)
-	subs = WithImageLane(withAccountNames(subs), now)
+	subs = withSignInEnds(WithImageLane(withAccountNames(subs), now), now)
 	out := []SubscriptionQuota{}
 	for _, g := range []struct {
 		kind string
@@ -524,6 +525,10 @@ func RemoteQuotaHistories(ctx context.Context, days string) []QuotaHistory {
 			}
 			for j := range hs {
 				hs[j].Provider = p.ID + "/" + hs[j].Provider
+				// a magpie older than withoutBlips keeps them
+				for l := range hs[j].Lines {
+					hs[j].Lines[l].Points = withoutBlips(hs[j].Lines[l].Points)
+				}
 			}
 			got[i] = hs
 		}()
@@ -617,22 +622,34 @@ func remoteBodyAs(ctx context.Context, p Provider, method, path string, wait tim
 // not "", and giving back the answer's ETag. A 304 is a nil body and no
 // error: what was read with tag is still what the remote has.
 func remoteBodyTagged(ctx context.Context, p Provider, method, path string, wait time.Duration, max int64, noShare, tag string) ([]byte, string, error) {
+	return remoteSend(ctx, p, method, path, nil, wait, max, noShare, tag)
+}
+
+// remoteSend is remoteBodyTagged sending body, JSON, when it isn't nil.
+func remoteSend(ctx context.Context, p Provider, method, path string, body []byte, wait time.Duration, max int64, noShare, tag string) ([]byte, string, error) {
 	// through p's own transport, as its model calls go: its proxy, its
 	// client certificate and the server certificate it trusts
 	ctx, cancel := context.WithTimeout(p.Via(ctx), wait)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, method, p.Anthropic+path, nil)
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, p.Anthropic+path, rd)
 	if err != nil {
 		return nil, "", err
 	}
 	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if tag != "" {
 		req.Header.Set("If-None-Match", tag)
 	}
 	p.signRemote(req, p.Key)
 	res, err := p.Do(http.DefaultClient, req)
 	if err != nil {
-		return nil, "", fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), err)
+		return nil, "", fmt.Errorf("%s %s: %w", errRemoteUnreachable, remoteName(p), WithRemoteReachHint(p, err))
 	}
 	defer res.Body.Close()
 	if tag != "" && res.StatusCode == http.StatusNotModified {

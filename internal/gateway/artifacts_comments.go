@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/artifact"
+	"github.com/yetone/magpie/internal/usage"
 )
 
 // The comments API (docs/subsystems/artifacts.md, "Comments"): what the
@@ -32,8 +33,10 @@ type artifactCommentCall struct {
 	Quote    string           `json:"quote"`
 	Text     string           `json:"text"`
 	Resolved bool             `json:"resolved"`
-	// Send: the comment goes to the agent too
-	Send bool `json:"send"`
+	// Send: the comment goes to the agent too; Agent, to which one
+	// (commentAgentInfo's Agents), else commentSendAgent's
+	Send  bool   `json:"send"`
+	Agent string `json:"agent"`
 	// Version is the version the comment was made on
 	Version int `json:"version"`
 }
@@ -61,8 +64,8 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 		artifactAPIError(w, http.StatusBadRequest, "transform_error", "the call isn't JSON: "+err.Error())
 		return
 	}
-	if !local(r) || !loopbackHost(r.Host) {
-		artifactAPIError(w, http.StatusForbidden, "unavailable", "an artifact's comments are reached from a browser on this computer, at "+URL())
+	if !artifactViewerOK(r) {
+		artifactAPIError(w, http.StatusForbidden, "unavailable", "an artifact's comments are reached from "+artifactViewerWhere())
 		return
 	}
 	id, n, ok := ArtifactRef(r.PathValue("ref"))
@@ -120,43 +123,52 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 			if ts == nil {
 				ts = []artifact.Thread{}
 			}
-			out = map[string]any{"threads": ts, "version": a.Latest().N, "agent": s.commentAgent(a), "me": who.ID}
+			out = map[string]any{"threads": ts, "version": a.Latest().N, "versions": shellVersions(a), "agent": s.commentAgent(a), "me": who.ID}
 		}
 	case "can":
 		out = map[string]any{"can": s.commentAgent(a).Can}
 	case "create":
-		if c.Send && s.commentAgent(a).Can != "available" {
-			err = &artifact.CommentError{Code: "claude_unavailable", Message: "no agent can take it now; nothing was posted"}
-			break
+		var ag string
+		if c.Send {
+			if ag, err = commentSendAgent(a, c.Agent, nil); err != nil {
+				break
+			}
 		}
 		var t artifact.Thread
 		t, err = artifact.StartThread(id, artifact.NewThread{Anchor: c.Anchor, Label: c.Label, Detail: c.Detail, Quote: c.Quote, Version: c.Version, Author: who.ID, Text: c.Text, Sent: c.Send})
 		if err == nil {
 			if c.Send {
-				err = s.sendThread(a, t.ID)
+				err = s.sendThread(a, t.ID, ag)
 			}
 			out = map[string]any{"threadId": t.ID, "commentId": t.Comments[0].ID}
 		}
 	case "reply":
-		if c.Send && s.commentAgent(a).Can != "available" {
-			err = &artifact.CommentError{Code: "claude_unavailable", Message: "no agent can take it now; nothing was posted"}
-			break
+		var ag string
+		if c.Send {
+			var t artifact.Thread
+			if t, err = artifact.GetThread(id, c.Thread); err != nil {
+				break
+			}
+			if ag, err = commentSendAgent(a, c.Agent, &t); err != nil {
+				break
+			}
 		}
 		var cm artifact.Comment
 		if cm, err = artifact.Reply(id, c.Thread, who.ID, "", c.Text, c.Send); err == nil {
 			if c.Send {
-				err = s.sendThread(a, c.Thread)
+				err = s.sendThread(a, c.Thread, ag)
 			}
 			out = map[string]any{"threadId": c.Thread, "commentId": cm.ID}
 		}
 	case "send":
-		// a thread already written, to the agent
-		if s.commentAgent(a).Can != "available" {
-			err = &artifact.CommentError{Code: "claude_unavailable", Message: "no agent can take it now"}
+		// a thread already written, to the agent: Try again
+		var t artifact.Thread
+		if t, err = artifact.GetThread(id, c.Thread); err != nil {
 			break
 		}
-		if _, err = artifact.GetThread(id, c.Thread); err == nil {
-			err = s.sendThread(a, c.Thread)
+		var ag string
+		if ag, err = commentSendAgent(a, c.Agent, &t); err == nil {
+			err = s.sendThread(a, c.Thread, ag)
 		}
 	case "stop":
 		err = s.stopThread(id, c.Thread)
@@ -191,6 +203,34 @@ func (s *Server) artifactComments(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// artifactShellVersion is one version entry the shell's toolbar lists
+// (newest first, via shellVersions): never exposes local paths (cwd,
+// filesDir) or file lists.
+type artifactShellVersion struct {
+	N         int       `json:"n"`
+	At        time.Time `json:"at"`
+	Label     string    `json:"label,omitempty"`
+	Agent     string    `json:"agent,omitempty"`
+	AgentName string    `json:"agentName,omitempty"`
+}
+
+func shellVersions(a *artifact.Artifact) []artifactShellVersion {
+	out := make([]artifactShellVersion, 0, len(a.Versions))
+	for i := len(a.Versions) - 1; i >= 0; i-- {
+		v := a.Versions[i]
+		sv := artifactShellVersion{N: v.N, At: v.At, Label: v.Label, Agent: v.Agent}
+		if v.Agent != "" && v.Agent != artifact.PageAgent {
+			if ag := sendAgentOf(v.Agent); ag != "" {
+				sv.AgentName = sendAgentNames[ag]
+			} else if n := usage.AgentName(v.Agent); n != v.Agent {
+				sv.AgentName = n
+			}
+		}
+		out = append(out, sv)
+	}
+	return out
+}
+
 // artifactShellEvents is the viewer shell's stream, at
 // <page>/_api/shell?t=<shell token>: {"comments":true} when the threads
 // change, here or in another process, and {"version":n} when a version
@@ -200,8 +240,8 @@ func (s *Server) artifactShellEvents(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
-	if !local(r) || !loopbackHost(r.Host) {
-		artifactAPIError(w, http.StatusForbidden, "unavailable", "an artifact's comments are reached from a browser on this computer, at "+URL())
+	if !artifactViewerOK(r) {
+		artifactAPIError(w, http.StatusForbidden, "unavailable", "an artifact's comments are reached from "+artifactViewerWhere())
 		return
 	}
 	id, _, ok := ArtifactRef(r.PathValue("ref"))

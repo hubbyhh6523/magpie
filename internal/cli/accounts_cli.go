@@ -15,6 +15,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/yetone/magpie/internal/agent"
+	"github.com/yetone/magpie/internal/claudecode"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
@@ -35,7 +36,7 @@ func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "discovery" {
 		return accountsDiscoveryCmd(args[2:])
 	}
-	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch <codex|claude|agy-cli> [on|off] | magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
+	const usage = "usage: magpie accounts [claude|codex|grok|copilot|gemini|antigravity|zed|factory|mimo|<plugin>] [--json] | magpie accounts add <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> | magpie accounts add copilot [--host <name>.ghe.com] | magpie accounts import <codex|claude|antigravity|factory|<plugin>> <file>... [--yes] | magpie accounts import codex <file>... --access-only [--yes] | magpie accounts access-only codex <email> [on|off] | magpie accounts pi [<email>|off] | magpie accounts refresh [--json] | magpie accounts checkin [--json] | magpie accounts switch|forget <claude|codex|gemini|antigravity|zed|factory|mimo|<plugin>> <email> | magpie accounts switch <claude|codex> next | magpie accounts switch|forget copilot <login>[@<name>.ghe.com] [--host <name>.ghe.com] | magpie accounts project <gemini|antigravity> <email> <gcp-project-id> | magpie accounts alias <agent|<plugin>> <email> [<name>|--clear] | magpie accounts switch-only <codex|claude|agy-cli> [on|off] | magpie accounts auto-switch <codex|claude|agy-cli> [on|off] | magpie accounts apart claude [on|off] | magpie accounts signin <workbuddy|workbuddy-ai> [switch|forget <name>]"
 	agentID := func(s string) (string, error) {
 		switch strings.ToLower(s) {
 		case "claude", "cc":
@@ -134,6 +135,9 @@ func accountsCmd(args []string) error {
 	if len(args) > 1 && args[1] == "auto-switch" {
 		return autoSwitchCmd(args[2:])
 	}
+	if len(args) > 1 && args[1] == "apart" {
+		return apartCmd(args[2:])
+	}
 	if len(args) > 1 && args[1] == "signin" {
 		return appSignInCmd(args[2:])
 	}
@@ -145,6 +149,9 @@ func accountsCmd(args []string) error {
 	}
 	if len(args) > 1 && args[1] == "access-only" {
 		return accessOnlyCmd(args[2:])
+	}
+	if len(args) > 1 && args[1] == "pi" {
+		return piLoginCmd(args[2:])
 	}
 	if len(args) > 1 && args[1] == "refresh" {
 		return refreshAccounts(len(args) > 2 && args[2] == "--json")
@@ -248,6 +255,13 @@ func accountsCmd(args []string) error {
 			return err
 		}
 		provider.NoteReordered(id)
+		// first now, so first for requests through magpie too: Smart
+		// would keep them on the account renewing soonest (dugujie62)
+		if moved, err := provider.MadeFirst(id); err != nil {
+			return err
+		} else if moved {
+			fmt.Println(muted.Render("routing for " + id + " is now In order, so requests through magpie go to " + who + " first"))
+		}
 		if p, err := provider.Find(id); err == nil && id == provider.PluginID(provider.AgyCLIID) && p.SwitchOnly {
 			fmt.Println(green.Render("✓"), "agy is now signed in as", who, muted.Render("· the Antigravity app takes it when it starts again"))
 			return nil
@@ -590,12 +604,18 @@ func untilShort(d time.Duration) string {
 // signInRisks are what is said before a sign-in to a subscription whose
 // vendor may suspend an account used from another agent, as the window's
 // risk step says it.
-var signInRisks = map[string]string{"antigravity": provider.AntigravityRisk, "agy-cli": provider.AntigravityRisk,
+var signInRisks = map[string]string{"antigravity": provider.AntigravityRisk, "agy-cli": provider.AntigravityRisk, "agy-tui": provider.AntigravityRisk,
 	"claude": provider.ClaudeRisk, "workbuddy": provider.WorkBuddyRisk, "workbuddy-ai": provider.WorkBuddyRisk}
 
-// askRisk says id's risk, if it has one, and asks before signing in.
+// askRisk says id's risk, if it has one, and asks before signing in: magpie's
+// own for a subscription it warns about, else the one a plugin's package
+// declares for its provider (provider.PluginSignInRisk, #9171), which can
+// add a warning but never take magpie's away.
 func askRisk(id string) error {
 	risk := signInRisks[id]
+	if risk == "" {
+		risk = provider.PluginSignInRisk(id)
+	}
 	if risk == "" {
 		return nil
 	}
@@ -609,15 +629,15 @@ func askRisk(id string) error {
 	return nil
 }
 
-// agyCLI adds agy-cli's plugin and signs in to it; tests stand in for it.
-var agyCLI = struct {
+// agyTUI adds agy-tui's plugin and signs in to it; tests stand in for it.
+var agyTUI = struct {
 	installed func() bool
 	add       func(ctx context.Context) error
 	login     func(ctx context.Context, id, method string) error
 }{
 	installed: func() bool {
 		for _, e := range plugin.Load().Plugins {
-			if plugin.Name(e.Spec) == provider.AgyCLIPackage {
+			if plugin.Name(e.Spec) == provider.AgyTUIPackage {
 				return true
 			}
 		}
@@ -627,7 +647,7 @@ var agyCLI = struct {
 		if !plugin.HasBun() {
 			fmt.Println(muted.Render("Downloading Bun " + plugin.BunInUse() + ", which plugins run on…"))
 		}
-		if _, err := provider.AddPlugin(ctx, provider.AgyCLIPackage); err != nil {
+		if _, err := provider.AddPlugin(ctx, provider.AgyTUIPackage); err != nil {
 			return err
 		}
 		provider.HandOver(ctx, false)
@@ -636,19 +656,20 @@ var agyCLI = struct {
 	login: pluginLogin,
 }
 
-// addAntigravity signs in to Antigravity through agy-cli's plugin, the one
-// that serves it now that the built-in and the plugin before agy-cli are
-// withdrawn, adding the plugin first when it isn't here (#7828: the
+// addAntigravity signs in to Antigravity through agy-tui's plugin, the
+// only one magpie suggests for it now that the built-in and the plugin
+// before are withdrawn and agy-cli isn't on npm (the owner, 12-11: 只建议
+// 用 agy-tui), adding the plugin first when it isn't here (#7828: the
 // account card sent a personal Google account here, and the sign-in looked
-// for a plugin of the old id).
+// for a plugin of the old id). agy-cli's accounts are left as they are.
 func addAntigravity(ctx context.Context) error {
-	if !agyCLI.installed() {
-		fmt.Println(muted.Render("Adding " + provider.AgyCLIPackage + ", which Antigravity is signed in to through…"))
-		if err := agyCLI.add(ctx); err != nil {
-			return fmt.Errorf("adding %s: %w", provider.AgyCLIPackage, err)
+	if !agyTUI.installed() {
+		fmt.Println(muted.Render("Adding " + provider.AgyTUIPackage + ", which Antigravity is signed in to through…"))
+		if err := agyTUI.add(ctx); err != nil {
+			return fmt.Errorf("adding %s: %w", provider.AgyTUIPackage, err)
 		}
 	}
-	return agyCLI.login(ctx, provider.AgyCLIID, "")
+	return agyTUI.login(ctx, provider.AgyTUIID, "")
 }
 
 // addAccount signs in to one more subscription in the browser, the way the
@@ -663,7 +684,7 @@ func addAccount(agentID string) error {
 	if _, plug := provider.PluginOf(agentID); plug || provider.PluginServes(agentID) {
 		return pluginLogin(context.Background(), agentID, "")
 	}
-	if p, _ := claudeCode.downloaded(); agentID == "claude" && runtime.GOOS != "windows" && claudeCode.own() == "" && p == "" {
+	if p, _ := claudeCode.downloaded(); agentID == "claude" && runtime.GOOS != "windows" && claudeCode.own() == "" && p == "" && !claudecode.DownloadOff() {
 		// a server or container: the sign-in runs Claude Code, which it
 		// has none of; downloading it is offered, and asked (Jorben).
 		// Not on Windows, where one in WSL may be the one signed in with.
@@ -1112,7 +1133,8 @@ func refreshAccounts(asJSON bool) error {
 func checkinWorkBuddy(asJSON bool) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	rs := checkinAll(ctx)
+	// what the user left out of Check in all stays out (#9907)
+	rs := checkinAll(provider.ForCheckinAll(ctx))
 	if rs == nil {
 		rs = []provider.WorkBuddyCheckin{}
 	}
@@ -1174,6 +1196,10 @@ func checkinWorkBuddy(asJSON bool) error {
 			fmt.Println(muted.Render("·"), r.User, muted.Render("no check-in event now"+checkinWhy(r.Msg)+later))
 		case provider.CheckinCaptcha:
 			fmt.Println(muted.Render("·"), r.User, muted.Render(captchaWords(r)))
+		case provider.CheckinActionRequired:
+			// something to claim only the user can finish on the vendor's
+			// page; what and where in the plugin's words (#9960)
+			fmt.Println(muted.Render("·"), r.User, muted.Render("needs your action"+checkinWhy(r.Msg)))
 		case provider.CheckinOwnApp:
 			// Trae CN's 9074 (#808): Trae CN refused the claim (#1920);
 			// WorkBuddy's check-in answered 401 while the sign-in works
@@ -1331,6 +1357,85 @@ func accessOnlyCmd(args []string) error {
 		fmt.Println(green.Render("✓"), who, "is kept access token only: magpie never renews its sign-in, and stops using it once its access token runs out")
 	} else {
 		fmt.Println(green.Render("✓"), "magpie renews", who+"'s sign-in again; the place it came from is signed out of it at the next renewal")
+	}
+	return nil
+}
+
+// piLoginCmd is `magpie accounts pi [<email>|off]`: pi's own ChatGPT
+// login signed in to one of magpie's saved ChatGPT accounts, as Codex is
+// switched between them (ErEbus on Discord), or out of it. With neither
+// it says which account pi uses.
+func piLoginCmd(args []string) error {
+	const usage = "usage: magpie accounts pi [<email>|off]"
+	if len(args) > 1 {
+		return fmt.Errorf("%s", usage)
+	}
+	cur, here := provider.PiLogin()
+	if !here {
+		return fmt.Errorf("Pi isn't set up on this computer")
+	}
+	if len(args) == 0 {
+		if cur == "" {
+			fmt.Println("Pi uses none of magpie's ChatGPT accounts")
+		} else {
+			fmt.Println(shownAccount("codex", cur))
+		}
+		return nil
+	}
+	if strings.EqualFold(args[0], "off") {
+		if cur == "" {
+			return nil
+		}
+		if err := provider.SetPiLogin(cur, false); err != nil {
+			return err
+		}
+		fmt.Println(green.Render("✓"), "Pi is signed out of", shownAccount("codex", cur))
+		return nil
+	}
+	user, err := accountNamed("codex", args[0])
+	if err != nil {
+		return err
+	}
+	if err := provider.SetPiLogin(user, true); err != nil {
+		return err
+	}
+	fmt.Println(green.Render("✓"), "Pi is signed in to", shownAccount("codex", user)+"; Pi renews it, and Codex isn't switched to it meanwhile")
+	return nil
+}
+
+// apartCmd is `magpie accounts apart claude [on|off]`: the Claude accounts
+// kept apart from Claude Code's own sign-in, each in a directory of
+// magpie's, ~/.claude never read, written or switched (#9811). With no on
+// or off it says which it is.
+func apartCmd(args []string) error {
+	const usage = "usage: magpie accounts apart claude [on|off]"
+	if len(args) < 1 || len(args) > 2 || strings.ToLower(args[0]) != "claude" {
+		return fmt.Errorf("%s", usage)
+	}
+	if len(args) == 1 {
+		if provider.ClaudeIsolated() {
+			fmt.Println("on · every Claude account is magpie's own; Claude Code's sign-in on this computer is never read or switched")
+		} else {
+			fmt.Println("off · magpie reads Claude Code's sign-in and can switch it")
+		}
+		return nil
+	}
+	var on bool
+	switch strings.ToLower(args[1]) {
+	case "on":
+		on = true
+	case "off":
+	default:
+		return fmt.Errorf("%s", usage)
+	}
+	if err := provider.SetClaudeIsolated("claude", on); err != nil {
+		return err
+	}
+	agent.SyncCatalog()
+	if on {
+		fmt.Println(green.Render("✓"), "every Claude account is magpie's own now; Claude Code's sign-in on this computer is left alone. The account it is signed in to needs signing in again in magpie: magpie accounts add claude")
+	} else {
+		fmt.Println(green.Render("✓"), "magpie reads Claude Code's sign-in again; the accounts signed in meanwhile stay")
 	}
 	return nil
 }

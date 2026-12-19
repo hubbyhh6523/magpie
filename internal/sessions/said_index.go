@@ -134,9 +134,20 @@ func SaidPath() string { return filepath.Join(filepath.Dir(CachePath()), "said-v
 var saidOld = []string{"said-v1.db", "said-v2.db"}
 
 // SearchSaid finds needle (NeedleOf) in what was said in every agent's
-// sessions, or in agent's alone when it is given: at most limit hits.
-func SearchSaid(ctx context.Context, needle, agent string, limit int) (SaidFound, error) {
-	return saidIdx.search(ctx, needle, agent, limit)
+// sessions, or in agent's alone when it is given, leaving out not's when
+// it is given: at most limit hits. not's are left out before limit
+// counts, so that the Sessions page's Other agents isn't filled by the
+// agent shown above it (cryingLiu on X: 30 newer Codex sessions took
+// every hit, and the one older Claude Code session wasn't shown on the
+// Codex page).
+func SearchSaid(ctx context.Context, needle, agent, not string, limit int) (SaidFound, error) {
+	return saidIdx.searchPick(ctx, needle, saidPick{agent: agent, not: not}, limit)
+}
+
+// SearchSaidTyped is SearchSaid of only what the user typed in each
+// session (SearchSessionTyped).
+func SearchSaidTyped(ctx context.Context, needle, agent, not string, limit int) (SaidFound, error) {
+	return saidIdx.searchPick(ctx, needle, saidPick{agent: agent, not: not, typed: true}, limit)
 }
 
 // SearchSaidSince is SearchSaid of the sessions last used at since or
@@ -631,10 +642,27 @@ func saidKeys(ctx context.Context, db *sql.DB, terms []string) (map[string]bool,
 const saidReadMost = 6 * time.Second
 
 func (x *saidIndex) search(ctx context.Context, needle, agent string, limit int) (SaidFound, error) {
-	return x.searchSince(ctx, needle, agent, time.Time{}, limit)
+	return x.searchPick(ctx, needle, saidPick{agent: agent}, limit)
 }
 
 func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since time.Time, limit int, not ...Caller) (SaidFound, error) {
+	return x.searchPick(ctx, needle, saidPick{agent: agent, since: since}, limit, not...)
+}
+
+// saidPick is which sessions a search reads: agent's alone when it is
+// given, none of not's when it is, and those last used at since or after;
+// and what of them, all that was said or what the user typed.
+type saidPick struct {
+	agent, not string
+	since      time.Time
+	typed      bool // only what the user typed (SearchSessionTyped)
+}
+
+func (p saidPick) has(s Session) bool {
+	return (p.agent == "" || s.Agent == p.agent) && (p.not == "" || s.Agent != p.not) && !s.Last.Before(p.since)
+}
+
+func (x *saidIndex) searchPick(ctx context.Context, needle string, pick saidPick, limit int, not ...Caller) (SaidFound, error) {
 	out := SaidFound{Hits: []SaidHit{}}
 	terms := saidTerms(needle)
 	if len(terms) == 0 {
@@ -655,7 +683,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 	x.mu.Lock()
 	var found, self []saidSession
 	for k := range keys {
-		if ss, ok := x.sessions[k]; ok && (agent == "" || ss.s.Agent == agent) && !ss.s.Last.Before(since) && Reads(ss.s.Agent) {
+		if ss, ok := x.sessions[k]; ok && pick.has(ss.s) && Reads(ss.s.Agent) {
 			// left out before the reads, so that limit counts other
 			// sessions only
 			if calledFrom(ss.s, not) {
@@ -674,7 +702,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 		return found[i].s.ID < found[j].s.ID
 	})
 	for _, ss := range self {
-		if _, ok, err := SearchSession(ctx, ss.s, needle); err == nil && ok {
+		if _, ok, err := searchSession(ctx, ss.s, needle, pick.typed); err == nil && ok {
 			out.LeftOut = append(out.LeftOut, SessionRef(ss.s))
 		}
 	}
@@ -691,7 +719,7 @@ func (x *saidIndex) searchSince(ctx context.Context, needle, agent string, since
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		h, ok, err := SearchSession(ctx, ss.s, needle)
+		h, ok, err := searchSession(ctx, ss.s, needle, pick.typed)
 		if err == nil && ok {
 			out.Hits = append(out.Hits, SaidHit{Session: ss.s, Hit: h})
 		}
@@ -735,6 +763,9 @@ func saidSessions() []saidSession {
 			}
 		}
 		ss.sig = strconv.FormatInt(size, 10) + "/" + strconv.FormatInt(int64(mod), 10)
+		if s.Agent == "kirocrew" {
+			ss.sig += "/" + fs[0].m().rev
+		}
 		ss.grow = saidGrows(s)
 		out = append(out, ss)
 	}

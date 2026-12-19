@@ -52,12 +52,13 @@ func (s *Server) Busy() Busy {
 // awakeState is what awake.Keep holds sleep off for: the agents' requests
 // in flight and when the last ended, the turns running a tool their last
 // reply asked for, and whether other computers reach the gateway — shared
-// on the network, listening beyond loopback, or at a public address —
+// on the network, listening beyond loopback, taking tunnels in, or at a
+// public address —
 // whose agents' next request can come at any time.
 func (s *Server) awakeState() awake.State {
 	b := s.Busy()
 	busy := b.Any() || s.trace.toolRuns.any(time.Now())
-	return awake.State{Busy: busy, Last: b.Last, Shared: remoteKeyed() || publicURL() != ""}
+	return awake.State{Busy: busy, Last: b.Last, Shared: remoteKeyed() || tunnelsOn() || publicURL() != ""}
 }
 
 // toolRunMax is how long after a reply asked its agent to run a tool the
@@ -124,7 +125,7 @@ func (s *Server) CodexBusy() (int, time.Time) {
 	n := 0
 	s.active.mu.Lock()
 	for _, f := range s.active.m {
-		if f.agent == "codex" {
+		if f.codex {
 			n++
 		}
 	}
@@ -178,7 +179,7 @@ func (s *Server) counted(h http.Handler) http.Handler {
 			done()
 			s.lastDone.Store(time.Now().UnixNano())
 			s.idle.ended.Store(int64(monoNow()))
-			if f := inflightOf(r.Context()); f != nil && f.agent == "codex" {
+			if f := inflightOf(r.Context()); f != nil && f.codex {
 				s.codexDone.Store(time.Now().UnixNano())
 			}
 			if s.inFlight.Add(-1) == 0 {

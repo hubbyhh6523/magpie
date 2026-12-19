@@ -497,19 +497,19 @@ func previousResponse(w http.ResponseWriter, r *http.Request, from provider.Prot
 		// the answer note is wanted for a request naming none too
 		r = r.WithContext(context.WithValue(r.Context(), prevAskKey{}, ask))
 	}
-	sink := &conversationWriter{captureResponseWriter: &captureResponseWriter{
-		ResponseWriter: w, full: &spool{limit: prevReplyMax, pattern: "magpie-prevresp-*"},
-	}}
+	sink := &conversationWriter{captureResponseWriter: &captureResponseWriter{ResponseWriter: w}}
+	sink.events = newReplyEvents(&spool{limit: prevReplyMax, pattern: "magpie-prevresp-*"}, func() string { return sink.Header().Get("Content-Type") })
 	return sink, r, body, func() {
-		defer sink.full.discard()
-		if sink.status != 0 && sink.status != http.StatusOK || sink.full.cut() {
+		defer sink.events.sp.discard()
+		sink.events.end()
+		if sink.status != 0 && sink.status != http.StatusOK || sink.events.cut() {
 			return
 		}
-		reply, err := sink.full.read()
-		if err != nil || len(reply) == 0 {
+		reply, size, err := sink.events.sp.open()
+		if err != nil || size == 0 {
 			return
 		}
-		id, output, ok := prevReply(sink.Header().Get("Content-Type"), reply)
+		id, output, ok := prevReplyIn(sink.Header().Get("Content-Type"), reply, size)
 		if !ok {
 			return
 		}
@@ -579,20 +579,56 @@ func clientWholeHistory(fresh []json.RawMessage) bool {
 	return false
 }
 
+// readFailure reads r, keeping the first error but EOF it gave.
+type readFailure struct {
+	r   io.Reader
+	err error
+}
+
+func (f *readFailure) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	if err != nil && err != io.EOF && f.err == nil {
+		f.err = err
+	}
+	return n, err
+}
+
 // prevReply is a Responses reply's id and output items, a stream's or a
 // whole body's; ok false for one that didn't complete.
 func prevReply(ctype string, reply []byte) (id string, output []json.RawMessage, ok bool) {
+	return prevReplyIn(ctype, bytes.NewReader(reply), int64(len(reply)))
+}
+
+// prevReplyIn is prevReply of the size bytes r holds, a kept reply's
+// spool. A stream is read an event at a time, each where it lies: it was
+// read back whole into one buffer of its size, ~830 KB for a long reply,
+// and every event of it copied out again as a string to be dropped.
+func prevReplyIn(ctype string, r io.Reader, size int64) (id string, output []json.RawMessage, ok bool) {
+	var head [6]byte
+	n, err := io.ReadFull(r, head[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return "", nil, false
+	}
+	lead := head[:n]
 	var resp json.RawMessage
-	if strings.Contains(ctype, "event-stream") || bytes.HasPrefix(reply, []byte("event:")) || bytes.HasPrefix(reply, []byte("data:")) {
+	if strings.Contains(ctype, "event-stream") || bytes.HasPrefix(lead, readEventField) || bytes.HasPrefix(lead, readDataField) {
 		items := map[int]json.RawMessage{}
-		readSSE(bytes.NewReader(reply), func(event, data string) error {
+		// a reply that can't be read to its end is no reply; one the scanner
+		// stops in (a line past its limit) keeps what came before, as
+		// read whole it did
+		src := &readFailure{r: r}
+		readSSEViews(io.MultiReader(bytes.NewReader(lead), src), func(event string, data []byte) error {
+			if !prevEventKept(event, data) {
+				return nil
+			}
+			// what is kept is copied out of data (RawMessage's own)
 			var e struct {
 				Type        string          `json:"type"`
 				Response    json.RawMessage `json:"response"`
 				Item        json.RawMessage `json:"item"`
 				OutputIndex int             `json:"output_index"`
 			}
-			if json.Unmarshal([]byte(data), &e) != nil {
+			if json.Unmarshal(data, &e) != nil {
 				return nil
 			}
 			if e.Type == "" {
@@ -607,24 +643,49 @@ func prevReply(ctype string, reply []byte) (id string, output []json.RawMessage,
 				resp = e.Response
 			}
 			return nil
-		})
-		if len(resp) == 0 {
+		}, nil)
+		if src.err != nil || len(resp) == 0 {
 			return "", nil, false
 		}
 		resp = withStreamedOutput(resp, items)
 	} else {
-		resp = reply
+		resp = make([]byte, max(size, int64(n)))
+		k := copy(resp, lead)
+		m, err := io.ReadFull(r, resp[k:])
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return "", nil, false
+		}
+		resp = resp[:k+m]
 	}
-	var r struct {
+	var out struct {
 		ID     string            `json:"id"`
 		Object string            `json:"object"`
 		Status string            `json:"status"`
 		Output []json.RawMessage `json:"output"`
 	}
-	if json.Unmarshal(resp, &r) != nil || r.ID == "" || r.Status == "failed" || r.Status == "cancelled" {
+	if json.Unmarshal(resp, &out) != nil || out.ID == "" || out.Status == "failed" || out.Status == "cancelled" {
 		return "", nil, false
 	}
-	return r.ID, r.Output, true
+	return out.ID, out.Output, true
+}
+
+var prevKeptTypes = [...][]byte{[]byte("response.output_item.done"), []byte("response.completed"), []byte("response.incomplete"), []byte(`\u`)}
+
+// prevEventKept is whether an event of a streamed reply may be one
+// prevReply keeps: an item done or the reply's end, by its name or its
+// type. Every delta was decoded to be dropped, thousands in a long reply.
+// A type written with \u escapes is decoded to be sure.
+func prevEventKept(event string, data []byte) bool {
+	switch event {
+	case "response.output_item.done", "response.completed", "response.incomplete":
+		return true
+	}
+	for _, t := range prevKeptTypes {
+		if bytes.Contains(data, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // prevDelta is body, a Responses request magpie gave its conversation
@@ -647,10 +708,14 @@ func prevDelta(r *http.Request, p provider.Provider, body []byte) ([]byte, bool)
 		return body, false
 	}
 	items, ok := inputList(q["input"])
-	if !ok || len(items) != a.total || a.fresh > len(items) {
+	if !ok {
 		return body, false
 	}
-	in, err := json.Marshal(items[len(items)-a.fresh:])
+	cut, ok := prevCut(a, items, placedReasoning(r.Context()))
+	if !ok {
+		return body, false
+	}
+	in, err := json.Marshal(items[cut:])
 	if err != nil {
 		return body, false
 	}
@@ -665,6 +730,44 @@ func prevDelta(r *http.Request, p provider.Provider, body []byte) ([]byte, bool)
 		return body, false
 	}
 	return nb, true
+}
+
+// prevCut is where the client's new input starts in items, the
+// conversation magpie gave a.total items as the tries left it: false when
+// they changed it in number. A step withReasoningText gave its
+// placeholder reasoning (placedNoReasoning) has one item more, which
+// neither the client nor the upstream wrote: when placed, those are not
+// counted, and one leading a new item goes with it (#10684: a reply of a
+// call alone otherwise sent every turn after it whole).
+func prevCut(a *prevAsk, items []json.RawMessage, placed bool) (int, bool) {
+	if a.fresh > a.total {
+		return 0, false
+	}
+	if len(items) == a.total {
+		return a.total - a.fresh, true
+	}
+	if !placed || len(items) < a.total {
+		return 0, false
+	}
+	extra := 0
+	for _, it := range items {
+		if placedNoReasoning(it) {
+			extra++
+		}
+	}
+	if len(items)-extra != a.total {
+		return 0, false
+	}
+	cut := len(items)
+	for left := a.fresh; left > 0; cut-- {
+		if !placedNoReasoning(items[cut-1]) {
+			left--
+		}
+	}
+	for cut > 0 && placedNoReasoning(items[cut-1]) {
+		cut--
+	}
+	return cut, true
 }
 
 // prevRefused is an upstream's answer that it doesn't hold the previous
@@ -717,8 +820,13 @@ func prevElsewhere(r *http.Request, p provider.Provider, body []byte, force bool
 		return body
 	}
 	items, ok := inputList(q["input"])
-	if !ok || !a.clientWhole && len(items) != a.total {
+	if !ok {
 		return body
+	}
+	if !a.clientWhole {
+		if n, ok = prevCut(a, items, placedReasoning(r.Context())); !ok {
+			return body
+		}
 	}
 	if a.clientWhole {
 		// the whole conversation is the client's own replay: every item

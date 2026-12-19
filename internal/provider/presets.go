@@ -163,37 +163,54 @@ func bailianWorkspace(region string) string {
 	return "https://" + WorkspaceID + "." + region + ".maas.aliyuncs.com/compatible-mode/v1"
 }
 
-// arkPlanModels are the text models of Volcengine Ark's Coding Plan and
-// Agent Plan, which list the same ones: the plans' /models doesn't give
-// them, so they are the docs' (套餐概览 docs/82379/1925114 and 2366394),
-// in their order, ark-code-latest first. doubao-seed-2.1-turbo and
-// kimi-k2.7-code went on 10-29 (xyenon). On 12-04 (XYenon) both tables
-// had glm-5.4 and no longer had minimax-m3, which had been marked 即将下线
-// since 11-02. glm-5.4 came in only once these pages named it: models.dev
-// listed it on 11-29, and a catalog is not a vendor's documentation
-// (#8169). kimi-k3 is marked 即将下线 and stays until it goes, as the
-// accounts that have it are still served it. The Agent Plan's table writes
-// glm-5.3 as "glm-5.3 (glm-latest)" and leaves kimi-k3 out of its Small
-// tier; neither makes its list differ.
+// arkPlanModels are the text models of Volcengine Ark's Coding Plan: the
+// plan's /models doesn't give them, so they are its doc's (套餐概览
+// docs/82379/1925114), in its order, ark-code-latest first.
+// doubao-seed-2.1-turbo and kimi-k2.7-code went on 10-29 (xyenon). On
+// 12-04 (XYenon) both plans' tables had glm-5.4 and no longer had
+// minimax-m3, which had been marked 即将下线 since 11-02. glm-5.4 came in
+// only once these pages named it: models.dev listed it on 11-29, and a
+// catalog is not a vendor's documentation (#8169). On 12-18 (XYenon,
+// both pages updated 12-18 14:15 +08:00) kimi-k3, marked 即将下线 until
+// then, left both tables, and deepseek-v4.1-flash's row became
+// deepseek-v4.1-flash-1214 ("deepseek-v4.1-flash 已更新至1214版本"), in
+// both plans and every Agent Plan tier. The pages' notes still name
+// deepseek-v4.1-flash, so a user's own pick of it is still asked as
+// written. Until 12-10 the Agent Plan listed the same models; see
+// arkAgentPlanModels.
 var arkPlanModels = []string{"ark-code-latest", "doubao-seed-evolving", "doubao-seed-2.1-pro", "doubao-seed-2.1-lite",
-	"doubao-seed-2.0-mini", "glm-5.4", "glm-5.3-flash", "glm-5.3", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy", "deepseek-v4-flash", "deepseek-v4-pro",
-	"kimi-k3.1-pro", "kimi-k3", "kimi-k2.8-preview"}
+	"doubao-seed-2.0-mini", "glm-5.4", "glm-5.3-flash", "glm-5.3", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-economy", "deepseek-v4-flash", "deepseek-v4-pro",
+	"kimi-k3.1-pro", "kimi-k2.8-preview"}
 
-// arkPlanImages are which of arkPlanModels take images, as Ark's plan
-// docs say (Coding Plan 套餐概览 docs/82379/1925114, Agent Plan 2366394,
-// read 12-04), never the plans' /models: its input_modalities aren't the
-// plans' models (#1216), and 10c85e1fe took them from it and marked
-// glm-5.3-flash and deepseek-v4.1-flash(-economy) text-only, so their
-// images went to another model to be described (XYenon). Both tables now
-// give each model's 输入模态: 图片 for the Doubao Seed models, glm-5.4,
-// glm-5.3-flash, deepseek-v4.1-flash and -economy, kimi-k3.1-pro, kimi-k3
-// and kimi-k2.8-preview; 文本 alone for glm-5.3, deepseek-v4-flash and
+// arkAgentPlanModels are the Agent Plan's text models, as its 套餐概览
+// (docs/82379/2366394) lists them, in its table's order, ark-code-latest
+// first. Since 12-10 (XYenon, read 12-11) it has minimax-m4, which the
+// Coding Plan's page doesn't name, so the plans' lists are apart; the
+// rest are the Coding Plan's. deepseek-v4.1-flash-1214 came on 12-15 from
+// the Agent Plan's model page in Ark's console (XYenon's screenshot,
+// Large tier and up then); since 12-18 both 套餐概览 tables name it, in
+// every tier, in place of deepseek-v4.1-flash (see arkPlanModels).
+var arkAgentPlanModels = []string{"ark-code-latest", "doubao-seed-2.0-mini", "doubao-seed-2.1-lite", "deepseek-v4-flash", "glm-5.3-flash",
+	"doubao-seed-2.1-pro", "doubao-seed-evolving", "minimax-m4", "glm-5.4", "glm-5.3", "kimi-k2.8-preview", "deepseek-v4-pro",
+	"kimi-k3.1-pro", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-economy"}
+
+// arkPlanImages are which of the plans' models (arkPlanModels and
+// arkAgentPlanModels) take images, as Ark's plan docs say (Coding Plan
+// 套餐概览 docs/82379/1925114, Agent Plan 2366394, read 12-18), never the
+// plans' /models: its input_modalities aren't the plans' models (#1216),
+// and 10c85e1fe took them from it and marked glm-5.3-flash and
+// deepseek-v4.1-flash(-economy) text-only, so their images went to another
+// model to be described (XYenon). Both tables give each model's 输入模态,
+// and where both name a model they agree: 图片 for the Doubao Seed models,
+// glm-5.4, glm-5.3-flash, deepseek-v4.1-flash-1214 and -economy,
+// kimi-k3.1-pro, kimi-k2.8-preview and the Agent Plan's minimax-m4
+// (文本、图片); 文本 alone for glm-5.3, deepseek-v4-flash and
 // deepseek-v4-pro. ark-code-latest's is "以实际调用模型为准", so it is
-// left to models.dev.
+// left to models.dev, as are the models the tables no longer name.
 var arkPlanImages = map[string]bool{
 	"doubao-seed-evolving": true, "doubao-seed-2.1-pro": true, "doubao-seed-2.1-lite": true, "doubao-seed-2.0-mini": true,
-	"glm-5.4": true, "glm-5.3-flash": true, "deepseek-v4.1-flash": true, "deepseek-v4.1-flash-economy": true,
-	"kimi-k3.1-pro": true, "kimi-k3": true, "kimi-k2.8-preview": true,
+	"glm-5.4": true, "glm-5.3-flash": true, "deepseek-v4.1-flash-1214": true, "deepseek-v4.1-flash-economy": true,
+	"kimi-k3.1-pro": true, "kimi-k2.8-preview": true, "minimax-m4": true,
 	"glm-5.3": false, "deepseek-v4-flash": false, "deepseek-v4-pro": false,
 }
 
@@ -222,6 +239,10 @@ var (
 	alibabaPlanSpeakers     = []string{"qwen-audio-3.0-tts-plus"}
 	alibabaPlanTranscribers = []string{"qwen-audio-3.0-asr-flash"}
 )
+
+// bailianTokenPlanBase is Bailian Token Plan's OpenAI-compatible base, shared
+// by Chat Completions, Responses (#9203) and System One (Decide).
+const bailianTokenPlanBase = "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
 
 // presets are ordered as they appear in the picker.
 var presets = []PresetDef{
@@ -486,8 +507,8 @@ var presets = []PresetDef{
 	// /api/plan, with a key of its own; pay-as-you-go is /api/v3, which
 	// both plans' pages warn bills apart. Their versioned paths are used as
 	// written: no /v1 goes on them. Coding's /models lists Ark's general
-	// catalog, not the plan's models; Agent's returns 404. Only pay-as-you-go's
-	// /models is asked.
+	// catalog, not the plan's models; Agent's returns 404, or 401 to the
+	// plan's key. Only pay-as-you-go's /models is asked.
 	{ID: "volcengine", Name: "Volcengine Ark", Icon: "volcengine-color", Kind: KindVendor,
 		Chat: "https://ark.cn-beijing.volces.com/api/coding/v3", Responses: "https://ark.cn-beijing.volces.com/api/coding/v3", Anthropic: "https://ark.cn-beijing.volces.com/api/coding",
 		Note:    "火山方舟 · Coding / Agent Plan",
@@ -497,7 +518,7 @@ var presets = []PresetDef{
 				Models: arkPlanModels, Images: arkPlanImages, Catalog: "volcengine-coding-plan, volcengine",
 				Embeddings: []string{"doubao-embedding-vision"}},
 			{ID: "agent", Name: "Agent Plan", Chat: "https://ark.cn-beijing.volces.com/api/plan/v3", Responses: "https://ark.cn-beijing.volces.com/api/plan/v3", Anthropic: "https://ark.cn-beijing.volces.com/api/plan",
-				Models: arkPlanModels, Images: arkPlanImages, Catalog: "volcengine-coding-plan, volcengine",
+				Models: arkAgentPlanModels, Images: arkPlanImages, Catalog: "volcengine-coding-plan, volcengine",
 				Embeddings: []string{"doubao-embedding-vision"},
 				Drawers:    []string{"doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash", "doubao-seedream-5.5"},
 				Videos:     []string{"doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"},
@@ -506,6 +527,13 @@ var presets = []PresetDef{
 				Speakers: []string{"doubao-seed-tts-2.0"}, Transcribers: []string{"doubao-seed-asr-2.0"}},
 			{ID: "api", Name: "Pay as you go", Chat: "https://ark.cn-beijing.volces.com/api/v3", Responses: "https://ark.cn-beijing.volces.com/api/v3", Lists: true, Catalog: "volcengine"},
 		},
+		// deepseek-v4.1-flash-1214, as both plans' 套餐概览 give it since
+		// 12-18 (上下文窗口 1024K, 最大输出 384K, 文本、图片、视频; its card
+		// in Ark's console said 1049K on 12-15, XYenon). Neither Ark
+		// catalog of models.dev named it on 12-15, and the other vendors'
+		// rows for it disagree (Venice's 1,000,000 and 262,144), so the
+		// window is Ark's own; 384,000 is the plans' deepseek-v4.1-flash's.
+		Facts:  map[string]PlanFact{"deepseek-v4.1-flash-1214": {Context: 1_048_576, Output: 384_000, Images: true}},
 		NoList: true},
 	{ID: "qwen", Name: "Qwen", Icon: "qwen-color", Kind: KindVendor, Catalog: "alibaba",
 		Chat: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", Anthropic: "https://dashscope-intl.aliyuncs.com/apps/anthropic",
@@ -531,13 +559,15 @@ var presets = []PresetDef{
 		Website: "https://platform.qianwenai.com/docs/token-plan/overview", KeysURL: "https://platform.qianwenai.com/home/analytics/token-plan/individual",
 		Models:  alibabaPlanModels,
 		Drawers: alibabaPlanDrawers, Videos: alibabaPlanVideos, Speakers: alibabaPlanSpeakers, Transcribers: alibabaPlanTranscribers},
-	// Bailian's also answers its decision model, decision-model-preview, on
+	// Bailian's also serves the OpenAI Responses API at the same
+	// /compatible-mode/v1 base (Codex guide sets wire_api = "responses",
+	// #9203), and answers its decision model, decision-model, on
 	// System One at /compatible-mode/v1/systemone with the same key
 	// (token-plan-decision-model; the personal plan only), so a routing
 	// group can be classified by it
 	{ID: "bailian-token-plan", Name: "Bailian Token Plan", Short: "Bailian Plan", Icon: "bailian-color", Kind: KindVendor, Catalog: "alibaba-token-plan-cn, alibaba",
-		Chat: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1", Anthropic: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
-		Decide:  "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+		Chat: bailianTokenPlanBase, Responses: bailianTokenPlanBase, Anthropic: "https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic",
+		Decide:  bailianTokenPlanBase,
 		Note:    "Alibaba Cloud Bailian · subscription",
 		Website: "https://help.aliyun.com/zh/model-studio/token-plan-overview", KeysURL: "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal",
 		Models:  alibabaPlanModels,
@@ -811,11 +841,19 @@ var presets = []PresetDef{
 		Chat:    "https://integrate.api.nvidia.com/v1",
 		Website: "https://build.nvidia.com", KeysURL: "https://build.nvidia.com/settings/api-keys"},
 	// 魔搭's API-Inference (#197), a ModelScope access token as the key; not
-	// DashScope, the Qwen presets' API
+	// DashScope, the Qwen presets' API. Its international site, ModelScope
+	// Global (modelscope.ai), is another account with tokens, models and
+	// Magicubes of its own at api-inference.modelscope.ai (devjia on
+	// Discord); the id stays, so a provider saved before is China's
 	{ID: "modelscope", Name: "ModelScope", Icon: "modelscope-color", Kind: KindRelay, Catalog: "modelscope",
 		Chat: "https://api-inference.modelscope.cn/v1", Responses: "https://api-inference.modelscope.cn/v1",
 		Note:    "魔搭 · API-Inference",
-		Website: "https://modelscope.cn/docs/model-service/API-Inference/intro", KeysURL: "https://modelscope.cn/my/myaccesstoken"},
+		Website: "https://modelscope.cn/docs/model-service/API-Inference/intro", KeysURL: "https://modelscope.cn/my/myaccesstoken",
+		KeyPlans: true, Regions: []Region{
+			{ID: "cn", Name: "China", Chat: "https://api-inference.modelscope.cn/v1", Responses: "https://api-inference.modelscope.cn/v1"},
+			{ID: "intl", Name: "Global", Chat: "https://api-inference.modelscope.ai/v1", Responses: "https://api-inference.modelscope.ai/v1",
+				Website: "https://modelscope.ai/docs/model-service/API-Inference/intro", KeysURL: "https://modelscope.ai/my/myaccesstoken"},
+		}},
 	{ID: "aihubmix", Name: "AiHubMix", Icon: "aihubmix-color", Kind: KindRelay,
 		Chat: "https://aihubmix.com/v1", Anthropic: "https://aihubmix.com",
 		Website: "https://aihubmix.com", KeysURL: "https://console.aihubmix.com/token"},
@@ -877,16 +915,26 @@ var presets = []PresetDef{
 			{ID: "cn-beijing", Name: "Workspace · Beijing", Decide: bailianWorkspace("cn-beijing")},
 			{ID: "ap-southeast-1", Name: "Workspace · Singapore", Decide: bailianWorkspace("ap-southeast-1"),
 				KeysURL: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},
+			// the rest of the decision model's regions, as its API doc
+			// lists them (help.aliyun.com/zh/model-studio/decision-model-api):
+			// 美国（弗吉尼亚）, 德国（法兰克福）, 日本（东京）, 中国香港
+			{ID: "us-east-1", Name: "Workspace · Virginia", Decide: bailianWorkspace("us-east-1"),
+				KeysURL: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},
+			{ID: "eu-central-1", Name: "Workspace · Frankfurt", Decide: bailianWorkspace("eu-central-1"),
+				KeysURL: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},
+			{ID: "ap-northeast-1", Name: "Workspace · Tokyo", Decide: bailianWorkspace("ap-northeast-1"),
+				KeysURL: "https://modelstudio.console.alibabacloud.com/?tab=playground#/api-key"},
+			{ID: "cn-hongkong", Name: "Workspace · Hong Kong", Decide: bailianWorkspace("cn-hongkong")},
 			{ID: "token-plan", Name: "Token Plan · Beijing", Decide: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
 				KeysURL: "https://bailian.console.aliyun.com/cn-beijing/subscription/token-plan/personal"},
 		},
-		Website: "https://help.aliyun.com/zh/model-studio/decision-model-preview", KeysURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"},
+		Website: "https://help.aliyun.com/zh/model-studio/decision-model-api", KeysURL: "https://bailian.console.aliyun.com/?tab=model#/api-key"},
 	// the same decision model on the Qwen AI platform's pay as you go
 	// (#1506), at maas.qianwenaiapi.com with a key of that platform's
 	{ID: "qwen-decision", Name: "Qwen Decision Model", Short: "Qwen Decision", Icon: "qwen-color", Kind: KindVendor,
 		Decide:  "https://maas.qianwenaiapi.com/compatible-mode/v1",
 		Note:    "routes groups · picks model and effort",
-		Website: "https://www.qianwenai.com/models/decision-model-preview", KeysURL: "https://platform.qianwenai.com/home/api-keys"},
+		Website: "https://www.qianwenai.com/models/decision-model", KeysURL: "https://platform.qianwenai.com/home/api-keys"},
 	// Volcengine Ark's System One API, in beta (axelburks on Discord): its
 	// pay-as-you-go /api/v1/systemone, behind the ark-beta-systemone-api
 	// header, answers with doubao-seed-2-1-lite-260915 (ArkDecision) on an
@@ -895,6 +943,13 @@ var presets = []PresetDef{
 		Decide:  "https://ark.cn-beijing.volces.com/api/v1",
 		Note:    "routes groups · picks model and effort",
 		Website: "https://www.volcengine.com/product/ark", KeysURL: "https://ark.volcengine.com/region:cn-beijing/apikey"},
+	// Perplexity's deciders (leon38998 on Discord, #4157): Perplexity
+	// Decider v1.3 and its Flash, at POST /v1/decisions with System One's
+	// body, on a Perplexity API key (ViaPerplexity)
+	{ID: "perplexity-decision", Name: "Perplexity Decider", Short: "Perplexity Decider", Icon: "perplexity-color", Kind: KindVendor,
+		Decide:  "https://api.perplexity.ai/v1",
+		Note:    "routes groups · picks model and effort",
+		Website: "https://docs.perplexity.ai/docs/decisions/decisions", KeysURL: "https://console.perplexity.ai"},
 	// its decision models (Nimble, Clef, Tev …), served at /v1/systemone
 	// since 0.35.0, are the ones its /api/tags gives the "decision"
 	// capability (ollama_decide.go)

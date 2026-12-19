@@ -79,6 +79,7 @@ func foldShape(p Provider, prefs string) string {
 	p.ID, p.Name, p.Was, p.Gave = "", "", nil, nil
 	p.Key, p.KeyName, p.Keys, p.KeyProtocol, p.KeyWeight, p.KeyPlan = "", "", nil, "", 0, ""
 	p.Off = false
+	p.Edited = time.Time{} // when each was added or edited tells no copy apart
 	b, err := json.Marshal(p)
 	if err != nil {
 		return ""
@@ -161,6 +162,9 @@ func foldRefs(f file, s *settings.Settings) map[string][]string {
 		}
 		for m, w := range g.Weights {
 			note(at+"weight"+strconv.Itoa(w), m)
+		}
+		for m, n := range g.Caps {
+			note(at+"cap"+strconv.Itoa(n), m)
 		}
 		for m, to := range g.EffortMaps {
 			pairs := make([]string, 0, len(to))
@@ -370,6 +374,7 @@ func foldWhere(candidates func([]Provider) [][]int) (int, error) {
 		g.Seen = compact(mapEach(g.Seen, ref))
 		g.Off = compact(mapEach(g.Off, ref))
 		g.Weights = renamedWeights(g.Weights, ref)
+		g.Caps = renamedWeights(g.Caps, ref)
 		g.EffortMaps = renamedEffortMaps(g.EffortMaps, ref)
 		g.MapClassifiers(ref)
 		g.Pick = ref(g.Pick)

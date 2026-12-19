@@ -72,9 +72,67 @@ func described() bool { return Described != nil && Described() }
 // catalog was ~140 MB of what twenty polls allocated. Each caller gets
 // its own copy of the lists.
 func CatalogFor(agent string) (shown, hidden []Entry) {
+	catalogsCopied.Add(1)
 	c := catalogKept(agent)
 	return slices.Clone(c.shown), slices.Clone(c.hidden)
 }
+
+// ShownFor is CatalogFor's shown list as kept, for a caller that only
+// reads it: the agents' pickers (agent.buildVia, buildModels) build from
+// it once a minute for each agent, and a copy of the whole list for each
+// was ~8 MB of what sixteen window polls allocated.
+func ShownFor(agent string) []Entry { return catalogKept(agent).shown }
+
+// ShownEntry is the model id as CatalogFor's shown list for agent has it,
+// found without that list: Pi's thinking levels for the one model its row
+// has picked (agent.piOffered) built the list, each of its entries copied,
+// once a minute for each agent like Pi.
+func ShownEntry(agent, id string) (Entry, bool) {
+	e, ok := catalogEntry(agent, id)
+	if !ok {
+		return Entry{}, false
+	}
+	// as ListedFor and catalogFor leave it out
+	if names, ok := VisibleTo(agent); ok && !Shows(names, e) || ModelOff(agent)(e.ID) {
+		return Entry{}, false
+	}
+	st := heldSettings()
+	return withFullWindows(st, agent, withAgentWindows(st, agent, []Entry{e}))[0], true
+}
+
+// catalogEntry is the entry id of catalogOf(agent), found without a copy
+// of the catalog (catalogKeeping).
+func catalogEntry(agent, id string) (Entry, bool) {
+	entries := providerEntries()
+	for _, e := range groupEntries(entries) {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	var keep func(Entry) bool
+	if strings.EqualFold(agent, "codex") {
+		keep = CodexOwn
+	}
+	var kept map[string][]string
+	for _, e := range entries {
+		if e.ID != id {
+			continue
+		}
+		if kept == nil {
+			// what the groups that list alone keep out, asked only once
+			// the model is found
+			kept = unlistedByGroups(entries)
+		}
+		if !e.Provider.Unlisted && len(kept[e.ID]) == 0 || keep != nil && keep(e) {
+			return e, true
+		}
+	}
+	return Entry{}, false
+}
+
+// catalogsCopied counts the copies CatalogFor gave its callers, for a test
+// that counts them.
+var catalogsCopied atomic.Int64
 
 // catalogKept is CatalogFor's lists as kept, only for reading.
 func catalogKept(agent string) catalogLists {
@@ -93,6 +151,11 @@ var catalogsBuilt atomic.Int64
 func catalogFor(agent string) (shown, hidden []Entry) {
 	listed, hidden := ListedFor(agent)
 	off := ModelOff(agent)
+	// listed is this call's own (catalogOf copies the catalog), so what is
+	// shown is kept in place, ahead of where it is read: appended to a
+	// new list, grown from nothing, it was about twice the catalog an agent
+	// a poll, for every agent the Providers and Agents pages list
+	shown = listed[:0]
 	for _, e := range listed {
 		if off(e.ID) {
 			hidden = append(hidden, e)
@@ -444,6 +507,36 @@ func SetOwnModelsHidden(agent string, on bool) error {
 	return nil
 }
 
+// PickerTiersHidden reports whether agent omits the extra tier rows
+// (opus, sonnet, haiku, fable) from its /model picker when its built-in
+// lineup is replaced (sleepy_shibe on Discord). Default is false (shown).
+func PickerTiersHidden(agent string) bool {
+	return slices.Contains(heldSettings().PickerTiersHidden, strings.ToLower(strings.TrimSpace(agent)))
+}
+
+// SetPickerTiersHidden switches whether agent omits the extra tier rows
+// from its /model picker when its built-in lineup is replaced.
+func SetPickerTiersHidden(agent string, hidden bool) error {
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	if agent == "" {
+		return errors.New("no agent")
+	}
+	s := settings.Load()
+	if slices.Contains(s.PickerTiersHidden, agent) == hidden {
+		return nil
+	}
+	s.PickerTiersHidden = slices.DeleteFunc(s.PickerTiersHidden, func(a string) bool { return a == agent })
+	if hidden {
+		s.PickerTiersHidden = append(s.PickerTiersHidden, agent)
+		slices.Sort(s.PickerTiersHidden)
+	}
+	if err := settings.Save(s); err != nil {
+		return err
+	}
+	catalog.Touched()
+	return nil
+}
+
 // Families are the families providers and groups are tagged with, sorted.
 func Families() []string {
 	var out []string
@@ -694,7 +787,7 @@ func JoinPicks(p Provider, before *Provider) ([]string, error) {
 		for _, m := range before.Models {
 			had[before.ListedModelID(strings.TrimSpace(m))] = true
 		}
-		if len(before.Models) == 0 {
+		if len(before.Models) == 0 || len(before.Match) > 0 {
 			for _, m := range before.Exposed() {
 				had[m.ID] = true
 			}

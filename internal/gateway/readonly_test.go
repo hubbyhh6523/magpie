@@ -21,10 +21,14 @@ import (
 var readOnlyRefused = []string{
 	// the Library's skills and prompts: a held key is a display, not a client
 	"GET /v1/magpie/library", "GET " + SkillsArchivePath, "GET " + SkillsPullPath,
+	// a release's file for another magpie's update: a client's, not a
+	// display's (update_files.go)
 	// the models this computer's agents are on: a client's picks to follow
 	"GET /v1/magpie/agent-models",
 	// an agent's files for another computer: a client's setup, not a display's
 	"POST " + AgentConfigPath,
+	// another computer's agents, reported: a client's write, not a display's
+	"POST " + provider.RemoteAgentReportPath,
 	// model lists and their Ollama spellings: what the key could use
 	"GET /v1/models", "GET /models", "GET /v1/models/{id...}", "GET /muse-code/models",
 	"GET /api/hello", "GET /api/version", "GET /api/tags",
@@ -49,6 +53,12 @@ var readOnlyRefused = []string{
 	"GET /v1/magpie/omarchy", "OPTIONS /v1/magpie/omarchy",
 	// a rest lifted, which spends the account's next request (unrestAsked)
 	"POST " + UnrestPath,
+	// an MCP server reconnected, which ends its calls under way
+	"POST " + MCPReconnectPath,
+	// a reading's word told by a magpie beside this one, which lets a
+	// rest go as a lifted one does (toldAsked)
+	"GET " + ToldPath,
+	"POST " + ToldPath,
 	// models, a WebSocket's upgrade and count_tokens among them
 	"POST /v1/chat/completions", "POST /chat/completions",
 	"POST /v1/responses", "POST /responses", "GET /v1/responses", "GET /responses",
@@ -69,7 +79,7 @@ var readOnlyRefused = []string{
 	// MCP servers, plugins' and Codex's backends, Gemini, everything else
 	"POST " + claudeMCPPath + "{token}", "/mcp/{name}", "/mcp/run/{name}",
 	SearchMCPPath, VisionMCPPath, ImageMCPPath, ImageMCPFiles + "{name}",
-	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, ArtifactsMCPPath, "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
+	BrowserMCPPath, MemoryMCPPath, SessionsMCPPath, SettingsMCPPath, MailboxMCPPath, ArtifactsMCPPath, "GET " + ArtifactPagePath + "{ref}", "GET " + ArtifactPagePath + "{ref}/{path...}",
 	"POST " + ArtifactPagePath + "{ref}/_api/db", "GET " + ArtifactPagePath + "{ref}/_api/events",
 	"POST " + ArtifactPagePath + "{ref}/_api/publish", "POST " + ArtifactPagePath + "{ref}/_api/meta", "POST " + ArtifactPagePath + "{ref}/_api/upload", "POST " + ArtifactPagePath + "{ref}/_api/assets", "POST " + ArtifactPagePath + "{ref}/_api/sample", "GET " + ArtifactPagePath + "{ref}/_api/live", "POST " + ArtifactPagePath + "{ref}/_api/files", "POST " + ArtifactPagePath + "{ref}/_api/mcp", "POST " + ArtifactPagePath + "{ref}/_api/dictation", "POST " + ArtifactPagePath + "{ref}/_api/tts", "GET " + ArtifactPagePath + "{ref}/_api/shell", "POST " + ArtifactPagePath + "{ref}/_api/comments", "GET " + artifactBlobPath + "{id}", "GET " + BrowserExtensionPath, "GET " + BrowserStatusPath, ToolsMCPPath, ToolsMCPOne + "{plugin}",
 	HubMCPPath + "{agent}", HubMCPAll, CodexPath + "/", "GET " + CodexCatalogPath,

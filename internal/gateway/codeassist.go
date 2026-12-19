@@ -603,7 +603,7 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 				}
 			case ToolCall:
 				names[p.ID] = p.Name
-				call := map[string]any{"name": geminiFuncName(p.Name), "args": json.RawMessage(argsOf(p))}
+				call := map[string]any{"name": geminiCallName(p.Name), "args": json.RawMessage(argsOf(p))}
 				if id := toolID(p.ID); id != "" {
 					call["id"] = id
 				}
@@ -619,10 +619,9 @@ func buildCodeAssistSent(r *Request, sent, agent string) []byte {
 				}
 				parts = append(parts, part)
 			case ToolResult:
-				name := geminiFuncName(names[p.CallID])
-				if name == "" {
-					name = "tool"
-				}
+				// the name of the call it answers, else the one the
+				// result carries itself (a Gemini client's), never none
+				name := geminiCallName(names[p.CallID], p.Name)
 				key := "output"
 				switch {
 				case ag:
@@ -970,7 +969,7 @@ func pairFunctionTurns(contents []map[string]any, ag, agClaude bool) []map[strin
 			if id != "" && answered[id] || id == "" && answeredName[name] {
 				continue
 			}
-			res := map[string]any{"name": name, "response": map[string]any{key: interruptedToolNote}}
+			res := map[string]any{"name": geminiCallName(name), "response": map[string]any{key: interruptedToolNote}}
 			if id != "" {
 				res["id"] = id
 			}
@@ -1640,6 +1639,7 @@ type codeAssistDecoder struct {
 	started bool
 	tools   bool
 	stopped bool
+	partial *geminiPartialCall
 	// searched is a googleSearch's grounding told already: it is given
 	// again with each chunk after it
 	searched bool
@@ -1697,19 +1697,9 @@ func (d *codeAssistDecoder) decode(data string, emit func(Event)) error {
 			switch {
 			case p.FunctionCall != nil:
 				d.flush(emit)
-				id := p.FunctionCall.ID
-				if id == "" {
-					id = "call_" + newID()
+				if err := d.functionCall(p, emit); err != nil {
+					return err
 				}
-				args := p.FunctionCall.Args
-				if len(args) == 0 || string(args) == "null" {
-					args = json.RawMessage("{}")
-				}
-				d.tools = true
-				// its signature rides in the id, and comes back off it
-				// (signedID, unsignCalls), as on chat (#687, #1445)
-				emit(Event{Kind: KToolStart, ID: signedID(id, p.Signature), Name: toolOfCall(p.FunctionCall.Name)})
-				emit(Event{Kind: KToolArgs, Text: string(args)})
 			case p.Thought:
 				d.flush(emit)
 				if p.Text != "" {
@@ -1769,8 +1759,11 @@ func (d *codeAssistDecoder) decode(data string, emit func(Event)) error {
 					}
 				}
 			}
-			d.stopped = true
 			stop := stopFromGemini(cand.FinishReason)
+			if d.partial != nil && stop == "stop" {
+				return errEndedShort
+			}
+			d.stopped = true
 			if d.tools && stop == "stop" {
 				stop = "tool"
 			}
@@ -1827,6 +1820,25 @@ func geminiFuncName(n string) string {
 		return nameLead + n
 	}
 	return n
+}
+
+// unnamedTool is the name a functionCall or functionResponse goes with
+// when nothing names its function.
+const unnamedTool = "tool"
+
+// geminiCallName is the first of names that names something, as Google
+// takes a function's name (geminiFuncName), and unnamedTool when none
+// does: Google turns a functionCall or functionResponse with no name
+// away, and the whole request with it ("contents[2].parts[0].
+// function_response.name: Name cannot be empty", #9765). Every
+// functionCall and functionResponse magpie writes takes its name here.
+func geminiCallName(names ...string) string {
+	for _, n := range names {
+		if n != "" {
+			return geminiFuncName(n)
+		}
+	}
+	return unnamedTool
 }
 
 // toolOfCall is a call's tool name without Gemini's namespace.

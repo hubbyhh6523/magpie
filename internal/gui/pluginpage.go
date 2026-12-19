@@ -484,6 +484,31 @@ func apiFramed(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("Sec-Fetch-Dest") != "document"
 }
 
+// keepAbsentPages is the sidebar order dragged to, order, with the pages
+// of old it leaves out kept where they were, each after the page it
+// followed. The sidebar sends every page it shows, so those are the pages
+// of a plugin removed or turned off (chen on Discord): installed again or
+// turned back on, it has its page back in its place, a drag made
+// meanwhile or not.
+func keepAbsentPages(old, order []string) []string {
+	out := make([]string, 0, len(order)+len(old))
+	for _, k := range order {
+		if k = strings.TrimSpace(k); k != "" && !slices.Contains(out, k) {
+			out = append(out, k)
+		}
+	}
+	after := -1 // where in out the last page of old that is there sits
+	for _, k := range old {
+		if i := slices.Index(out, k); i >= 0 {
+			after = i
+			continue
+		}
+		after++
+		out = slices.Insert(out, after, k)
+	}
+	return out
+}
+
 // pluginPageRoutes are the routes of the plugins' pages and panels. web is
 // whether the window is a browser's (isWeb): only there is a page's local
 // service served through this server (servePageService), since only there
@@ -530,7 +555,7 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			fail(rw, err)
 			return
 		}
-		s.PluginPageOrder = in.Order
+		s.PluginPageOrder = keepAbsentPages(s.PluginPageOrder, in.Order)
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
@@ -665,8 +690,8 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 			Spec    string          `json:"spec"`
 			Options json.RawMessage `json:"options"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, 64<<10)).Decode(&in); err != nil {
-			fail(rw, err)
+		if err := json.NewDecoder(http.MaxBytesReader(rw, r.Body, optionsBody)).Decode(&in); err != nil {
+			fail(rw, optionsRead(err))
 			return
 		}
 		if _, _, ok := windowOf(in.Spec); !ok {
@@ -704,6 +729,22 @@ func pluginPageRoutes(mux *http.ServeMux, web bool) {
 	})
 }
 
+// optionsBody is how much a request that sets a plugin's options may
+// carry: plugin.MaxOptions, and room for the rest of the request.
+const optionsBody = plugin.MaxOptions + 64<<10
+
+// optionsRead is a request's read error, the request one that sets a
+// plugin's options: one cut off at optionsBody is options over the limit,
+// said as such (413, options_too_large), never Go's "http: request body
+// too large" (#5688).
+func optionsRead(err error) error {
+	var cut *http.MaxBytesError
+	if errors.As(err, &cut) {
+		return &plugin.OptionsTooLargeError{}
+	}
+	return err
+}
+
 var pageSets = struct {
 	sync.Mutex
 	at map[string]time.Time
@@ -725,14 +766,27 @@ func pageSetAllowed(spec string, now time.Time) bool {
 func pageRead(read string, params map[string]any) (any, error) {
 	switch read {
 	case "providers:list":
-		// a name and an id each: no key, no account, no address
+		// a name, an id and the logo the Providers page draws each: no key,
+		// no account, no address. The logo is a data: picture (pageIconOf),
+		// a page's only kind, and none for a provider with no logo of its
+		// own (chen on Discord: page-chat's model menu drew a letter for
+		// every built-in logo, which its service can't read out of magpie)
 		type prov struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID   string    `json:"id"`
+			Name string    `json:"name"`
+			Icon *pageIcon `json:"icon,omitempty"`
 		}
 		out := []prov{}
+		icons := map[string]*pageIcon{}
 		for _, p := range provider.All() {
-			out = append(out, prov{ID: p.ID, Name: p.Name})
+			ic, seen := icons[p.Icon]
+			if !seen {
+				if got, ok := pageIconOf(p.Icon); ok {
+					ic = &got
+				}
+				icons[p.Icon] = ic
+			}
+			out = append(out, prov{ID: p.ID, Name: p.Name, Icon: ic})
 		}
 		return out, nil
 	case "usage:day":

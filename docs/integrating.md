@@ -103,7 +103,15 @@ paths still work for a key picked for images and video.
 and `GET /v1/magpie/route?session=<id>` says which model a routing group
 picked for the turn and the fallbacks it tried, before the first token
 (long-poll with `after=<seq>&wait=<s>`). `GET /v1/magpie/quotas` lists the
-user's subscription allowances, and `GET /v1/magpie/usage` and
+user's subscription allowances, each with the `pin` of its account. A
+model's allowance is that of the one account serving it: the accounts of
+`GET /v1/magpie/accounts?models=1` that are `on`, whose `provider` is the
+model's `owned_by` and whose `models` hold the rest of its id, each
+matched to its quotas entry by `pin`. With several there is no one
+allowance (routing picks among them; pin a request with
+`X-Magpie-Account: <pin>` to use one), and a routing group, a key's alias
+or a bare id has none
+([details](reference.md#connecting-anything-else)). `GET /v1/magpie/usage` and
 `/v1/magpie/usage/requests` the Usage page's numbers and its requests
 (with `session`, and `subagent`/`parent_agent` for a Claude Code
 subagent's call). `/v1/magpie/usage` is the gateway summary alone.
@@ -196,8 +204,9 @@ config, so it is not how an app registers itself.
   and agent rows come from adapters in magpie's source.
 - `magpie://import` links add a *provider* (a source of models, with its
   key), not an agent or an app; see [Import links](reference.md#import-links).
-- `magpie://plugin?name=<npm package>` and a plugin page's
-  `magpie.openPlugin(name)` open the package's sheet in Plugins, where the
+- `magpie://plugin?name=<npm package or github:owner/repo>` (and its web
+  share link `https://usemagpie.ai/p/…`) and a plugin page's
+  `magpie.openPlugin(name)` open the plugin's sheet in Plugins, where the
   user reads it and presses Install; neither installs it. See
   [Plugin links](reference.md#plugin-links).
 

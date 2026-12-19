@@ -123,21 +123,26 @@ func usageTo(out io.Writer, args []string) error {
 	// ending now, where the presets begin at a local midnight (#2075)
 	var last time.Duration
 	take := func(flag string, parse func(string) (time.Duration, error)) (bool, error) {
-		v := ""
+		v, seen := "", false
 		for i := 0; i < len(args); i++ {
 			switch a := args[i]; {
 			case a == flag && i+1 < len(args):
 				v, args = args[i+1], slices.Delete(slices.Clone(args), i, i+2)
+				seen = true
 				i--
 			case strings.HasPrefix(a, flag+"="):
 				v, args = strings.TrimPrefix(a, flag+"="), slices.Delete(slices.Clone(args), i, i+1)
+				seen = true
 				i--
 			case a == flag || strings.HasPrefix(a, flag+"="):
 				return true, fmt.Errorf("%s takes a value\n%s", flag, how)
 			}
 		}
-		if v == "" {
+		if !seen {
 			return false, nil
+		}
+		if v == "" {
+			return true, fmt.Errorf("%s takes a value\n%s", flag, how)
 		}
 		d, err := parse(v)
 		if err != nil {
@@ -264,6 +269,10 @@ func printUsage(out io.Writer, s stats.Summary, title string, names map[string]s
 			if s.Retried > 0 {
 				more += muted.Render(" · ") + fmt.Sprintf("%d answered on a retry", s.Retried)
 			}
+			// the first token's wait and the speed of them all, as each row's
+			if sp := speed(s.Totals); sp != "" {
+				more += faint.Render(" " + sp)
+			}
 			return more
 		}())
 	table := func(head string, gs []stats.Group, name func(stats.Group) string) {
@@ -343,15 +352,39 @@ func printUsage(out io.Writer, s stats.Summary, title string, names map[string]s
 	}
 }
 
-// speed is how long the timed calls took to their first token, and how
-// fast they wrote after it (#196); "" when none was timed.
+// speed is how long the timed calls took to their first token (#196),
+// and how fast the replies wrote, as the app's Usage page says it
+// (ledGroupSpeed, through stats.Totals.SpeedParts): "125 tok/s · 1 timed
+// reply", a floor of those read from session files "≥100 tok/s · 30
+// replies", the one of more replies first; "" when it tells neither.
 func speed(t stats.Totals) string {
-	if t.Timed == 0 {
-		return ""
+	var says []string
+	for _, p := range t.SpeedParts() {
+		s := p.Rounded() + " tok/s"
+		if p.Floor {
+			s = "≥" + s
+		}
+		k := stats.Grouped(int64(p.N))
+		switch {
+		case p.N == 0:
+		case p.Floor && p.N == 1:
+			s += " · " + k + " reply"
+		case p.Floor:
+			s += " · " + k + " replies"
+		case p.N == 1:
+			s += " · " + k + " timed reply"
+		default:
+			s += " · " + k + " timed replies"
+		}
+		says = append(says, s)
 	}
-	out := "ttft " + fmtMs(t.MeanTTFT())
-	if v := t.Speed(); v > 0 {
-		out += fmt.Sprintf(" · %.0f tok/s", v)
+	out := strings.Join(says, "; ")
+	if t.Timed > 0 {
+		ttft := "ttft " + fmtMs(t.MeanTTFT())
+		if out == "" {
+			return ttft
+		}
+		return ttft + " · " + out
 	}
 	return out
 }

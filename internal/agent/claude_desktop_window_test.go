@@ -178,13 +178,17 @@ func TestClaudeDesktopContextWindow(t *testing.T) {
 	if v, _ := edit.GetJSON(path, "autoCompactWindow"); v != "500000" || window() != "1000000" || budget("v/grok") != "256000" || budget("v/gpt") != "272000" || budget("v/glm") != "" {
 		t.Fatalf("the user's top-level: %q window %q grok %q gpt %q glm %q", v, window(), budget("v/grok"), budget("v/gpt"), budget("v/glm"))
 	}
-	// Desktop off: Claude Code's own model's window again, magpie's
-	// entries gone, the user's kept
+	// Desktop off: Claude Code's own models, the user's entries kept.
+	// /model offers grok, 256K, below gpt's 272K, and told gpt's it ran
+	// past its own when picked there (#4509), so Claude Code keeps a plan
+	// of each model's own: Desktop's mythos-magpie ids gone, the ids
+	// Claude Code is handed in their place
 	if err := edit.SetJSON(path, edit.KV{Path: "modelSettings.mine.autoCompactWindow", Value: 90000}); err != nil {
 		t.Fatal(err)
 	}
 	desktop("")
-	if window() != "272000" || budget("v/grok") != "" || budget("v/gpt") != "" {
+	if window() != "1000000" || budget("v/grok") != "" || budget("v/gpt") != "" ||
+		claudeRunsAt(path, "v/grok") != "256000" || claudeRunsAt(path, "v/gpt") != "272000" {
 		t.Fatalf("Desktop off, main gpt: %q: %s", window(), readFile(path))
 	}
 	if v, _ := edit.GetJSON(path, "autoCompactWindow"); v != "500000" {
@@ -569,5 +573,38 @@ func TestClaudeDesktopMidWindowRunsPast200K(t *testing.T) {
 	}
 	if v, _ := edit.GetJSON(path, budgetPath(gateway.DesktopID(e))); v != "872000" {
 		t.Fatalf("w/gpt-6 (%s) compacts at %q, want 872000: %s", gateway.DesktopID(e), v, readFile(path))
+	}
+}
+
+// #10077: a 500K routing group led by Claude gets the "[1m]" suffix on its
+// group alias and its own 500000 autoCompactWindow in Claude Code's settings.
+func TestClaudeDesktopMidWindowGroupClaudeFirst(t *testing.T) {
+	home, path := desktopWindowSandbox(t)
+	if err := provider.Save(provider.Provider{
+		ID: "w", Name: "W", Key: "k", Anthropic: "http://127.0.0.1:1",
+		Models: []string{"claude-sonnet-5-5", "gpt-6"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.SaveGroup(provider.Group{
+		ID: "mix500k", Name: "Mix 500K", Routing: provider.Ordered,
+		Members: []string{"w/claude-sonnet-5-5", "w/gpt-6"}, Context: 500000,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := claudeDesktop(home).Field("provider").Set("magpie"); err != nil {
+		t.Fatal(err)
+	}
+	var e provider.Entry
+	for _, x := range provider.Catalog() {
+		if x.ID == "group/mix500k" {
+			e = x
+		}
+	}
+	if e.Context != 500000 || !gateway.DesktopListed1M(e) {
+		t.Fatalf("group/mix500k at %d, listed by its [1m] id: %v", e.Context, gateway.DesktopListed1M(e))
+	}
+	if v, _ := edit.GetJSON(path, budgetPath(gateway.DesktopID(e))); v != "500000" {
+		t.Fatalf("group/mix500k (%s) compacts at %q, want 500000: %s", gateway.DesktopID(e), v, readFile(path))
 	}
 }

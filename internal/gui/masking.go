@@ -2,11 +2,15 @@ package gui
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/gwmw"
 	"github.com/yetone/magpie/internal/masking"
 	"github.com/yetone/magpie/internal/maskrec"
@@ -27,6 +31,19 @@ type maskedRecord struct {
 	// Key is a string, as gateway.Masked's: a JS number rounds it
 	Key    int64         `json:"key,string"`
 	Values []maskedValue `json:"values,omitempty"`
+	// Held: memory has the record (maskrec.Held), so what its answer put
+	// back is known, nothing put back included, whatever text is kept
+	Held bool `json:"held,omitempty"`
+	// Hidden: Show request content is off (hidesMaskedText), which is
+	// why no text or value of it is shown, not a restart
+	Hidden bool `json:"hidden,omitempty"`
+	// Restarted: made before this magpie started (maskrec.Before), at
+	// Started, so its text and values went with the magpie before. A
+	// record made since whose text or values memory lacks had them let go
+	// for newer requests, magpie still running (sppp on Discord: the page
+	// said it had restarted when it hadn't)
+	Restarted bool      `json:"restarted,omitempty"`
+	Started   time.Time `json:"started,omitzero"`
 	// Hits are the placeholders whose values the search found, for the
 	// row to say which of its values it was listed for
 	Hits []string `json:"hits,omitempty"`
@@ -38,8 +55,14 @@ type maskedValue struct {
 }
 
 // teller is the served masker, where it can say what a placeholder stood
-// for.
+// for. With Show request content off (gateway.HidesRequestText) there is
+// none: what a request's value was is what the request said, and in
+// gateway mode it is another person's (TuChuan9527 on X). The value
+// routes, the search by value and Never mask then do as after a restart.
 func teller() (gwmw.Teller, bool) {
+	if gateway.HidesRequestText() {
+		return nil, false
+	}
 	m, ok := gwmw.Served()
 	if !ok {
 		return nil, false
@@ -48,8 +71,16 @@ func teller() (gwmw.Teller, bool) {
 	return t, ok
 }
 
-func shownRecord(r maskrec.Record, t gwmw.Teller) maskedRecord {
-	out := maskedRecord{Record: r, Key: r.Key}
+// shownRecord is r as the page shows it; hide (Show request content
+// off) leaves out the text around its values.
+func shownRecord(r maskrec.Record, t gwmw.Teller, hide bool) maskedRecord {
+	if hide {
+		r.Snips = nil
+	}
+	out := maskedRecord{Record: r, Key: r.Key, Held: maskrec.Held(r.Key), Hidden: hide}
+	if !out.Held && maskrec.Before(r) {
+		out.Restarted, out.Started = true, maskrec.Started()
+	}
 	for _, v := range r.Values {
 		mv := maskedValue{Value: v}
 		if t != nil {
@@ -58,6 +89,17 @@ func shownRecord(r maskrec.Record, t gwmw.Teller) maskedRecord {
 		out.Values = append(out.Values, mv)
 	}
 	return out
+}
+
+// hidesMaskedText says whether Show request content is off
+// (gateway.HidesRequestText), letting go of the records' text kept
+// before it went off.
+func hidesMaskedText() bool {
+	if !gateway.HidesRequestText() {
+		return false
+	}
+	maskrec.ForgetText()
+	return true
 }
 
 // searchMax is the longest search the records take, in characters.
@@ -109,7 +151,7 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 	return hit
 }
 
-// maskingRoutes are Settings → Privacy's record of what masking swapped:
+// maskingRoutes are Settings → Privacy & Security's record of what masking swapped:
 //   - GET /api/masking/summary?days= is maskrec.Sum;
 //   - GET /api/masking/records?before=&limit=&kind=&by=&agent=&provider=&blocked=&q=
 //     a page of records, newest first (kind may list several, split by
@@ -137,8 +179,12 @@ func (s *maskSearcher) takes(v maskrec.Value) bool {
 //     so a value masked by mistake goes as written from the next request
 //     on (yew_fence on Discord). The masker is asked for the value, so
 //     only one it masked is added; 404 once it no longer knows it.
+//
+// With Show request content off (gateway.HidesRequestText) none of them
+// tells what a request said: no value, no snip and no request as sent
+// (teller, hidesMaskedText), as after a restart.
 func maskingRoutes(mux *http.ServeMux) {
-	// Settings › Privacy's Import of every masking setting (masking.Set),
+	// Settings › Privacy & Security's Import of every masking setting (masking.Set),
 	// as another magpie's Copy wrote it: in place of this one's, the rest
 	// of the settings kept, all of it or none (eachg0 on X)
 	mux.HandleFunc("POST /api/masking/import", func(rw http.ResponseWriter, r *http.Request) {
@@ -154,6 +200,24 @@ func maskingRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(rw, settingsState())
+	})
+	// Settings › Privacy & Security's Export › Save as a file (JenrySun on X): Masked
+	// words or Never mask as saved, a word a line, as Import… takes them
+	// back, written to Downloads beside any earlier one
+	mux.HandleFunc("POST /api/masking/words/export", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			List string `json:"list"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		path, n, err := saveMaskWords(in.List, downloads())
+		if err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]any{"path": tilde(path), "n": n})
 	})
 	mux.HandleFunc("POST /api/masking/allow", func(rw http.ResponseWriter, r *http.Request) {
 		var in struct {
@@ -199,7 +263,17 @@ func maskingRoutes(mux *http.ServeMux) {
 		if len(in.Text) > previewMax {
 			in.Text = strings.ToValidUTF8(in.Text[:previewMax], "")
 		}
-		text, hits, off := masking.Preview(in.Text)
+		var hits []gwmw.Hit
+		var off bool
+		text, err := gwmw.Safely(func() string {
+			masked, found, disabled := masking.Preview(in.Text)
+			hits, off = found, disabled
+			return masked
+		})
+		if err != nil {
+			fail(rw, err)
+			return
+		}
 		type hit struct {
 			Kind        string `json:"kind"`
 			By          string `json:"by"`
@@ -235,10 +309,11 @@ func maskingRoutes(mux *http.ServeMux) {
 		if s != nil {
 			f.Value = s.takes
 		}
+		hide := hidesMaskedText()
 		rs, more := maskrec.List(before, min(max(limit, 1), 200), f)
 		out := []maskedRecord{}
 		for _, rec := range rs {
-			mr := shownRecord(rec, t)
+			mr := shownRecord(rec, t, hide)
 			if s != nil {
 				for _, v := range rec.Values {
 					if s.takes(v) {
@@ -264,7 +339,7 @@ func maskingRoutes(mux *http.ServeMux) {
 			return
 		}
 		t, _ := teller()
-		writeJSON(rw, shownRecord(rec, t))
+		writeJSON(rw, shownRecord(rec, t, hidesMaskedText()))
 	})
 	mux.HandleFunc("GET /api/masking/value", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Cache-Control", "no-store")
@@ -283,6 +358,10 @@ func maskingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/masking/sent", func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Cache-Control", "no-store")
 		key, _ := strconv.ParseInt(r.URL.Query().Get("key"), 10, 64)
+		if hidesMaskedText() {
+			http.NotFound(rw, r)
+			return
+		}
 		body, ok := maskrec.SentOf(key)
 		if !ok {
 			http.NotFound(rw, r)
@@ -309,4 +388,35 @@ func maskingRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(rw, map[string]any{"values": out})
 	})
+}
+
+// maskWordFiles names the word lists Export saves, by the page's key.
+var maskWordFiles = map[string]string{"words": "magpie-masked-words", "allow": "magpie-never-mask"}
+
+// saveMaskWords writes the saved list (Masked words or Never mask) into
+// dir, a word a line, and says where and how many. A settings file that
+// can't be read is an error, never an empty file.
+func saveMaskWords(list, dir string) (string, int, error) {
+	stem, ok := maskWordFiles[list]
+	if !ok {
+		return "", 0, fmt.Errorf("no word list %q", list)
+	}
+	s, err := settings.LoadChecked()
+	if err != nil {
+		return "", 0, err
+	}
+	words := s.RedactWords
+	if list == "allow" {
+		words = s.RedactAllow
+	}
+	if len(words) == 0 {
+		return "", 0, errors.New("the list has no words")
+	}
+	var b strings.Builder
+	for _, w := range words {
+		b.WriteString(w)
+		b.WriteByte('\n')
+	}
+	path, err := saveDownload(dir, stem, ".txt", strings.NewReader(b.String()))
+	return path, len(words), err
 }

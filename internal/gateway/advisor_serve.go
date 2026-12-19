@@ -287,15 +287,18 @@ func adviceFor(q *Request, said []Part, maxTokens int) *Request {
 func consultFor(q *Request, said []Part, ask string, maxTokens int) *Request {
 	c := *q
 	c.Advisor, c.WebSearch, c.Stream, c.Format = "", false, false, nil
-	c.Thinking, c.ThinkOff, c.Effort = false, false, ""
+	c.Thinking, c.ThinkOff, c.Effort, c.OutputEffort = false, false, "", ""
 	c.Metadata = nil
+	// the advisor's model is asked with magpie's words in the system and
+	// none of the client's deferred tools: built as any request is
+	c.asSent = false
 	c.MaxTokens = maxTokens
 	c.ToolChoice = "none"
 	c.Tools = slices.DeleteFunc(slices.Clone(q.Tools), func(t Tool) bool { return t.Name == advisorTool })
 	c.System, _ = advisorCut(q.System)
 	var msgs []Message
 	keep := func(m Message) Message {
-		m.Parts = slices.DeleteFunc(slices.Clone(m.Parts), func(p Part) bool { return p.Kind == Thinking })
+		m.Parts = slices.DeleteFunc(slices.Clone(m.Parts), func(p Part) bool { return p.Kind == Thinking || p.Kind == ServerBlock })
 		for i, p := range m.Parts {
 			if p.Kind == Text {
 				m.Parts[i].Text, _ = advisorCut(p.Text)

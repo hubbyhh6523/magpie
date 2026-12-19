@@ -4,7 +4,9 @@
 // (internal/skillscan, docs/subsystems/library.md). Each finding shows its
 // file, line and words; the user decides, and nothing here changes the
 // skill. MCP servers have the same check (library.ScanServer): their
-// settings, and the code they run where it is on this computer.
+// settings, and the code they run where it is on this computer. The
+// Plugins page's plugins have it too (gandli on X), read over their
+// package as installed (library.ScanPackage).
 // client.js imports this when Skills or MCP first draws, or a sheet first
 // opens, so it weighs nothing on the page until then.
 (() => {
@@ -43,6 +45,18 @@
     };
     return b;
   }
+  const ISSUE_URL = "https://github.com/yetone/magpie/issues/new";
+  // Local rule checks can produce false positives: say so plainly and link to
+  // GitHub Issues so users can report them (POM_JUMPING on X).
+  function hint(text, cls = "") {
+    const box = el("div", "note lib-scanhint" + (cls ? " " + cls : ""));
+    const a = el("a", "lib-scanreport", t("Report a false positive on GitHub"));
+    a.href = ISSUE_URL;
+    a.onclick = (e) => { e.preventDefault(); e.stopPropagation(); api("open", { url: ISSUE_URL }).catch(() => {}); };
+    box.append(el("span", "", text), " ", a);
+    return box;
+  }
+  const tagHintText = () => t("Warning tags are from a local rule check and may be false positives. Click a tag to inspect the matches.");
   const tagText = (fs) => kindName(fs[0].kind);
   const tagTitle = (fs) => t("Found in its files: {kinds}. Click to see where.", { kinds: kindsOf(fs).map(kindName).join(", ") });
   const serverTitle = (fs) => t("Found in it: {kinds}. Click to see where.", { kinds: kindsOf(fs).map(kindName).join(", ") });
@@ -80,7 +94,7 @@
     if (ws.length) {
       const head = el("div", "lib-scantitle");
       const h = el("b", "", title || t("Found in its files"));
-      h.title = t("Read on this computer, nothing sent. Each is a thing to look at, not a verdict.");
+      h.title = t("Read on this computer, nothing sent.");
       head.append(h, el("span", "grow"));
       if (remove) {
         const b = el("button", "text danger lib-scanremove", t("Remove…"));
@@ -88,7 +102,9 @@
         b.onclick = (e) => { e.stopPropagation(); remove(); };
         head.append(b);
       }
-      box.append(head, items(ws, open));
+      // the check matches local rules, so say plainly false positives can
+      // happen and link to GitHub Issues to report them
+      box.append(head, hint(t("Local rule check — false positives can happen. Review each match.")), items(ws, open));
     }
     if (notes.length) {
       const more = el("button", "lib-scannotes");
@@ -143,6 +159,16 @@
         if (fs.length) nm.append(opener(tagText(fs), "lib-scanrow", serverTitle(fs), open));
       });
     },
+    // the library servers list: show the false-positive reminder once when
+    // any visible server carries a warning tag (POM_JUMPING on X)
+    listHint(lib, box, names) {
+      serversOf(lib).then((m) => {
+        if (!box.isConnected) return;
+        if (!names.some((n) => m[n]?.warns)) { box.replaceChildren(); box.hidden = true; return; }
+        box.replaceChildren(hint(tagHintText(), "lib-scanlisthint"));
+        box.hidden = false;
+      });
+    },
     // the server's editor: its findings under its name
     viewSection(name, box, how) {
       api("library/check/servers?name=" + encodeURIComponent(name)).then((r) => {
@@ -167,8 +193,97 @@
     },
   };
 
+  // a kind read whole by route: each one's summary by name, the ones
+  // with nothing found left out, or one's findings with ?param=name. key
+  // is the page's state the rows are drawn from: a new one reads again.
+  // each kind's way to forget what it read (forget, below)
+  const forgets = [];
+  function kind(route, param) {
+    let forKey = null, sum = null;
+    forgets.push(() => { sum = null; });
+    const of = (key) => {
+      if (key !== forKey || !sum) {
+        forKey = key;
+        sum = api(route).then((m) => (m && typeof m === "object" ? m : {}), () => ({}));
+      }
+      return sum;
+    };
+    return {
+      // a row: a tag when it has warnings. open is what the tag does, or
+      // the row the tag opens as a click on it would, with the reminder
+      // over its list once (the Plugins page's, which has no listHint)
+      rowTag(name, key, nm, open) {
+        of(key).then((m) => {
+          const x = m[name];
+          if (!x?.warns || nm.querySelector(".lib-scantag")) return;
+          const fs = (Array.isArray(x.kinds) ? x.kinds : []).map((kind) => ({ kind }));
+          if (!fs.length) return;
+          const row = typeof open !== "function" && open;
+          nm.append(opener(tagText(fs), "lib-scanrow", tagTitle(fs), row ? () => row.click() : open));
+          const ls = row && nm.closest(".list");
+          if (ls && !ls.previousElementSibling?.matches(".lib-scanlisthint")) ls.before(hint(tagHintText(), "lib-scanlisthint"));
+        });
+      },
+      // the list: the false-positive reminder once, when a row has a tag
+      listHint(key, box, names) {
+        of(key).then((m) => {
+          if (!box.isConnected) return;
+          if (!names.some((n) => m[n]?.warns)) { box.replaceChildren(); box.hidden = true; return; }
+          box.replaceChildren(hint(tagHintText(), "lib-scanlisthint"));
+          box.hidden = false;
+        });
+      },
+      // its sheet: the findings, or nothing when there are none
+      viewSection(name, box, how) {
+        return api(route + "?" + param + "=" + encodeURIComponent(name)).then((r) => {
+          const s = section(r, how);
+          if (s && box.isConnected) box.replaceChildren(s);
+          return r;
+        }, () => null);
+      },
+      // what an install was held back on, by what was asked to be
+      // installed (the Plugins page)
+      held: new Map(),
+      // the warnings the user saw of the one held back, for Install past
+      // them; Install takes it back. Nothing held: nothing to send
+      seen(spec) {
+        if (!this.held.has(spec)) return undefined;
+        const n = warns(this.held.get(spec)).length;
+        this.held.delete(spec);
+        return n;
+      },
+      // the sheet of one installed (its entry), else of what an install
+      // of spec was held back on
+      sheet(e, spec, box) {
+        if (e) return this.viewSection(e.spec, box);
+        const s = section(this.held.get(spec));
+        if (s) box.replaceChildren(s);
+      },
+      section: (r, how) => section(r, how),
+      warns: (r) => warns(r).length,
+    };
+  }
+
   window.skillCheck = {
     server,
+    // the check was turned on or off (Settings › Privacy & Security ›
+    // Advanced, skillcheckpref.js): every list is read again when next
+    // drawn, not kept from before
+    forget() {
+      summary = servers = null;
+      for (const f of forgets) f();
+    },
+    // OpenCode plugins and pi packages on the Plugins page, by spec
+    // (library.ScanPackage): their package as installed here
+    packages: kind("plugins/scan", "spec"),
+    // the library's Claude Code plugins, by name (library.ScanPlugin):
+    // the files they were installed with
+    plugins: kind("library/check/plugins", "name"),
+    // the library's subagents and slash commands, by name
+    // (library.ScanSubagent, ScanCommand): their prompts, with the text
+    // rules a skill's get
+    subagents: kind("library/check/subagents", "name"),
+    commands: kind("library/check/commands", "name"),
     // a library skill's row: a tag when its files have warnings
     rowTag(s, lib, nm, open) {
       summaryFor(lib).then((m) => {
@@ -180,6 +295,16 @@
         nm.append(opener(tagText(fs), "lib-scanrow", tagTitle(fs), open));
       });
     },
+    // the library skills list: show the false-positive reminder once when
+    // any installed skill carries a warning tag (POM_JUMPING on X)
+    listHint(lib, box, names) {
+      summaryFor(lib).then((m) => {
+        if (!box.isConnected) return;
+        if (!names.some((n) => m[n]?.warns)) { box.replaceChildren(); box.hidden = true; return; }
+        box.replaceChildren(hint(tagHintText(), "lib-scanlisthint"));
+        box.hidden = false;
+      });
+    },
     // the skill's sheet: its findings over its files
     viewSection(name, box, how) {
       api("library/check/skills?name=" + encodeURIComponent(name)).then((r) => {
@@ -189,7 +314,9 @@
     },
     // a skill a source offers: a tag, and its findings under the row when
     // the tag is clicked
-    pickTag(r, row) {
+    // the findings open under `under`, the row itself unless the tag
+    // sits in a part of it (a Pi package's name)
+    pickTag(r, row, under = row) {
       const ws = warns(r);
       if (!ws.length || row.querySelector(".lib-scantag")) return;
       let list = null;
@@ -197,29 +324,46 @@
         if (list) { list.remove(); list = null; b.classList.remove("open"); return; }
         list = section(r);
         list.classList.add("lib-scanunder");
-        row.after(list);
+        under.after(list);
         b.classList.add("open");
       }));
+    },
+    // a picker whose rows carry warning tags (repoSheet, probeResult): show
+    // the false-positive reminder and GitHub link once above the list before
+    // the user clicks any tag (POM_JUMPING on X)
+    pickHint(box, scans) {
+      if (!scans.some((r) => warns(r).length)) { box.replaceChildren(); box.hidden = true; return; }
+      box.replaceChildren(hint(tagHintText(), "lib-scanpickhint"));
+      box.hidden = false;
     },
     // a market skill, before it is added: its files fetched as adding it
     // would, and read here
     // job names its download, for the page to watch and stop (download.go)
     market: (x, job) => api("library/check/market", { source: x.source, id: x.skillId, job }),
     warns: (r) => warns(r).length,
+    // a report given with what it is of (a shared rule's or set's
+    // text, libshare.Item.Check): its findings, or nothing
+    section: (r, how) => section(r, how),
     // download, when given, shows the files coming, with × and Try again
-    // (client.js); stopped, the box is left empty
-    marketSection(x, box, download) {
+    // (client.js); stopped, the box is left empty. checked is a check made
+    // already (the card's Add), drawn before the sheet opens without fetching
+    // the skill a second time (#10234).
+    marketSection(x, box, download, checked) {
       const draw = (r) => {
-        if (!box.isConnected || !r) return box.replaceChildren();
+        // off: the user turned the check off, so nothing was read, not
+        // "nothing found" (Settings › Privacy & Security › Advanced)
+        if (!r || r.off) return box.replaceChildren();
         const s = section(r);
         if (s) return box.replaceChildren(s);
         const ok = el("div", "note lib-scanclean");
         ok.append(el("span", "", t("Nothing of note found in its files")));
         box.replaceChildren(ok);
       };
-      if (download) return download(box, (job) => this.market(x, job)).then(draw);
+      if (checked) { draw(checked); return Promise.resolve(checked); }
+      const show = (r) => { if (box.isConnected) draw(r); };
+      if (download) return download(box, (job) => this.market(x, job)).then(show);
       box.replaceChildren(el("div", "note lib-scanwait", t("Checking its files…")));
-      this.market(x).then(draw, (e) => {
+      this.market(x).then(show, (e) => {
         if (box.isConnected) box.replaceChildren(el("div", "note lib-scanerr", t("Couldn't check its files: {error}", { error: e.message })));
       });
     },

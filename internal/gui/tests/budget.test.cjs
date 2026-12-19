@@ -14,6 +14,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
+const { expectStatus } = require("./reader.cjs");
 const { chromium, webkit } = require("playwright");
 
 const assets = path.resolve(process.env.MAGPIE_ASSETS || path.resolve(__dirname, "../assets"));
@@ -70,8 +71,7 @@ const words = {
 // redraw after it come when they come, and a load-slow one read too soon
 // still showed the line before
 async function statusIs(page, want) {
-  await page.waitForFunction((w) => document.querySelector("#status")?.textContent === w, want, { timeout: 10000 }).catch(() => {});
-  assert.equal(await page.locator("#status").textContent(), want);
+  await expectStatus(page, want, { timeout: 10000 });
 }
 const langs = process.env.LANGS ? process.env.LANGS.split(",") : Object.keys(words);
 const widths = process.env.WIDTHS ? process.env.WIDTHS.split(",").map(Number) : [1100, 420];
@@ -145,7 +145,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await input.waitFor();
         let n = posts.length;
         await input.fill("lots");
-        await input.press("Enter");
+        await page.keyboard.press("Enter");
         await statusIs(page, w.bad);
         assert.equal(posts.length, n, "a bad amount was posted");
         // again, an amount: the Enter refused can open the menu again on
@@ -157,7 +157,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         await menu.locator(".pm-item").first().click();
         await input.waitFor();
         await input.fill("12");
-        await input.press("Enter");
+        await page.keyboard.press("Enter");
         for (let i = 0; i < 60 && posts.length === n; i++) await page.waitForTimeout(50);
         assert.deepEqual(posts.at(-1), { action: "budget", body: { id: "ds", period: "week", spend: { usd: 12 } } });
         await statusIs(page, w.set);
@@ -165,9 +165,14 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
         assert.equal(await page.locator(".editor .budgets .budget-pill").nth(1).textContent(), w.week);
         assert.equal(await page.locator(".editor .budgets .budget-add").count(), 0, "Add with every period set");
 
-        // a pill's Remove posts none
+        // a pill's Remove posts none. The pill is scrolled into view, and
+        // its scroll let fire, before the click: a scroll that comes after
+        // the menu opened closes it, as the reader's own scroll does
         n = posts.length;
-        await page.locator(".editor .budgets .budget-pill").first().click();
+        const first = page.locator(".editor .budgets .budget-pill").first();
+        await first.scrollIntoViewIfNeeded();
+        await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+        await first.click();
         await menu.waitFor();
         await menu.locator(".pm-item", { has: page.locator(".pm-name", { hasText: new RegExp(`^${w.remove}$`) }) }).click();
         for (let i = 0; i < 60 && posts.length === n; i++) await page.waitForTimeout(50);

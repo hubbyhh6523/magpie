@@ -191,7 +191,7 @@ func setReads(all *bool, agents map[string]bool, every bool) error {
 			}
 			r.Agents[a] = on
 			// an agent turned off on its own (all not sent: Keep off,
-			// Settings › Privacy) is kept off and not asked about again;
+			// Settings › Privacy & Security) is kept off and not asked about again;
 			// one left off in the first choice's list is (Kept)
 			switch {
 			case on:
@@ -264,7 +264,8 @@ func Found() []string {
 	for _, d := range ClaudeDirs() {
 		claude = append(claude, filepath.Join(d, "projects"))
 	}
-	add("claude", claude...)
+	orcaCodex, orcaClaude := orcaFolders()
+	add("claude", append(claude, orcaClaude...)...)
 	var desktop []string
 	for _, d := range callDesktopDirs() {
 		desktop = append(desktop, filepath.Join(d, "local-agent-mode-sessions"), filepath.Join(d, "claude-code-sessions"))
@@ -274,7 +275,7 @@ func Found() []string {
 	for _, h := range CodexDirs() {
 		codex = append(codex, filepath.Join(h, "sessions"), filepath.Join(h, "archived_sessions"))
 	}
-	add("codex", codex...)
+	add("codex", append(codex, orcaCodex...)...)
 	add("opencode", OpenCodeDir())
 	add("pi", PiDir())
 	add("raft", filepath.Join(SlockDir(), "agents"))
@@ -308,6 +309,7 @@ func Found() []string {
 	add("catpaw", catpawDB())
 	add("dim", dimDB())
 	add("liveagent", liveagentSessions())
+	add("kirocrew", kiroCrewSessions())
 	add("minimax-code", minimaxSessions())
 	kimi := []string{kimiSessions()}
 	for _, sh := range kimiWorkShares() {

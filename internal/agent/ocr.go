@@ -120,7 +120,7 @@ func ocrIn(at place) *Agent {
 		Bin: "ocr", binNot: ocrNotOurs,
 		Dir: dir, Path: path,
 		Sync: func() error {
-			if _, ok := edit.GetJSONRaw(path, ocrEntry); !ok {
+			if !edit.HasJSON(path, ocrEntry) {
 				return nil
 			}
 			return writeMagpie("")
@@ -129,7 +129,7 @@ func ocrIn(at place) *Agent {
 			if get("provider") != magpieID {
 				return ""
 			}
-			if _, ok := edit.GetJSONRaw(path, ocrEntry); !ok {
+			if !edit.HasJSON(path, ocrEntry) {
 				return "Open Code Review's " + ocrEntry + " (config.json) is gone, so it no longer reaches magpie"
 			}
 			return wiringOff("Open Code Review", path, func(f string) (string, bool) { return edit.GetJSON(path, ocrEntry+"."+f) },
@@ -196,12 +196,17 @@ func ocrIn(at place) *Agent {
 			Options: func(c map[string]string) []Option {
 				return withVia(ocrOwnModels(path, c["model"]), ocrID, magpieID+"/")
 			},
-		}},
+		},
+			// how hard Open Code Review's model reasons, kept in magpie and
+			// applied by the gateway (provider.AgentEffort, Hexguu on X)
+			effortField(ocrID, func() bool { return !at.cold && get("provider") == magpieID }),
+		},
 	})
 }
 
 // ocrNotOurs turns away an `ocr` command that isn't Open Code Review's:
-// one under no folder named for it.
+// one under no folder named for it, whose launcher names none either (npm's
+// ocr.cmd in %APPDATA%\npm, bun's ocr.exe by its ocr.bunx: launches).
 func ocrNotOurs(bin string) bool {
 	for _, p := range []string{bin, evalLink(bin)} {
 		s := strings.ToLower(filepath.ToSlash(p))
@@ -209,7 +214,8 @@ func ocrNotOurs(bin string) bool {
 			return false
 		}
 	}
-	return true
+	s := strings.ToLower(launches(bin))
+	return !strings.Contains(s, "open-code-review") && !strings.Contains(s, "opencodereview")
 }
 
 // ocrOwnModels is the provider/model pairs OCR's config.json sets up of

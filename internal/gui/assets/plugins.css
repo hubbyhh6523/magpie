@@ -1,6 +1,6 @@
 /* Plugins: the market of provider plugins, and the ones installed. */
 #view-plugins { gap: 0; }
-.pm-head { gap: 10px; }
+#view-plugins .pm-head { gap: 10px; }
 .pm-mirror { display: inline-flex; align-items: center; gap: 7px; padding: 2px 0; background: none; border: 0; font: inherit; font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .pm-mirror:hover, .pm-mirror.on { color: var(--fg); }
 .pm-mirror:disabled { opacity: .6; cursor: default; }
@@ -60,8 +60,8 @@
 .pm-rrow .pm-logo { width: 28px; height: 28px; border-radius: 8px; }
 .pm-rrow .pm-logo .ic { width: 16px; height: 16px; }
 .pm-rwho { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.pm-rwho b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pm-rwho span { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-rwho b { font-size: 12.5px; font-weight: calc(600 + var(--ui-shift, 0)); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
+.pm-rwho span { font-size: 11px; color: var(--muted); overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; white-space: nowrap; }
 .pm-rec.ghost .pm-hero, .pm-rec.ghost .pm-rank { cursor: default; gap: 10px; padding: 16px; min-height: 196px; }
 .pm-rec.ghost .sk { height: 10px; border-radius: 5px; background: var(--pill); animation: pm-pulse 1.4s linear infinite; }
 .pm-rec.ghost .sk:first-child { width: 40%; }
@@ -108,7 +108,7 @@
    reason wrapping anywhere (a URL in it is one long word) */
 .pm-ghwarn { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; padding: 0 2px; font-size: 11.5px; color: var(--muted); }
 /* its Try again reads as the button it is, beside the quiet line */
-.pm-ghwarn .text { padding: 1px 6px; margin: -1px 0; font-size: 11.5px; color: var(--accent); }
+.pm-ghwarn .text { padding: calc(1px + var(--trim, 0px)) 6px; margin: -1px 0; font-size: 11.5px; color: var(--accent); }
 .pm-ghwarn .text:hover:not(:disabled) { color: var(--accent); background: var(--accent-soft); }
 .pm-ghwarn > span, .pm-ghnone > span { overflow-wrap: anywhere; }
 
@@ -126,10 +126,11 @@
 .pm-card:focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); border-color: var(--accent); }
 .pm-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .pm-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.pm-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.pm-name b { font-size: 13px; font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pm-by { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.pm-by > span { overflow: hidden; text-overflow: ellipsis; }
+:is(#view-plugins, .pm-detail) .pm-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+:is(#view-plugins, .pm-detail) .pm-name b { font-size: 13px; font-weight: calc(600 + var(--ui-shift, 0)); white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
+.pm-by { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
+.pm-by > span { overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
+.pm-source { font-size: 11.5px; line-height: 1.4; color: var(--fg-2); overflow-wrap: anywhere; }
 .pm-verified { display: inline-flex; align-items: center; gap: 3px; color: var(--green); font-weight: calc(500 + var(--ui-shift, 0)); }
 .pm-verified svg, .pm-dl svg { flex: none; }
 .pm-sum {
@@ -147,7 +148,7 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 .pm-mw-fail { color: var(--red); }
 /* a plugin's tools: the names on one line, the MCP server's address to copy */
 .pm-row .sub.pm-tools { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.pm-tools > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-tools > span { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; }
 .pm-tools > .copy { flex: none; width: 20px; height: 20px; }
 .pm-chip.bad { background: var(--red-soft); color: var(--red); }
 .pm-chip.moved { gap: 4px; background: var(--accent-soft); color: var(--accent); }
@@ -242,10 +243,10 @@ button.pm-chip:disabled { cursor: default; opacity: .6; }
 .pm-arrive .pm-card { animation: pm-arrive .3s cubic-bezier(.23, 1, .32, 1) both; animation-delay: calc(min(var(--i, 0), 12) * 28ms); }
 @keyframes pm-arrive { from { opacity: 0; transform: translateY(4px); } }
 
-.pm-note { margin: 0; padding: 4px 2px; font-size: 12px; color: var(--muted); }
-.pm-note.bad { color: var(--red); }
-.pm-note.warn { display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--amber-soft); color: var(--fg); line-height: 1.5; }
-.pm-note.warn svg { flex: none; margin-top: 2px; color: var(--amber); }
+:is(#view-plugins, .pm-detail) .pm-note { margin: 0; padding: 4px 2px; font-size: 12px; color: var(--muted); }
+:is(#view-plugins, .pm-detail) .pm-note.bad { color: var(--red); }
+:is(#view-plugins, .pm-detail) .pm-note.warn { display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px; border-radius: 8px; background: var(--amber-soft); color: var(--fg); line-height: 1.5; }
+:is(#view-plugins, .pm-detail) .pm-note.warn svg { flex: none; margin-top: 2px; color: var(--amber); }
 .pm-empty { margin: 24px 4px; font-size: 12.5px; color: var(--red); }
 
 /* a package the market doesn't list. It floats at the foot of the view
@@ -291,6 +292,24 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-updates .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pm-updates .pm-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .pm-updates .pm-up { flex: none; }
+/* 30-day idle provider plugins banner: quiet monochrome surface, hairline border */
+.pm-idle { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; padding: 9px 10px 9px 12px; border-radius: 10px; background: var(--card-2); border: 1px solid var(--line-2); font-size: 12px; line-height: 1.35; }
+.pm-idle-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; }
+.pm-idle-top .grow { flex: 1 1 180px; min-width: 0; overflow-wrap: anywhere; color: var(--fg-2); }
+.pm-idle .pm-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.pm-idle-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+.pm-idle .pm-act.danger { color: var(--red); }
+.pm-idle-ask { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line-2); }
+.pm-idle-list { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.pm-idle-item { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 7px; cursor: pointer; }
+.pm-idle-item:hover { background: var(--card); }
+.pm-idle-item input { flex: none; margin: 0; }
+.pm-idle-who { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 8px; min-width: 0; flex: 1; }
+.pm-idle-name { font-weight: calc(500 + var(--ui-shift, 0)); color: var(--fg); overflow-wrap: anywhere; }
+.pm-idle-meta { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.pm-idle-loses { flex-basis: 100%; color: var(--fg-2); }
+.pm-idle-foot { display: flex; align-items: center; gap: 6px; }
+.pm-idle-foot .grow { flex: 1; }
 /* Update all's progress, by plugins done, along the bar's flat bottom edge */
 .pm-prog { position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .pm-prog i { display: block; height: 100%; background: var(--accent); transform-origin: left; transition: transform .25s linear; }
@@ -301,9 +320,9 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-row .pm-logo .ic { width: 18px; height: 18px; }
 .pm-row .who { flex: 1 1 150px; min-width: 0; }
 .pm-row .name { display: flex; align-items: center; flex-wrap: wrap; gap: 3px 7px; font-size: 13px; font-weight: calc(500 + var(--ui-shift, 0)); }
-.pm-row .name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pm-row .name > span:first-child { min-width: 0; overflow: var(--line-clip, hidden); text-overflow: ellipsis; }
 .pm-row .sub { display: flex; align-items: center; flex-wrap: wrap; gap: 0 2px; margin-top: 2px; font-size: 11.5px; color: var(--muted); }
-.pm-row .sub.bad { color: var(--red); display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-row .sub.bad { color: var(--red); display: block; white-space: nowrap; overflow: var(--line-clip, hidden); min-width: 0; text-overflow: ellipsis; }
 .pm-row .sub .sep { color: var(--faint); }
 .pm-sub { display: inline-flex; align-items: center; gap: 5px; }
 .pm-sub .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--faint); }
@@ -373,6 +392,11 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-md pre code { padding: 0; background: none; font-size: 11.5px; line-height: 1.35; white-space: pre; } /* close enough for a box drawn in │ and ─ to join */
 .pm-md blockquote { margin: 0 0 9px; padding: 7px 11px; border-radius: 8px; background: var(--card-2); color: var(--fg-2); }
 .pm-md hr { border: 0; border-top: 1px solid var(--line-2); margin: 12px 0; }
+/* math (mdmath.js): a display one is a line of its own that scrolls
+   sideways when wider than the page, never the page itself */
+.pm-md .pm-math { overflow-wrap: normal; }
+.pm-md .pm-math.display { display: block; overflow-x: auto; overflow-y: hidden; margin: 0 0 9px; padding: 2px 0; }
+.pm-md .pm-math math { font-size: 1.1em; }
 .pm-table { overflow-x: auto; margin: 0 0 10px; }
 .pm-md table { border-collapse: collapse; font-size: 12px; }
 .pm-md th, .pm-md td { padding: 5px 9px; border: 1px solid var(--line-2); text-align: left; vertical-align: top; }
@@ -391,7 +415,7 @@ body.window .pm-manual { --bleed-l: 16px; }
   body.web .pm-act::before { content: ""; position: absolute; left: 0; right: 0; top: -9px; bottom: -9px; }
 }
 @media (max-width: 560px) {
-  .pm-head { flex-wrap: wrap; }
+  #view-plugins .pm-head { flex-wrap: wrap; }
   .pm-find { width: 100%; order: 3; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -399,9 +423,6 @@ body.window .pm-manual { --bleed-l: 16px; }
   .pm-card.ghost .sk, .pm-rec.ghost .sk, .pm-ghlook, .pm-ghlook .dots i, .pm-arrive .pm-card { animation: none; }
   .pm-ghlook .dots i { opacity: .5; }
 }
-/* Discover's own menus use the app's: plugins' .pm-name and .pm-note don't reach them */
-.proto-menu.pm-srcmenu .pm-name, .proto-menu.pm-sortmenu .pm-name { display: block; }
-.proto-menu.pm-srcmenu .pm-note:empty, .proto-menu.pm-sortmenu .pm-note:empty { display: none; }
 .proto-menu.pm-srcmenu .pm-item:last-child { margin-top: 4px; box-shadow: 0 -1px 0 var(--line-2); }
 .pm-like { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--pill); color: var(--fg-2); font: inherit; font-size: 11.5px; font-variant-numeric: tabular-nums; cursor: pointer; transition: background .15s ease, color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
 .pm-like:disabled { cursor: default; opacity: .55; }
@@ -409,19 +430,35 @@ body.window .pm-manual { --bleed-l: 16px; }
 .pm-like.on svg path { fill: currentColor; }
 .pm-like:not(:disabled):active { transform: scale(.97); }
 @media (hover: hover) and (pointer: fine) { .pm-like:not(:disabled):hover { background: var(--pill-hover); color: var(--fg); } }
+.pm-share { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 9px; border: 0; border-radius: 7px; background: var(--pill); color: var(--fg-2); font: inherit; font-size: 11.5px; cursor: pointer; transition: background .15s ease, color .15s ease, transform .12s cubic-bezier(.23, 1, .32, 1); }
+.pm-share:active { transform: scale(.97); }
+.pm-share.done { background: var(--green-soft); color: var(--green); }
+@media (hover: hover) and (pointer: fine) { .pm-share:hover { background: var(--pill-hover); color: var(--fg); } .pm-share.done:hover { background: var(--green-soft); color: var(--green); } }
+@media (prefers-reduced-motion: reduce) { .pm-share:active { transform: none; } }
 
-/* Partners (partnerSection): the sponsors whose product is a plugin, a
-   quiet list of rows at the top of Discover, each its logo, its name and
-   tagline, its site and its one button */
+/* Partners (partnerSection): the sponsors whose product is a plugin, one
+   strip at the top of Discover split evenly among them, however many
+   there are (yetone: 这里的样式有点丑; design A), each its logo, its name
+   with its site's host beside it, its tagline, and its one button. A
+   hairline parts them: each cell draws one on its left and top, and the
+   strip clips the ones on its own edge. */
 .pm-partners .pm-sechead { align-items: center; }
-.pm-plist { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 2px 12px; padding: 6px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
-.pm-prow { min-width: 0; }
-.pm-prow .pm-logo { width: 32px; height: 32px; border-radius: 9px; }
-.pm-prow .pm-logo .ic { width: 18px; height: 18px; }
-.pm-psite { flex: none; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 7px; background: none; color: var(--faint); cursor: pointer; transition: color .15s ease, background .15s ease; }
-.pm-psite:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent); }
+.pm-plist { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); border-radius: 14px; border: 1px solid var(--line); background: var(--card); overflow: hidden; }
+.pm-prow { min-width: 0; gap: 12px; padding: 14px 16px; border-radius: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); }
+.pm-prow:hover { background: color-mix(in srgb, var(--pill) 60%, transparent); }
+.pm-prow:focus-visible { box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line), inset 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.pm-prow .pm-logo { width: 36px; height: 36px; border-radius: 10px; }
+.pm-prow .pm-logo .ic { width: 20px; height: 20px; }
+.pm-prow .pm-rwho { gap: 2px; }
+.pm-prow .pm-rwho b { font-size: 13px; }
+.pm-prow .pm-rwho > span { font-size: 11.5px; }
+.pm-pname { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.pm-psite { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; border-radius: 4px; background: none; color: var(--faint); font: inherit; font-size: 11.5px; line-height: 1.3; cursor: pointer; transition: color .15s ease; }
+.pm-psite i { font-style: normal; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pm-psite svg { flex: none; }
+.pm-psite:focus-visible { outline: none; color: var(--fg); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 35%, transparent); }
 @media (hover: hover) and (pointer: fine) {
-  .pm-psite:hover { color: var(--fg); background: var(--pill); }
+  .pm-psite:hover { color: var(--fg); }
 }
 
 /* what each version changed (pluginchanges.js, plugins#1736): an update's

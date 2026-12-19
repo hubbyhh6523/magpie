@@ -79,7 +79,10 @@ const callCacheVersion = "calls-v15"
 // antigravity 3: a call the vendor's response id names counts once by it,
 // in whichever conversation's database it is (antigravityCallID): a
 // subagent's call was its own and its parent's.
-var callParseVersions = map[string]int{"agy": 2, "antigravity": 3, "cindy": 2, "codex": 3, "pi": 1, "raft": 1, "zcode": 4}
+// agy 3: a call carries the model its transcript's step asked for
+// (Requested), beside the one its database names as served (huipeng on
+// Discord).
+var callParseVersions = map[string]int{"agy": 3, "antigravity": 3, "cindy": 2, "codex": 3, "pi": 1, "raft": 1, "zcode": 4}
 
 // CallCacheVersion is callCacheVersion and callParseVersions, for a cache
 // of what is made of the calls (usage's requests-v1.bin and heatmap): a
@@ -97,11 +100,31 @@ func CallCacheVersion() string {
 const maxKeptCalls = 131072
 const maxKeptFiles = 64
 
+// fileCallMeta records a file's last-seen (size, mod) and latest parsed call
+// timestamp so callsFor can prune unchanged old files without skipping files
+// whose ModTime was left behind by NTFS.
+type fileCallMeta struct {
+	size, mod, latest int64
+}
+
+func latestCallNano(calls []Call) int64 {
+	var latest int64
+	for _, c := range calls {
+		if !c.Time.IsZero() {
+			if ns := c.Time.UnixNano(); ns > latest {
+				latest = ns
+			}
+		}
+	}
+	return latest
+}
+
 var callsMu sync.Mutex
 var callIO [64]sync.Mutex
 var callGeneration uint64
 var callCache = map[string]*callFile{}
 var callCounts = map[string]int{} // small allocation hints, never call records
+var callMeta = map[string]fileCallMeta{}
 var callOrder []string
 var callRoot string
 
@@ -124,6 +147,7 @@ func resetCalls() {
 	callCache, callOrder = map[string]*callFile{}, nil
 	callContinuations, callContinuationOrder = map[string]callContinuation{}, nil
 	callCounts = map[string]int{}
+	callMeta = map[string]fileCallMeta{}
 	callRoot = ""
 	callSwept = time.Time{}
 	callGeneration++
@@ -147,6 +171,7 @@ func pruneCalls(files []file) {
 		callGeneration++
 		callCache, callOrder, callRoot = map[string]*callFile{}, nil, root
 		callCounts = map[string]int{}
+		callMeta = map[string]fileCallMeta{}
 	}
 	on := pathSet()
 	defer putPathSet(on)
@@ -167,6 +192,11 @@ func pruneCalls(files []file) {
 		if _, ok := on[path]; !ok {
 			delete(callCounts, path)
 			gone = true
+		}
+	}
+	for path := range callMeta {
+		if _, ok := on[path]; !ok {
+			delete(callMeta, path)
 		}
 	}
 	order = callContinuationOrder[:0]
@@ -235,6 +265,7 @@ func keepCalls(path string, st *callFile) {
 		callRoot = callCacheDir()
 	}
 	callCounts[path] = len(st.Calls)
+	callMeta[path] = fileCallMeta{size: st.Size, mod: st.Mod, latest: latestCallNano(st.Calls)}
 	delete(callCache, path)
 	order := callOrder[:0]
 	for _, p := range callOrder {
@@ -660,7 +691,7 @@ func (s callDiskState) restore() *callFile {
 		}
 	}
 	if s.PiOn {
-		st.Pi = &piCarry{s.PiHeader, s.PiCwd, s.PiSince, s.PiProvider, s.PiModel, s.PiStepTimes}
+		st.Pi = &piCarry{Header: s.PiHeader, Cwd: s.PiCwd, Since: s.PiSince, Provider: s.PiProvider, Model: s.PiModel, StepTimes: s.PiStepTimes}
 	}
 	if s.GrokOn {
 		st.Grok = &grokCallCarry{Since: s.GrokSince, Model: s.GrokModel, Asked: s.GrokAsked}

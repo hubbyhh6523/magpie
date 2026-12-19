@@ -1,7 +1,9 @@
 package library
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -50,6 +52,12 @@ type Target struct {
 	// gives it to all or none (twins.go, ggbr on Discord).
 	SameSkills []string
 	SameMCP    []string
+	// Covers are the agents plugins add that are this very client
+	// (one_client.go): magpie-agent-trae's trae-local is TRAE CN. They
+	// are no targets of their own; this one is given what they were, and
+	// covered holds them as they would have been.
+	Covers  []string
+	covered []*Target
 	// MCPVia is the extension the agent reads its MCP servers through, for
 	// one that has none of its own.
 	MCPVia string
@@ -57,7 +65,8 @@ type Target struct {
 	Note string
 	// Copy is an agent that gets a copy of each skill, made again when
 	// the library's changes, rather than a link: one in a WSL distro whose
-	// skills folder is on a Windows drive (wslStored), LiveAgent, and on
+	// skills folder is on a Windows drive (wslStored), LiveAgent, one that
+	// can't use a link (linkBlind: Antigravity, in WSL too), and on
 	// Windows one that skips a junction (skipsJunctions).
 	Copy bool
 	// Store, for an agent in a WSL distro, is magpie's folder there
@@ -81,6 +90,11 @@ type Target struct {
 	// gave it (held): a sync only takes things out of it, as they are
 	// unticked, and gives it nothing.
 	Gone bool
+	// left, for a Gone agent, are the kinds of what magpie gave it that
+	// are still on disk where they were put (goneLeft): a kind whose place
+	// the uninstall or the user took away has nothing to take out, so no
+	// row lists the agent for it and a sync opens nothing of it
+	left goneKinds
 	// SharedToo is an agent that reads ~/.agents/skills besides its own
 	// folder only from some version on (Pi, omp: sharedSince), with that
 	// version here; the others that always do are in readsShared
@@ -248,7 +262,7 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "GEMINI.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
-		t.Copy = skipsJunctions(a.ID)
+		t.Copy = skipsLinks(a.ID)
 		t.SharedToo = since(agyVersion(a), agySharedSince[a.ID])
 	case "opencode", "deveco":
 		// DevEco Code is OpenCode's fork and reads as it does: AGENTS.md
@@ -545,9 +559,17 @@ func targetOf(a *agent.Agent) *Target {
 	case "minimax-code":
 		// MiniMax Code loads the skills in its data folder (a.Dir,
 		// appdir.MiniMaxDirIn: $MINIMAX_DATA_DIR, the folder its desktop app
-		// moved it to, else ~/.minimax); it has no user-wide MCP file, only
-		// plugins' own
+		// moved it to, else ~/.minimax)
 		t.Skills = filepath.Join(a.Dir, "skills")
+		// and the servers you define yourself from mcp.json there, the CLI
+		// and the desktop app alike (@minimax-ai/code 0.8.8's chunks:
+		// McpStore's filePath is <dataDir>/mcp.json). The desktop app
+		// writes each under mcpServers as Claude Code's shape (type, url,
+		// headers, command, args, env) plus enabled, configured and builtin,
+		// which stay the user's; timeout is a tool call's, in ms. It
+		// expands no ${NAME} anywhere in an entry (a command's env is its
+		// own, filtered of keys and tokens, with the entry's on top)
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtClaude, Literal: true}
 		// and AGENTS.md there before every conversation: global
 		// instructions are <dataDir>/AGENTS.md (readGlobalInstructions,
 		// @minimax-ai/code 0.7.6's chunks)
@@ -657,23 +679,33 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = firstThere(a.Dir, "CODEBUDDY.md", "CODEBUDDY.mdc")
 	case "hanako", "fx":
 		// a skills folder in the agent's own: Hanako's $HANA_HOME, fx's
-		// ~/.fx — each said by its docs or source. No MCP servers:
-		// OpenHanako runs one only once switched on for each agent and
-		// tool, and fx's mcp.json, which one entry it refuses makes it read
-		// none of, isn't one magpie could try.
+		// ~/.fx — each said by its docs or source. No MCP servers for
+		// OpenHanako: it runs one only once switched on for each agent and
+		// tool.
 		t.Skills = filepath.Join(a.Dir, "skills")
 		if a.ID == "fx" {
 			// fx reads ~/.fx/AGENTS.md before a project's own
 			// (src/builtins/context.zig, vercel-labs/fx c3b4b926)
 			t.Instructions = filepath.Join(a.Dir, "AGENTS.md")
+			// and its MCP servers from ~/.fx/mcp.json (fx.go), from the
+			// fx that leaves out an entry it can't read instead of all of
+			// them (frankittee on Discord)
+			if since(fxVersionOf(a), fxMCPSince) {
+				p := filepath.Join(a.Dir, "mcp.json")
+				t.MCP = &mcpFile{Path: p, Format: fmtFx, Key: fxMCPKey(p)}
+			}
 		}
 	case "prime-agent":
 		// Prime Agent reads the first there is of AGENTS.md, AGENTS.MD,
 		// CLAUDE.md and CLAUDE.MD in its agent folder
 		// ($PRIME_AGENT_CODING_AGENT_DIR, else ~/.prime/agent)
 		// (CONTEXT_FILE_CANDIDATES in crates/pa-core/src/resources/mod.rs,
-		// prime-agent d592d5e7)
+		// prime-agent d592d5e7). Its skills are in skills/ there and in
+		// ~/.agents/skills, a link to a skill's folder followed
+		// (auto.rs in crates/pa-core/src/packages/resolve, skills/loader.rs,
+		// PrimeIntellect-ai/prime-agent a601aa6a)
 		t.Instructions = firstThere(a.Dir, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "stepcode":
 		// StepCode reads AGENTS.override.md in its agent folder
 		// ($STEP_CODING_AGENT_DIR, else agent/ in its config folder) when
@@ -687,6 +719,11 @@ func targetOf(a *agent.Agent) *Target {
 		}
 		t.Instructions = firstThere(d, "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD")
 		t.Override = filepath.Join(d, "AGENTS.override.md")
+		// its skills are in skills/ there, ~/.stepcode/skills,
+		// ~/.agents/skills and ~/.claude/skills, a linked folder followed
+		// and one reached twice loaded once (docs/skills.md "Locations",
+		// stepfun-ai/Step-Code e1f1f19b)
+		t.Skills = filepath.Join(d, "skills")
 	case "jcode":
 		// jcode's own user-wide file is prompt-overlay.md in its folder
 		// ($JCODE_HOME, else ~/.jcode), added to every conversation's
@@ -695,6 +732,18 @@ func targetOf(a *agent.Agent) *Target {
 		// crates/jcode-base/src/prompt.rs, jcode_dir in crates/jcode-storage,
 		// 1jehuang/jcode 0d240f1d)
 		t.Instructions = filepath.Join(a.Dir, "prompt-overlay.md")
+		// its own skills are in skills/ there, a link to a skill's folder
+		// followed; it reads ~/.agents/skills too, but $JCODE_HOME/external's
+		// in its place once JCODE_HOME is set, so it isn't one of
+		// readsShared (load_global and load_from_dir in
+		// crates/jcode-base/src/skill.rs, 1jehuang/jcode df6a9ae9)
+		t.Skills = filepath.Join(a.Dir, "skills")
+		// its own skills are in skills/ there, a link to a skill's folder
+		// followed; it reads ~/.agents/skills too, but $JCODE_HOME/external's
+		// in its place once JCODE_HOME is set, so it isn't one of
+		// readsShared (load_global and load_from_dir in
+		// crates/jcode-base/src/skill.rs, 1jehuang/jcode df6a9ae9)
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "vibe":
 		// Mistral Vibe reads $VIBE_HOME/AGENTS.md (else ~/.vibe/AGENTS.md)
 		// into its system prompt as the user-level instructions, and loads
@@ -750,14 +799,39 @@ func targetOf(a *agent.Agent) *Target {
 		// MemoryUserDir in internal/contract/config/paths.go, esengine/
 		// DeepSeek-Reasonix d460758e)
 		t.Instructions = filepath.Join(reasonixState(a), "REASONIX.md")
+		// its skills are in skills/ in its home folder (a.Dir: REASONIX_HOME,
+		// else %APPDATA%\reasonix on Windows, ~/.reasonix elsewhere), not
+		// the state folder, a link followed; ~/.agents/skills only while
+		// REASONIX_HOME isn't set, so it isn't one of readsShared
+		// (internal/ext/skill/skill.go, esengine/DeepSeek-Reasonix cd20bb50)
+		t.Skills = filepath.Join(a.Dir, "skills")
+	case "paimon":
+		// Paimon reads skills from ~/.agents/skills and skills/ in its config
+		// folder (a.Dir: $PAIMON_CONFIG_HOME, else ~/.config/paimon), a
+		// linked folder followed (default_skill_dirs in paimon/skills.py,
+		// aisk/paimon 79f708f3)
+		t.Skills = filepath.Join(a.Dir, "skills")
+	case "astrbot":
+		// AstrBot's skills are in skills/ in its data folder (a.Dir:
+		// <root>/data), each one there switched on unless turned off, a
+		// linked folder followed (astrbot/core/skills/skill_manager.py,
+		// astrbot_path.py, AstrBotDevs/AstrBot 4.30.5)
+		t.Skills = filepath.Join(a.Dir, "skills")
 	case "zed":
 		// Zed reads its MCP servers from context_servers in the settings.json
 		// magpie sets its model in (~/.config/zed, $XDG_CONFIG_HOME/zed,
 		// %APPDATA%\Zed or $MAGPIE_ZED_CONFIG_DIR: agent.zed), and reloads
 		// the file as it changes (crates/settings_content/src/project.rs
 		// ProjectSettingsContent.context_servers, zed-industries/zed
-		// 2c99f547; lc on Discord)
+		// 2c99f547; lc on Discord). Its agent reads skills from
+		// ~/.agents/skills alone, the home folder's on every system
+		// (%USERPROFILE% on Windows), never one in its own folder, and
+		// follows a link to a skill's folder (global_skills_dir in
+		// crates/agent_skills/agent_skills.rs, docs/src/ai/skills.md
+		// "Where Skills Live", zed-industries/zed v1.33.0; xvusrmqj on X:
+		// Zed was in no skill's picker)
 		t.MCP = &mcpFile{Path: a.Path, Format: fmtZed}
+		t.Skills = sharedSkillsDir()
 	case "oi":
 		// oi reads AGENTS.md in its config folder ($XDG_CONFIG_HOME/oi,
 		// else ~/.config/oi: agent.oi's Dir) before the workspace's
@@ -783,6 +857,32 @@ func targetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "steering", "AGENTS.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "settings", "mcp.json"), Format: fmtKiro}
 		t.Skills = filepath.Join(d, "skills")
+	case "ante":
+		// Ante reads the servers in mcp.json in its folder (a.Dir: ANTE_HOME,
+		// else ~/.ante) under mcpServers, shared by every profile, and never
+		// writes that file: ante mcp add writes settings.json, whose
+		// mcp_servers and a project's .mcp.json replace a server of the same
+		// name (docs.antigma.ai, extend/mcp). Its skills and AGENTS.md are
+		// left alone: it loads ~/.claude/skills and ~/.agents/skills, and an
+		// ~/.ante/AGENTS.md, even an empty one, would stop it falling back
+		// to ~/.claude/CLAUDE.md
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtAnte}
+	case "juggler":
+		// Juggler reads its MCP servers from mcp.json in its config folder
+		// (agent.jugglerDir: JUGGLER_CONFIG_DIR, else ~/.juggler on macOS
+		// and Windows, $XDG_CONFIG_HOME/juggler on Linux), again each time
+		// its MCP manager lists, starts or calls one, and writes it back
+		// keeping every key it doesn't know (cmd/juggler/mcp config.go,
+		// manager.go reconcile, juggler-ai/juggler v0.8.5). Its skills are
+		// the folders in skills there and in ~/.agents/skills, but its scan
+		// keeps an entry only when os.ReadDir says it is a folder
+		// (discoverSkills in cmd/juggler/core/skills.go), so a link to the
+		// library's skill is skipped: it gets copies (takesCopies), and
+		// isn't a reader of ~/.agents/skills here, where magpie's entries
+		// are links
+		t.MCP = &mcpFile{Path: filepath.Join(a.Dir, "mcp.json"), Format: fmtJuggler}
+		t.Skills = filepath.Join(a.Dir, "skills")
+		t.Copy = takesCopies(a.ID)
 	case "trae-cn":
 		// TRAE CN 2.3.105403 reads its skills from <home>/<dataFolderName>/
 		// skills, ~/.trae-cn/skills (docs.trae.cn/ide_skills), and the
@@ -1070,6 +1170,20 @@ func wslTargetOf(a *agent.Agent) *Target {
 		t.Instructions = filepath.Join(d, "GEMINI.md")
 		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp_config.json"), Format: fmtAntigravity}
 		t.Skills = filepath.Join(d, "skills")
+		// copies, not links to magpie's copy in the distro (linkBlind)
+		t.Copy = slices.Contains(linkBlind, "agy")
+	case "alma":
+		// as targetOf's, under the distro's home: an Alma there (its
+		// desktop app or alma-server, whichever folder keeps its data)
+		// reads ~/.config/alma's skills, mcp.json and USER.md, and the
+		// skills of the distro's Claude Code and Codex besides
+		d := j(h, ".config", "alma")
+		t.Instructions = filepath.Join(d, "USER.md")
+		t.Profile = true
+		t.Skills = filepath.Join(d, "skills")
+		t.MCP = &mcpFile{Path: filepath.Join(d, "mcp.json"), Format: fmtAlma}
+		at := strings.SplitN(a.ID, "@", 2)[1]
+		t.SkillsAlso = []string{"claude@" + at, "codex@" + at}
 	case "crush":
 		// its crush.json is the distro's ~/.config/crush's (agent.crushIn),
 		// CRUSH.md and skills beside it
@@ -1169,6 +1283,7 @@ var ownFolder = map[string]bool{
 	"hermes": true, "omp": true, "opencode": true, "mimocode": true, "droid": true,
 	"grok": true, "kigi": true, "commandcode": true, "atomcode": true, "qoder": true, "qoder-cn": true,
 	"minimax-code": true, "fx": true, "dsh": true, "qwen": true, "openclaw": true,
+	"ante": true,
 }
 
 // wslOwnFolder is the target of a, an agent in a running WSL distro that
@@ -1374,6 +1489,7 @@ func targetsLooked(gone bool) ([]*Target, []*agent.Agent, []string) {
 			out = append(out, t)
 		}
 	}
+	out = oneClient(out)
 	agySharedBoth(out)
 	readsWith(out)
 	sameWith(out)
@@ -1395,6 +1511,11 @@ func (l *Library) held(have []*Target) []*Target {
 	in := map[string]bool{}
 	for _, t := range have {
 		in[t.Agent.ID] = true
+		// a plugin's agent another covers is no agent gone: what was
+		// given to it is the other's (one_client.go)
+		for _, id := range t.Covers {
+			in[id] = true
+		}
 	}
 	// what magpie wrote here, not a tick: one a synced library brought from
 	// another computer for an agent this one never had is nothing to take
@@ -1412,11 +1533,83 @@ func (l *Library) held(have []*Target) []*Target {
 		}
 		in[a.ID] = true
 		if t := targetOf(a); t != nil && t.open() {
+			// what it was given is still where magpie put it: an
+			// uninstall that took the agent's folders with it took
+			// magpie's things too, and the agent holds nothing (windy on
+			// Discord: uninstalled agents with their folders deleted
+			// stayed on every skill's row)
+			t.left = goneLeft(t, l.Applied[a.ID])
+			if !t.left.any() {
+				continue
+			}
 			t.Gone = true
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+// goneKinds are the kinds of what magpie gave an agent no longer
+// installed here that it still holds.
+type goneKinds struct{ skills, mcp, hooks, env bool }
+
+func (k goneKinds) any() bool { return k.skills || k.mcp || k.hooks || k.env }
+
+// names are k's kinds as AgentView.Holds says them.
+func (k goneKinds) names() []string {
+	var out []string
+	for _, n := range []struct {
+		on   bool
+		name string
+	}{{k.skills, "skills"}, {k.mcp, "mcp"}, {k.hooks, "hooks"}, {k.env, "env"}} {
+		if n.on {
+			out = append(out, n.name)
+		}
+	}
+	return out
+}
+
+// goneLeft is which of what a records as given to t (an agent not
+// installed here) are still on disk: its skills folder (or Claude
+// Desktop's skills plugins, OpenMausBot's store, and the settings.json
+// holding the skill router's rules), its MCP file, the
+// file its hooks are in and the one its variables are in. Only a place
+// known to be gone holds nothing: a look that fails for another reason
+// is unknown, and the agent is listed for it still (leftAt).
+func goneLeft(t *Target, a *Applied) goneKinds {
+	var k goneKinds
+	if a == nil {
+		return k
+	}
+	if len(a.Skills) > 0 || a.Router {
+		k.skills = leftAt(t.Skills) || leftAt(t.OMB) || slices.ContainsFunc(t.Desktop, leftAt)
+	}
+	// the router's rules in Claude Code's settings.json go with its skills
+	if len(a.RouterRules) > 0 && leftAt(t.Settings) {
+		k.skills = true
+	}
+	if len(a.MCP) > 0 {
+		k.mcp = t.MCP != nil && leftAt(t.MCP.Path)
+	}
+	if len(a.Hooks) > 0 {
+		sp, _ := hookSpecOf(t)
+		k.hooks = sp == nil || leftAt(sp.path)
+	}
+	if len(a.Env) > 0 {
+		p, _ := envFile(t)
+		k.env = p == "" || leftAt(p)
+	}
+	return k
+}
+
+// leftAt is whether p is on disk, or may be: only a look that says it
+// isn't there (not exist) is an answer of "gone".
+func leftAt(p string) bool {
+	if p == "" {
+		return false
+	}
+	_, err := os.Lstat(p)
+	return !errors.Is(err, fs.ErrNotExist)
 }
 
 // junctionBlind are the agents that, on Windows, skip a junction in a
@@ -1442,26 +1635,54 @@ func skipsJunctions(id string) bool {
 	return linkOS == "windows" && slices.Contains(junctionBlind, id)
 }
 
-// projectLinkBlind are the agents that skip magpie's link in a project's
-// skills folder on every system, and list a folder there: agy 1.5.14 on
-// macOS lists a copied <project>/.agents/skills/<skill> and not the
-// symlink to the library's (#7506, jinpwng on X; agy --print /skills, with
-// a control repository listing none). The app reads skills through the
-// same customizations walk as agy (junctionBlind), so it is taken alike.
-var projectLinkBlind = []string{"agy", "antigravity"}
+// linkBlind are the agents that can't use a skill magpie gives them
+// through a link, on every system, and use a real folder in its place.
+// agy 1.5.14 on macOS lists a copied <project>/.agents/skills/<skill> and
+// not the symlink to the library's (#7506, jinpwng on X; agy --print
+// /skills, with a control repository listing none). agy 1.5.29 and 1.5.30
+// on macOS list a skill behind a symlink in ~/.gemini/config/skills, but
+// refuse a read_file of its SKILL.md through that link ("Matches hardcoded
+// system protection boundary rule", no prompt, no rule over it), the
+// router's and a skill's alike, wherever the link leads: ~/Documents too.
+// The same file asked for at its real path is read, and so is a real file
+// in ~/.gemini/config (#9867, kanshenmekanbiu on X; Linon419's table on
+// magpie 0.1.6343). The app reads skills through the same customizations
+// walk as agy, from the same folder (junctionBlind), so it is taken
+// alike.
+var linkBlind = []string{"agy", "antigravity"}
+
+// skipsLinks is whether the agent is given copies of its skills rather
+// than magpie's links, in its own folder and a project's, on this system:
+// one that can't use a link (linkBlind) or, on Windows, skips a junction
+// (skipsJunctions).
+func skipsLinks(id string) bool {
+	return skipsJunctions(id) || slices.Contains(linkBlind, id)
+}
 
 // projectCopies is whether the agent is given a copy in a project's
 // skills folder rather than magpie's link.
 func projectCopies(id string) bool {
-	return skipsJunctions(id) || slices.Contains(projectLinkBlind, id) || takesCopies(id)
+	return skipsLinks(id) || takesCopies(id)
+}
+
+// sharedCopies is whether magpie's entries in ~/.agents/skills are copies
+// rather than links: an agent that reads that folder (from agy 1.5.16 and
+// the app 2.36.0, agySharedSince) can't use a link there (linkBlind).
+// Every other reader of the folder takes a real folder as well, and the
+// agy that reads it is given no entry of its own beside it, which it
+// would list as a second skill by the name (#8390).
+func sharedCopies(all []*Target) bool {
+	return slices.ContainsFunc(all, func(t *Target) bool {
+		return !t.Gone && t.Agent.WSL == "" && t.readsSharedDir() && slices.Contains(linkBlind, baseID(t))
+	})
 }
 
 // takesCopies is whether the agent is given copies of its skills, in its
 // own folder and a project's, on every system: TRAE CN's skills are read
 // by its Rust agent (modules/ai-agent, 2.3.105403), which can't be seen
 // to follow a link, so it gets real folders rather than links it may
-// skip.
-func takesCopies(id string) bool { return id == "trae-cn" }
+// skip. Juggler skips one (targetOf's juggler).
+func takesCopies(id string) bool { return id == "trae-cn" || id == "juggler" }
 
 // readsShared are the agents that read ~/.agents/skills as well as their
 // own folder (each one's docs or source): Kimi Code's own is
@@ -1472,8 +1693,9 @@ func takesCopies(id string) bool { return id == "trae-cn" }
 // 1.4.0 (core/package-manager.ts, qybaihe/mu b71cd18), Feynman's bundled
 // Pi 1.7.0 too (core/package-manager.js). oi reads it
 // before its own folder, a skill there by a name in both giving way
-// (src/skills.zig, egoist/oi 83bb6e91).
-var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi"}
+// (src/skills.zig, egoist/oi 83bb6e91). Prime Agent, StepCode and Paimon
+// read it beside their own (see targetOf).
+var readsShared = []string{"codex", "gemini", "opencode", "deveco", "crush", "dsh", "ds-bot", "commandcode", "devin", "droid", "cline", "grok", "kigi", "grok-app", "fx", "alma", "kimi", "omo", "zcode", "mu", "feynman", "oi", "prime-agent", "stepcode", "paimon"}
 
 // ownFolderToo are the readers of ~/.agents/skills that are read by
 // something else too that reads their own folder alone, so each library
@@ -1630,6 +1852,13 @@ func Takes(q, kind string) (string, error) {
 			return "", err
 		}
 	}
+	// a plugin's agent that is a client magpie knows itself is given it
+	// as that client (one_client.go): TRAE CN for trae-local
+	if a.Plugin != "" && a.WSL == "" {
+		if by := coveredBy(a.ID); by != nil {
+			return Takes(by.Agent.ID, kind)
+		}
+	}
 	what := map[string]string{"instructions": "instructions", "mcp": "MCP servers", "skills": "skills"}[kind]
 	// one on another computer using the router (remote_agents.go) takes
 	// its servers there, while it isn't on this one: an app found by its
@@ -1661,6 +1890,13 @@ func Takes(q, kind string) (string, error) {
 		agent.WSLRunsAsked(a.WSL)
 	}
 	t := targetOf(a)
+	// one covering a plugin's agent has that agent's place for a kind it
+	// has none of its own for (one_client.go)
+	if a.WSL == "" {
+		if x := targetByID(a.ID); x != nil && len(x.Covers) > 0 {
+			t = x
+		}
+	}
 	var has bool
 	if t == nil && isAsleep(a) {
 		// one magpie saw it give instructions, MCP servers or skills a

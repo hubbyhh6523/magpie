@@ -3,11 +3,14 @@ package gateway
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tidwall/gjson"
@@ -133,7 +136,9 @@ func customDescription(t rTool) string {
 }
 
 // customInput is the free-form input of a call the model made to a custom
-// tool offered as a function: its input argument, else what it gave.
+// tool offered as a function: its input argument, else its only argument
+// when that is a string (a relay that named the function's parameter
+// otherwise), else what it gave.
 func customInput(args string) string {
 	var a struct {
 		Input *string `json:"input"`
@@ -144,6 +149,14 @@ func customInput(args string) string {
 	var str string
 	if decodeJSON([]byte(args), &str) == nil {
 		return str
+	}
+	var one map[string]json.RawMessage
+	if decodeJSON([]byte(args), &one) == nil && len(one) == 1 {
+		for _, v := range one {
+			if decodeJSON(v, &str) == nil {
+				return str
+			}
+		}
 	}
 	return args
 }
@@ -376,7 +389,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 	// back as they came (#2532)
 	r.instructionsKept = keepInstructions
 	if q.Reasoning != nil {
-		r.Effort = effortOf(q.Reasoning.Effort)
+		r.Effort = responsesEffort(q.Reasoning.Effort)
 		r.Thinking = true
 		r.ThinkOff = strings.EqualFold(strings.TrimSpace(q.Reasoning.Effort), "none")
 	}
@@ -469,7 +482,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 				// the agent changed its effort mid-thread: the last
 				// change is the one the turn is asked at (effortUpdated)
 				if q.Reasoning != nil && it.Reasoning != nil && it.Reasoning.Effort != "" {
-					r.Effort = effortOf(it.Reasoning.Effort)
+					r.Effort = responsesEffort(it.Reasoning.Effort)
 					r.ThinkOff = strings.EqualFold(strings.TrimSpace(it.Reasoning.Effort), "none")
 				}
 			case it.Type == "agent_message":
@@ -1337,6 +1350,10 @@ func responsesFactParts(raw json.RawMessage) []Part {
 			return false
 		}
 		switch string(typ) {
+		case "input_audio":
+			// read whole (audioPart), as few parts are
+			fallback = true
+			return false
 		case "input_text", "output_text", "text":
 			var t string
 			if len(textRaw) > 0 && textRaw[0] == '"' {
@@ -1431,6 +1448,11 @@ func responsesParts(raw json.RawMessage) []Part {
 			FileID   string `json:"file_id"`
 			Filename string `json:"filename"`
 		} `json:"file"`
+		AudioURL   string `json:"audio_url"`
+		InputAudio struct {
+			Data   string `json:"data"`
+			Format string `json:"format"`
+		} `json:"input_audio"`
 	}
 	decodeJSON(raw, &items)
 	var out []Part
@@ -1443,6 +1465,10 @@ func responsesParts(raw json.RawMessage) []Part {
 				im := imagePart(it.ImageURL)
 				im.Detail = it.Detail
 				out = append(out, im)
+			}
+		case "input_audio":
+			if a, ok := audioPart(it.AudioURL, it.InputAudio.Data, it.InputAudio.Format); ok {
+				out = append(out, a)
 			}
 		case "input_file":
 			// a video rides the video machinery (#6135); every other file,
@@ -1482,19 +1508,22 @@ func replaysReasoning(model, host string) bool {
 // all. DeepSeek refuses the whole request over any of them, and over an
 // empty reasoning_text, with "The `reasoning_text` in the thinking mode must
 // be passed back to the API" (#1104, #1592, #1822). A body with nothing to
-// give comes back byte for byte.
-func withReasoningText(body []byte) []byte {
+// give comes back byte for byte. placed says a step was given
+// noReasoningItem, which neither the client nor the upstream wrote: a turn
+// that carries on from the last is matched against that reply without
+// them (placedNoReasoning, #10684).
+func withReasoningText(body []byte) (_ []byte, placed bool) {
 	if !bodyHas(body, `"reasoning"`) && !bodyHas(body, `_call"`) &&
 		!bodyHas(body, `_output"`) {
-		return body
+		return body, false
 	}
 	var q map[string]json.RawMessage
 	if decodeJSONView(body, &q) != nil {
-		return body
+		return body, false
 	}
 	items, isList := inputList(q["input"])
 	if !isList {
-		return body
+		return body, false
 	}
 	changed := false
 	kinds := make([]stepKind, len(items))
@@ -1531,17 +1560,18 @@ func withReasoningText(body []byte) []byte {
 	}
 	none, _ := json.Marshal(noReasoningItem())
 	if led, ok := reasonFirst(items, kinds, json.RawMessage(none)); ok {
+		placed = len(led) > len(items)
 		items, changed = led, true
 	}
 	if !changed {
-		return body
+		return body, false
 	}
 	q["input"], _ = marshalJSON(items)
 	nb, err := marshalJSON(q)
 	if err != nil {
-		return body
+		return body, false
 	}
-	return nb
+	return nb, placed
 }
 
 // stepKind is what a Responses input item is to a step of the model's: its
@@ -1579,6 +1609,43 @@ func stepKindOf(typ, role string) stepKind {
 func noReasoningItem() map[string]any {
 	return map[string]any{"type": "reasoning", "summary": []any{},
 		"content": []map[string]any{{"type": "reasoning_text", "text": noReasoning}}}
+}
+
+// placedReasoningKey marks a Responses turn whose input withReasoningText
+// gave a step noReasoningItem to lead with. A turn magpie built itself
+// (rebuiltSocketInputKey) may hold them too, from buildResponses'
+// reasonFirst.
+type placedReasoningKey struct{}
+
+func withPlacedReasoning(ctx context.Context) context.Context {
+	return context.WithValue(ctx, placedReasoningKey{}, true)
+}
+
+func placedReasoning(ctx context.Context) bool {
+	placed, _ := ctx.Value(placedReasoningKey{}).(bool)
+	return placed
+}
+
+// noReasoningSum is noReasoningItem's digest as codexSocketItem has it.
+var noReasoningSum = sync.OnceValue(func() itemSum {
+	b, _ := json.Marshal(noReasoningItem())
+	sum, _ := codexSocketItem(b)
+	return sum
+})
+
+// placedNoReasoning says raw is noReasoningItem as magpie puts it ahead of
+// a step that has no reasoning of its own: no id, no seal, no summary, its
+// one text noReasoning. Neither the client nor the upstream wrote it, so a
+// turn that carries on from a reply of a call alone is matched against
+// that reply without it (#10684, ati121: an opencode-go reply of one
+// function_call, replayed as it came, sent 350 KB whole because "reasoning
+// is" next in the input where the reply had the call).
+func placedNoReasoning(raw []byte) bool {
+	if !bytes.Contains(raw, []byte(`"reasoning"`)) || topGet(raw, "id").Exists() {
+		return false
+	}
+	sum, ok := codexSocketItem(raw)
+	return ok && sum == noReasoningSum()
 }
 
 // reasonFirst has each step of the model's (a run of its reasoning, what it
@@ -1724,7 +1791,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 				}
 				content = append(content, map[string]any{"type": t, "text": p.Text})
 			case File:
-				if m.Role != "assistant" && p.MediaType == "application/pdf" && p.Data != "" {
+				if r.audioOn && isAudio(p) && p.Data != "" && m.Role == "user" {
+					// a sound, to a Codex account's model that hears
+					// one, in the shape Codex sends it (codex_audio.go)
+					content = append(content, map[string]any{"type": "input_audio", "audio_url": dataURL(p)})
+				} else if m.Role != "assistant" && p.MediaType == "application/pdf" && p.Data != "" {
 					// the file itself, in Responses' own tongue (#5452):
 					// file_data goes with a filename, and a PDF is the
 					// file every Responses model reads
@@ -1866,7 +1937,11 @@ func buildResponses(r *Request, model, host string, rejectTemp bool) []byte {
 		out["service_tier"] = r.Tier
 	}
 	if r.Effort != "" {
-		out["reasoning"] = map[string]any{"effort": r.Effort, "summary": "auto"}
+		effort := r.Effort
+		if effort == "persistent" {
+			effort = "disabled" // the API's word for it (responsesEffort)
+		}
+		out["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
 	} else if r.Thinking {
 		out["reasoning"] = map[string]any{"summary": "auto"}
 	}
@@ -2262,6 +2337,9 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 				Message string `json:"message"`
 			} `json:"error"`
 			Output []rItem `json:"output"`
+			// whose usage counts the reasoning of every turn, or of
+			// this one alone (reasoning_included.go)
+			Reasoning *replyReasoning `json:"reasoning"`
 		} `json:"response"`
 		Error *struct {
 			Message string `json:"message"`
@@ -2467,7 +2545,11 @@ func (d *responsesDecoder) decodeEvent(data string, emit func(Event)) error {
 			}
 		}
 		emit(Event{Kind: KStop, Stop: stop})
-		emit(Event{Kind: KUsage, Usage: ev.Response.Usage.usage()})
+		u := ev.Response.Usage.usage()
+		if ev.Response.Reasoning != nil {
+			u.reasoningContext = ev.Response.Reasoning.context()
+		}
+		emit(Event{Kind: KUsage, Usage: u})
 	case "error":
 		d.endCall(emit)
 		msg := ev.Message
@@ -2515,6 +2597,14 @@ func saidError(failed map[string]any, said json.RawMessage) {
 	e := topGet(said, "error")
 	for _, k := range []string{"type", "code", "param"} {
 		if v := e.Get(k); v.Type == gjson.String && v.String() != "" {
+			// filterRefused maps invalid_prompt to content_filter when called
+			// without the message; keep invalid_prompt when the streamed message
+			// already carries the flagged-policy wording (#10412).
+			if k == "code" && v.String() == "content_filter" && failed[k] == "invalid_prompt" {
+				if msg, _ := failed["message"].(string); flaggedWords.MatchString(msg) {
+					continue
+				}
+			}
 			failed[k] = v.String()
 		}
 	}
@@ -2572,6 +2662,8 @@ type responsesEncoder struct {
 	heldMsg  map[string]any
 	held     []heldEvent
 	searches int // web_search_call items emitted so far
+	// out is the buffer deltaOf writes each delta into, kept for the next
+	out []byte
 }
 
 type heldEvent struct {
@@ -2634,6 +2726,53 @@ func (e *responsesEncoder) send(typ string, fields map[string]any) {
 	e.write(typ, fields)
 }
 
+// deltaOf sends a text, reasoning summary or arguments delta of the open
+// item as write would marshal its map (keys in order: index is
+// "content_index", "summary_index" or none, logprobs an empty list for
+// text), written by hand into e.out: a reply is thousands of them. While
+// a message waits for its phase the delta waits with it, as a map.
+func (e *responsesEncoder) deltaOf(typ, index, delta string, logprobs bool) {
+	if e.heldMsg != nil {
+		f := map[string]any{"item_id": e.itemID, "output_index": e.item, "delta": delta}
+		if index != "" {
+			f[index] = 0
+		}
+		if logprobs {
+			f["logprobs"] = []any{}
+		}
+		e.send(typ, f)
+		return
+	}
+	b := slices.Grow(e.out[:0], len("event: \ndata: {")+2*len(typ)+len(`"content_index":0,"delta":,"item_id":,"logprobs":[],"output_index":,"sequence_number":,"summary_index":0,"type":""}`)+
+		jsonStringSize(delta)+jsonStringSize(e.itemID)+40+2)
+	b = append(b, "event: "...)
+	b = append(b, typ...)
+	b = append(b, "\ndata: {"...)
+	if index == "content_index" {
+		b = append(b, `"content_index":0,`...)
+	}
+	b = append(b, `"delta":`...)
+	b = appendJSONString(b, delta)
+	b = append(b, `,"item_id":`...)
+	b = appendJSONString(b, e.itemID)
+	if logprobs {
+		b = append(b, `,"logprobs":[]`...)
+	}
+	b = append(b, `,"output_index":`...)
+	b = strconv.AppendInt(b, int64(e.item), 10)
+	b = append(b, `,"sequence_number":`...)
+	b = strconv.AppendInt(b, int64(e.seq), 10)
+	e.seq++
+	if index == "summary_index" {
+		b = append(b, `,"summary_index":0`...)
+	}
+	b = append(b, `,"type":"`...)
+	b = append(b, typ...)
+	b = append(b, "\"}\n\n"...)
+	e.out = b
+	e.w.raw(b)
+}
+
 func (e *responsesEncoder) write(typ string, fields map[string]any) {
 	fields["type"] = typ
 	fields["sequence_number"] = e.seq
@@ -2672,18 +2811,23 @@ func (e *responsesEncoder) response(status string, extra map[string]any) map[str
 	return out
 }
 
+// A Chat relay may send just "chatcmpl" until the last frame. By
+// then response.created has named the turn, and another turn under
+// the same id would replace it in prevResponses (#10199).
+func translatedResponseID(id string) string {
+	id = strings.TrimPrefix(id, "resp_")
+	if id == "" || id == "chatcmpl" {
+		id = newID()
+	}
+	return "resp_" + id
+}
+
 func (e *responsesEncoder) start(ev Event) {
 	if e.started {
 		return
 	}
 	e.started, e.item = true, -1
-	e.id, e.created = ev.MsgID, time.Now().Unix()
-	if e.id == "" {
-		e.id = newID()
-	}
-	if !strings.HasPrefix(e.id, "resp_") {
-		e.id = "resp_" + e.id
-	}
+	e.id, e.created = translatedResponseID(ev.MsgID), time.Now().Unix()
 	if ev.Model != "" {
 		e.model = ev.Model
 	}
@@ -2786,7 +2930,7 @@ func (e *responsesEncoder) event(ev Event) {
 				"part": map[string]any{"type": "output_text", "text": "", "annotations": []any{}, "logprobs": []any{}}})
 		}
 		e.text.WriteString(ev.Text)
-		e.send("response.output_text.delta", map[string]any{"item_id": e.itemID, "output_index": e.item, "content_index": 0, "delta": ev.Text, "logprobs": []any{}})
+		e.deltaOf("response.output_text.delta", "content_index", ev.Text, true)
 	case KThink:
 		if ev.Text == "" {
 			return
@@ -2800,7 +2944,7 @@ func (e *responsesEncoder) event(ev Event) {
 				"part": map[string]any{"type": "summary_text", "text": ""}})
 		}
 		e.text.WriteString(ev.Text)
-		e.send("response.reasoning_summary_text.delta", map[string]any{"item_id": e.itemID, "output_index": e.item, "summary_index": 0, "delta": ev.Text})
+		e.deltaOf("response.reasoning_summary_text.delta", "summary_index", ev.Text, false)
 	case KThinkStart:
 		e.thinkNew, e.thinkID, e.thinkUp = true, "", ev.ID
 		if strings.HasPrefix(ev.ID, "rs_") {
@@ -2886,13 +3030,14 @@ func (e *responsesEncoder) event(ev Event) {
 				// arguments: what the model writes of a patch is seen as
 				// it writes it, as from OpenAI
 				if in := e.input.feed(ev.Text); in != "" {
-					e.send("response.custom_tool_call_input.delta", map[string]any{"item_id": e.itemID, "output_index": e.item, "delta": in})
+					e.deltaOf("response.custom_tool_call_input.delta", "", in, false)
 				}
 			default:
-				e.send("response.function_call_arguments.delta", map[string]any{"item_id": e.itemID, "output_index": e.item, "delta": ev.Text})
+				e.deltaOf("response.function_call_arguments.delta", "", ev.Text, false)
 			}
 		}
 	case KError:
+		e.dropIncompleteCustom()
 		e.closeItem()
 		e.release("")
 		failed := map[string]any{"code": cmp.Or(ev.Code, ev.VendorCode, responsesCodeFor(ev.Status, ev.Text)), "message": ev.Text}
@@ -2901,6 +3046,22 @@ func (e *responsesEncoder) event(ev Event) {
 		e.send("response.failed", map[string]any{"response": e.response("failed", map[string]any{"error": failed})})
 	}
 	e.col.add(ev)
+}
+
+// dropIncompleteCustom discards an open translated custom tool call whose
+// JSON argument wrapper is empty or incomplete, so a failed or truncated
+// stream emits response.failed / response.incomplete without marking a
+// broken wrapper as a completed custom tool call (#10476).
+func (e *responsesEncoder) dropIncompleteCustom() {
+	if e.open != ToolCall || !e.named[e.call.Name].Custom {
+		return
+	}
+	if args := strings.TrimSpace(e.text.String()); args != "" && json.Valid([]byte(args)) {
+		return
+	}
+	e.open, e.text, e.thinkUp = "", strings.Builder{}, ""
+	e.sig, e.bare = strings.Builder{}, false
+	e.input = customStream{}
 }
 
 // keepalive is response.in_progress again: Codex's idle timeout counts
@@ -2918,8 +3079,11 @@ func (e *responsesEncoder) finish() {
 	if !e.started {
 		e.start(Event{})
 	}
-	e.closeItem()
 	res := e.col.finish()
+	if res.Stop == "length" || res.Stop == "filter" {
+		e.dropIncompleteCustom()
+	}
+	e.closeItem()
 	status, typ := "completed", "response.completed"
 	extra := map[string]any{"usage": res.Usage.responses(), "incomplete_details": nil}
 	if res.Stop == "length" || res.Stop == "filter" {
@@ -3020,13 +3184,7 @@ func renderResponses(res Result, model string, named map[string]nsTool) []byte {
 			output = append(output, responsesSearchItem(p.Text, p.Hits))
 		}
 	}
-	id := res.ID
-	if id == "" {
-		id = newID()
-	}
-	if !strings.HasPrefix(id, "resp_") {
-		id = "resp_" + id
-	}
+	id := translatedResponseID(res.ID)
 	if res.Model != "" {
 		model = res.Model
 	}

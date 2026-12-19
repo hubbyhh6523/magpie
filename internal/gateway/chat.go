@@ -58,6 +58,8 @@ type cRequest struct {
 		} `json:"function"`
 	} `json:"tools,omitempty"`
 	ToolChoice          json.RawMessage `json:"tool_choice,omitempty"`
+	ToolConfig          json.RawMessage `json:"toolConfig,omitempty"`
+	ExtraBody           json.RawMessage `json:"extra_body,omitempty"`
 	WebSearchOptions    json.RawMessage `json:"web_search_options,omitempty"`
 	MaxTokens           int             `json:"max_tokens,omitempty"`
 	MaxCompletionTokens int             `json:"max_completion_tokens,omitempty"`
@@ -144,6 +146,15 @@ func readChat(body []byte, facts bool) (*Request, error) {
 	r := &Request{Model: c.Model, MaxTokens: c.MaxCompletionTokens, Temp: c.Temperature, TopP: c.TopP,
 		Stream: c.Stream, Effort: chatEffort(&c), Parallel: c.ParallelToolCalls, Fast: c.ServiceTier == "priority" || c.ServiceTier == "ultrafast", Ultrafast: c.ServiceTier == "ultrafast", Tier: c.ServiceTier,
 		CacheKey: c.PromptCacheKey, Format: openAIFormat(c.ResponseFormat), AccessPrograms: keep(c.AccessPrograms)}
+	// Only an opt-in on the client's stream, before a whole reply may
+	// itself be asked streamed. Leave tool_choice in charge of the mode.
+	if c.Stream && (len(c.ToolConfig) > 0 || len(c.ExtraBody) > 0) {
+		flag := gjson.GetBytes(c.ToolConfig, "functionCallingConfig.streamFunctionCallArguments")
+		if !flag.Exists() {
+			flag = gjson.GetBytes(c.ExtraBody, "google.tool_config.function_calling_config.stream_function_call_arguments")
+		}
+		r.streamFunctionCallArguments = flag.Type == gjson.True
+	}
 	if r.MaxTokens == 0 {
 		r.MaxTokens = c.MaxTokens
 	}
@@ -880,6 +891,16 @@ func buildChat(r *Request, model, host string, rejectTemp bool) []byte {
 				if isVideo(p) && !r.videoOff {
 					plain = false
 					content = append(content, chatVideo(p))
+					break
+				}
+				if r.audioOn && isAudio(p) && p.Data != "" && m.Role == "user" {
+					plain = false
+					content = append(content, chatAudioPart(p, r.chatAudio))
+					break
+				}
+				if r.pdfOn && isPDF(p) && p.Data != "" && m.Role == "user" {
+					plain = false
+					content = append(content, chatPDFPart(p))
 					break
 				}
 				// told of, not carried: Chat upstreams' file support is
@@ -1877,6 +1898,17 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		d.giveHeld(emit)
 		return nil
 	}
+	if d.started {
+		if p, ok := chatDeltaInPlace(data); ok {
+			d.piece(p, emit)
+			return nil
+		}
+	}
+	return d.decodeWhole(data, emit)
+}
+
+// decodeWhole is decode by decoding the chunk whole.
+func (d *chatDecoder) decodeWhole(data string, emit func(Event)) error {
 	var ch struct {
 		ID      string `json:"id"`
 		Model   string `json:"model"`
@@ -1898,7 +1930,11 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 			} `json:"delta"`
 			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
-		Usage *cUsage `json:"usage"`
+		Usage        *cUsage `json:"usage"`
+		MagpieSearch *struct {
+			Query string `json:"query"`
+			Hits  []Hit  `json:"hits"`
+		} `json:"magpie_search"`
 		Error *struct {
 			Message string `json:"message"`
 		} `json:"error"`
@@ -1933,17 +1969,26 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		}
 		emit(Event{Kind: KStart, MsgID: ch.ID, Model: ch.Model, Usage: prompt})
 	}
+	if ch.MagpieSearch != nil {
+		var hits []Hit
+		for _, h := range ch.MagpieSearch.Hits {
+			if h.URL != "" {
+				hits = append(hits, h)
+			}
+		}
+		q := strings.TrimSpace(ch.MagpieSearch.Query)
+		if q != "" || len(hits) > 0 {
+			d.end(emit)
+			emit(Event{Kind: KSearch, Text: q, Hits: hits})
+		}
+	}
 	for _, c := range ch.Choices {
 		// Translation has one reply: lock onto the first readable choice
 		// index. A missing, null, or malformed index says nothing about
 		// which choice this chunk belongs to, so it cannot select or reject
 		// one. Passthrough still relays every choice unchanged.
-		if index, ok := chatChoiceIndex(c.Index); ok {
-			if d.choice == "" {
-				d.choice = index
-			} else if index != d.choice {
-				continue
-			}
+		if !d.ours(c.Index) {
+			continue
 		}
 		// Some relays send the same thought under both names; one is enough.
 		t := c.Delta.ReasoningContent
@@ -1962,19 +2007,11 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		} else {
 			decodeJSON(c.Delta.Content, &content)
 		}
-		if t != "" {
-			emit(Event{Kind: KThink, Text: t})
-			if !d.thought && d.lead == "" {
-				// a reply whose thinking has a field of its own doesn't
-				// also give it in its text: a <think> there is the
-				// model's words (#2634)
-				d.past = true
-			}
-		}
 		if c.Delta.ExtraContent.Google.Thought {
+			d.said(t, "", emit)
 			d.markedThought(content, emit)
-		} else if content != "" {
-			d.text(content, emit)
+		} else {
+			d.said(t, content, emit)
 		}
 		if len(c.Delta.ToolCalls) > 0 {
 			d.end(emit)
@@ -1996,6 +2033,53 @@ func (d *chatDecoder) decode(data string, emit func(Event)) error {
 		emit(Event{Kind: KUsage, Usage: ch.Usage.streamed(&d.prompt)})
 	}
 	return nil
+}
+
+// ours is whether a choice of this index is the reply's: translation has
+// one reply, the first readable choice index. A missing, null, or
+// malformed index says nothing about which choice a chunk belongs to, so
+// it cannot select or reject one.
+func (d *chatDecoder) ours(index json.RawMessage) bool {
+	if i, ok := chatChoiceIndex(index); ok {
+		if d.choice == "" {
+			d.choice = i
+		} else if i != d.choice {
+			return false
+		}
+	}
+	return true
+}
+
+// said gives a choice's reasoning, then its text.
+func (d *chatDecoder) said(think, text string, emit func(Event)) {
+	if think != "" {
+		emit(Event{Kind: KThink, Text: think})
+		if !d.thought && d.lead == "" {
+			// a reply whose thinking has a field of its own doesn't
+			// also give it in its text: a <think> there is the
+			// model's words (#2634)
+			d.past = true
+		}
+	}
+	if text != "" {
+		d.text(text, emit)
+	}
+}
+
+// piece is a chunk chatDeltaInPlace read: one choice of reasoning or
+// text, or a piece of a call's arguments, no finish; given as
+// decodeWhole gives it.
+func (d *chatDecoder) piece(p chatPiece, emit func(Event)) {
+	if !d.ours(p.index) {
+		return
+	}
+	d.said(p.think, p.text, emit)
+	if p.call {
+		d.end(emit)
+		var tc cToolCall
+		tc.Function.Arguments = p.callArgs
+		d.toolCall(p.callAt, tc, emit)
+	}
 }
 
 // heldCall is a tool call whose fragments came by turns with another's,
@@ -2086,6 +2170,12 @@ func chatChoiceIndex(raw json.RawMessage) (string, bool) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return "", false
 	}
+	// nearly every chunk says 0: a lone digit is its own index, where
+	// the decodes below made an error, a number and a string of it on
+	// every chunk of a reply
+	if len(raw) == 1 && raw[0] >= '0' && raw[0] <= '9' {
+		return string(raw), true // one byte: a static string, no allocation
+	}
 	var text string
 	if decodeJSON(raw, &text) == nil {
 		raw = json.RawMessage(text)
@@ -2142,6 +2232,9 @@ type chatEncoder struct {
 	tool    int
 	sigs    int // reasoning_details entries given
 	col     collector
+	// out is the array each delta's chunk is written in, again for the
+	// next: what it is written to copies what it keeps, as a Writer does
+	out []byte
 }
 
 func (e *chatEncoder) chunk(delta map[string]any, finish any, usage any) {
@@ -2153,7 +2246,42 @@ func (e *chatEncoder) chunk(delta map[string]any, finish any, usage any) {
 		choices = append(choices, map[string]any{"index": 0, "delta": delta, "finish_reason": finish})
 	}
 	e.w.event("", map[string]any{"id": e.id, "object": "chat.completion.chunk", "created": e.created,
-		"model": e.model, "choices": choices, "usage": usage})
+		"model": e.w.modelName(e.model), "choices": choices, "usage": usage})
+}
+
+// deltaChunk writes the chunk chunk writes for a delta of one string,
+// byte for byte: the reply's text, its reasoning (lead, the delta up to
+// the string), or a call's arguments (tool, its index; -1 for the other
+// two). These are nearly every event of a translated stream, and each was
+// a map in a slice in a map, marshalled through reflection: ~30
+// allocations an event, two thirds of what a long reply translated to
+// Chat allocated.
+func (e *chatEncoder) deltaChunk(lead, text string, tool int) {
+	const head = `data: {"choices":[{"delta":`
+	const mid = `,"finish_reason":null,"index":0}],"created":`
+	const tail = `,"object":"chat.completion.chunk","usage":null}` + "\n\n"
+	model := e.w.modelName(e.model)
+	b := slices.Grow(e.out[:0], len(head)+len(lead)+jsonStringSize(text)+len(mid)+20+
+		len(`},"index":}]}`)+20+len(`,"id":`)+jsonStringSize(e.id)+len(`,"model":`)+jsonStringSize(model)+len(tail))
+	b = append(b, head...)
+	b = append(b, lead...)
+	b = appendJSONString(b, text)
+	if tool >= 0 {
+		b = append(b, `},"index":`...)
+		b = strconv.AppendInt(b, int64(tool), 10)
+		b = append(b, `}]}`...)
+	} else {
+		b = append(b, '}')
+	}
+	b = append(b, mid...)
+	b = strconv.AppendInt(b, e.created, 10)
+	b = append(b, `,"id":`...)
+	b = appendJSONString(b, e.id)
+	b = append(b, `,"model":`...)
+	b = appendJSONString(b, model)
+	b = append(b, tail...)
+	e.out = b
+	e.w.raw(b)
 }
 
 func (e *chatEncoder) start(ev Event) {
@@ -2183,11 +2311,11 @@ func (e *chatEncoder) event(ev Event) {
 		e.start(ev)
 	case KText:
 		if ev.Text != "" {
-			e.chunk(map[string]any{"content": ev.Text}, nil, nil)
+			e.deltaChunk(`{"content":`, ev.Text, -1)
 		}
 	case KThink:
 		if ev.Text != "" {
-			e.chunk(map[string]any{"reasoning_content": ev.Text}, nil, nil)
+			e.deltaChunk(`{"reasoning_content":`, ev.Text, -1)
 		}
 	case KTextSig:
 		// Gemini's signature on its text, in reasoning_details for the
@@ -2206,8 +2334,7 @@ func (e *chatEncoder) event(ev Event) {
 			"function": map[string]any{"name": ev.Name, "arguments": ""}}}}, nil, nil)
 	case KToolArgs:
 		if e.tool >= 0 && ev.Text != "" {
-			e.chunk(map[string]any{"tool_calls": []map[string]any{{"index": e.tool,
-				"function": map[string]any{"arguments": ev.Text}}}}, nil, nil)
+			e.deltaChunk(`{"tool_calls":[{"function":{"arguments":`, ev.Text, e.tool)
 		}
 	case KError:
 		failed := map[string]any{"message": ev.Text, "type": streamErrorType(ev)}

@@ -32,8 +32,10 @@ type nativeRetrieval interface {
 // turned into what the client is given (bytes, Content-Type and the
 // tokens it counted).
 type vendorAsk struct {
-	url   string
-	body  []byte
+	url  string
+	body []byte
+	// ctype is body's Content-Type; empty means "application/json".
+	ctype string
 	proto provider.Protocol
 	// answer is given the request's context, for an answer that is a URL
 	// to fetch the audio from (DashScope's)
@@ -154,14 +156,21 @@ func (sp *speechRequest) nativeAt(p provider.Provider, model string) (*vendorAsk
 	if how := strings.TrimRight(strings.TrimSpace(str("instructions")), " :"); how != "" {
 		text = how + ": " + input
 	}
-	body, _ := json.Marshal(map[string]any{
+	ask := map[string]any{
 		"contents": []map[string]any{{"role": "user", "parts": []map[string]string{{"text": text}}}},
 		"generationConfig": map[string]any{
 			"responseModalities": []string{"AUDIO"},
 			"speechConfig":       map[string]any{"voiceConfig": map[string]any{"prebuiltVoiceConfig": map[string]string{"voiceName": geminiVoice(str("voice"))}}},
 		},
-	})
-	url := base + provider.GeminiPath(p.GeminiURLModel(model, model), false)
+	}
+	at := provider.GeminiPath(p.GeminiURLModel(model, model), false)
+	if p.GeminiRelay() {
+		// a relay's Gemini API is given the model in the body too
+		// (provider/gemini_relay.go, #9764)
+		ask["model"] = provider.GeminiPathModel(at)
+	}
+	body, _ := json.Marshal(ask)
+	url := base + at
 	if p.IsVertex() {
 		url = base + provider.VertexWholePath(model)
 	}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -44,8 +45,8 @@ type aBlock struct {
 	Signature string `json:"signature,omitempty"`
 	// a prompt-cache breakpoint: the prompt up to here is cached
 	CacheControl map[string]string `json:"cache_control,omitempty"`
-	// sealed: a redacted_thinking block as Anthropic wrote it, which goes
-	// back as it came (Part.Sealed, #1445)
+	// sealed: a redacted_thinking or ServerBlock as the upstream wrote it,
+	// which goes back as it came (Part.Sealed, #1445, #9689)
 	sealed json.RawMessage
 }
 
@@ -163,6 +164,23 @@ func readAnthropic(body []byte, clientMarks, facts bool) (*Request, error) {
 // unusual casing or type mismatch so the caller falls back to decodeJSON.
 func anthropicFactBlocks(arr []byte) ([]Part, bool) {
 	return anthropicFactBlocksInto(nil, arr)
+}
+
+// arenaTake is a message's parts, appended to arena's spare room, and the
+// arena after them. Parts that outgrew the room are in an array of their
+// own and leave the arena as it was: growing the arena would copy every
+// message's parts before them into a new array, while those messages
+// still held the old one.
+func arenaTake(arena, parts []Part) (msgParts, after []Part) {
+	if len(parts) == 0 {
+		return nil, arena
+	}
+	if room := arena[len(arena):cap(arena)]; len(room) > 0 && &room[0] == &parts[0] {
+		after = arena[:len(arena)+len(parts)]
+	} else {
+		after = arena
+	}
+	return parts[:len(parts):len(parts)], after
 }
 
 func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
@@ -340,6 +358,20 @@ func anthropicFactBlocksInto(out []Part, arr []byte) ([]Part, bool) {
 }
 
 func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error) {
+	return readAnthropicOpts(body, clientMarks, facts, advised, false, false)
+}
+
+// readAnthropicOpts is readAdvised; keepServer keeps the blocks of
+// DeepSeek's server tools (ServerBlock), and asSent reads the request to be
+// built for a Messages upstream, what the IR has no words for kept as it
+// came (Request.asSent, #9906).
+func readAnthropicOpts(body []byte, clientMarks, facts, advised, keepServer, asSent bool) (*Request, error) {
+	if !asSent && !facts && bodyHas(body, `"tool_definition"`) {
+		// a tool Claude Code defines inline, in a tool_addition or in
+		// ToolSearch's answer, joins the tools: its block is dropped
+		// below, and the model was never offered it
+		body = withoutDeferredTools(body)
+	}
 	decode := decodeJSON
 	if facts {
 		decode = decodeJSONFacts
@@ -352,6 +384,15 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 		Temp: a.Temperature, TopP: a.TopP, Stop: a.StopSequences, Stream: a.Stream, Fast: a.Speed == "fast"}
 	if len(a.System) > 0 {
 		r.systemRaw = []json.RawMessage{a.System}
+	}
+	asSent = asSent && !facts
+	if asSent {
+		r.asSent, r.advisorAt = true, -1
+		if sys := trimJSON(a.System); len(sys) > 0 && sys[0] == '[' {
+			// the system in its blocks, as long as magpie writes into it
+			// nothing of its own (anthropicBody)
+			r.systemAsSent, r.systemSaid = sys, r.System
+		}
 	}
 	if !facts {
 		r.askedTTL, r.bareTTL = askedCacheTTL(&a)
@@ -376,11 +417,30 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 	r.Messages = make([]Message, 0, len(a.Messages))
 	var partArena []Part
 	if facts && len(a.Messages) > 0 {
-		partArena = make([]Part, 0, len(a.Messages))
+		// the parts of the messages read here, not the assistant's (taken
+		// as they are, below): a Part is ~390 bytes, and an arena of one
+		// for every message, half of them the assistant's, was ~86 KB of
+		// a Claude Code request's 2.9 MB, a third of it never used. A
+		// message past its room gets an array of its own (arenaTake).
+		n := 0
+		for _, m := range a.Messages {
+			if m.Role != "assistant" {
+				n++
+			}
+		}
+		partArena = make([]Part, 0, n+n/4+1)
 	}
 	// the cards magpie showed, sent back as the client's own calls
 	// (ownCardCall): nothing, as the cards are, with their results
 	var cardsGone map[string]bool
+	// a message's text, decoded into: declared once, as a string a
+	// decoder fills lives on the heap, and declared in the loop it was
+	// one allocation for every message of every request
+	var s string
+	// a message's blocks, and each as the client sent it: declared once
+	// for the same reason, as each was an allocation for every message
+	var blocks []aBlock
+	var raws []json.RawMessage
 	for mi, m := range a.Messages {
 		msg := Message{Role: m.Role}
 		cards := 0 // the blocks of such cards in this message
@@ -388,26 +448,20 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			r.Messages = append(r.Messages, msg)
 			continue
 		}
-		var s string
+		s = ""
 		trimmed := trimJSON(m.Content)
 		if facts && len(trimmed) > 0 && trimmed[0] == '"' {
 			if sv, ok := factStringView(trimmed); ok {
 				if sv != "" {
-					start := len(partArena)
-					partArena = append(partArena, Part{Kind: Text, Text: sv})
-					msg.Parts = partArena[start:len(partArena):len(partArena)]
+					msg.Parts, partArena = arenaTake(partArena, append(partArena[len(partArena):], Part{Kind: Text, Text: sv}))
 				}
 				r.Messages = append(r.Messages, msg)
 				continue
 			}
 		}
 		if facts && !clientMarks && !advised && len(trimmed) > 0 && trimmed[0] == '[' && !bodyHas(trimmed, srvtoolPrefix) {
-			start := len(partArena)
-			if next, ok := anthropicFactBlocksInto(partArena, trimmed); ok {
-				partArena = next
-				if len(partArena) > start {
-					msg.Parts = partArena[start:len(partArena):len(partArena)]
-				}
+			if parts, ok := anthropicFactBlocksInto(partArena[len(partArena):], trimmed); ok {
+				msg.Parts, partArena = arenaTake(partArena, parts)
 				r.Messages = append(r.Messages, msg)
 				continue
 			}
@@ -417,11 +471,14 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 				msg.Parts = append(msg.Parts, Part{Kind: Text, Text: s})
 			}
 		} else {
-			var blocks []aBlock
+			blocks, raws = nil, nil
 			if err := decode(m.Content, &blocks); err != nil {
 				return nil, fmt.Errorf("invalid message content: %v", err)
 			}
-			var raws []json.RawMessage // each block as the client sent it
+			// a Part for each block, made once: appended one by one, a
+			// message of n blocks grew through log2(n) arrays of ~390-byte
+			// Parts
+			msg.Parts = make([]Part, 0, len(blocks))
 			for i, b := range blocks {
 				before := len(msg.Parts)
 				switch b.Type {
@@ -477,13 +534,46 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 						break
 					}
 					out, images, audio := toolOutput(b.Content)
-					msg.Parts = append(msg.Parts, Part{Kind: ToolResult, CallID: anthropicInID(b.ToolUseID), Text: out, Images: images, Audio: audio, IsError: b.IsError, Loads: toolRefs(b.Content), block: true})
+					part := Part{Kind: ToolResult, CallID: anthropicInID(b.ToolUseID), Text: out, Images: images, Audio: audio, IsError: b.IsError, Loads: toolRefs(b.Content), block: true}
+					if asSent && (bodyHas(b.Content, `"tool_reference"`) || bodyHas(b.Content, `"tool_definition"`)) {
+						// ToolSearch's answer, which loads the tools it
+						// names where it stands: to Messages as it came
+						part.Sealed, part.SealedBy = b.Content, sealDeferred
+					}
+					msg.Parts = append(msg.Parts, part)
+				case "tool_addition", "tool_removal", "tool_reference":
+					// Claude Code's deferred tools coming and going: to
+					// Messages as they came, and nothing to another API
+					if asSent {
+						if raws == nil {
+							_ = decodeJSON(m.Content, &raws)
+						}
+						if i < len(raws) {
+							msg.Parts = append(msg.Parts, Part{Kind: ServerBlock, Sealed: raws[i], SealedBy: sealDeferred, block: true})
+						}
+					}
 				case "thinking":
 					msg.Parts = append(msg.Parts, Part{Kind: Thinking, Text: b.Thinking, Signature: b.Signature, block: true})
 				case "server_tool_use":
 					// the advisor's call, as magpie gave it (advisor_serve.go)
 					if advised && b.Name == advisorTool {
 						msg.Parts = append(msg.Parts, Part{Kind: ToolCall, ID: adviceInID(b.ID), Name: advisorTool, Args: json.RawMessage(`{}`), block: true})
+					} else if keepServer && !facts && !ownCardID(b.ID) {
+						if raws == nil {
+							_ = decodeJSON(m.Content, &raws)
+						}
+						if i < len(raws) {
+							msg.Parts = append(msg.Parts, Part{Kind: ServerBlock, Sealed: raws[i], SealedBy: sealAnthropic, block: true})
+						}
+					}
+				case "web_search_tool_result", "web_fetch_tool_result":
+					if keepServer && !facts && !ownCardID(b.ToolUseID) {
+						if raws == nil {
+							_ = decodeJSON(m.Content, &raws)
+						}
+						if i < len(raws) {
+							msg.Parts = append(msg.Parts, Part{Kind: ServerBlock, Sealed: raws[i], SealedBy: sealAnthropic, block: true})
+						}
 					}
 				case "advisor_tool_result", "advisor_tool_result_error":
 					if advised {
@@ -511,6 +601,9 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 					}
 				}
 			}
+			if len(msg.Parts) == 0 {
+				msg.Parts = nil // none, as before
+			}
 		}
 		if cards > 0 && len(msg.Parts) == 0 {
 			// a message of the cards alone, as Kelivo puts their
@@ -523,7 +616,8 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 		}
 		r.Messages = append(r.Messages, msg)
 	}
-	for _, t := range a.Tools {
+	var rawTools []gjson.Result // the tools as the client sent them, for asSent
+	for ti, t := range a.Tools {
 		if t.Type != "" && t.Type != "custom" && len(t.InputSchema) == 0 {
 			// server-side tools mean nothing elsewhere; web search is
 			// noted for those that can search by themselves
@@ -536,7 +630,11 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			if strings.HasPrefix(t.Type, "advisor_") {
 				if advised {
 					// run by magpie: offered as a tool of the model's
-					// own when the reply is asked (advisor_serve.go)
+					// own when the reply is asked (advisor_serve.go),
+					// where Claude Code put its own
+					if asSent && r.Advisor == "" {
+						r.advisorAt, r.advisorDeferred = len(r.Tools), t.DeferLoading
+					}
 					r.Advisor = cmp.Or(r.Advisor, advisorID(t.Model))
 					continue
 				}
@@ -553,10 +651,33 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 			continue
 		}
 		if t.Name == placeholderTool {
-			// only keeps Anthropic's deferred loading on; never to be called
+			// only keeps Anthropic's deferred loading on; never to be
+			// called: to Messages as it came, where it was, after
+			// magpie's advisor when Claude Code's was before it
+			if asSent && r.placeholder == nil {
+				if rawTools == nil {
+					rawTools = topGet(body, "tools").Array()
+				}
+				if ti < len(rawTools) {
+					r.placeholder, r.placeholderAt = json.RawMessage(rawTools[ti].Raw), len(r.Tools)
+					if r.advisorAt >= 0 {
+						r.placeholderAt++
+					}
+				}
+			}
 			continue
 		}
-		r.Tools = append(r.Tools, Tool{Name: t.Name, Description: t.Description, Schema: t.InputSchema, Deferred: t.DeferLoading})
+		tool := Tool{Name: t.Name, Description: t.Description, Schema: t.InputSchema, Deferred: t.DeferLoading}
+		if asSent && clientMarks && len(t.CacheControl) > 0 {
+			var cc map[string]string
+			if json.Unmarshal(t.CacheControl, &cc) == nil {
+				tool.cache = cacheTTL(cc)
+			}
+		}
+		r.Tools = append(r.Tools, tool)
+	}
+	if asSent {
+		deferredNamed(r)
 	}
 	if tc := a.ToolChoice; tc != nil {
 		switch tc.Type {
@@ -574,8 +695,13 @@ func readAdvised(body []byte, clientMarks, facts, advised bool) (*Request, error
 	}
 	// output_config's effort sets how hard the model thinks only when it
 	// was asked to think: Claude Code's title requests carry effort but no
-	// thinking, and reasoning_effort would turn it on upstream
+	// thinking, and reasoning_effort would turn it on upstream. Beside no
+	// thinking, or thinking off, it is kept apart (OutputEffort), for a
+	// Claude that reads it so (#6621).
 	// between_tools is Sonnet 5.5's thinking off (#1454)
+	if th := a.Thinking; th == nil || th.Type != "enabled" && th.Type != "adaptive" {
+		r.OutputEffort = outputConfigEffort(body)
+	}
 	if th := a.Thinking; th != nil && (th.Type == "disabled" || th.Type == "between_tools") {
 		r.ThinkOff = true
 	} else if th != nil && (th.Type == "enabled" || th.Type == "adaptive") {
@@ -710,12 +836,16 @@ func withThinkingOnToolTurns(body []byte) []byte {
 	if !bodyHas(body, `"tool_use"`) && !bodyHas(body, `"redacted_thinking"`) {
 		return body
 	}
+	// every decode shares body's bytes, and every write is marshalRaw's,
+	// json.Marshal's bytes without its reflection: a Claude Code turn of
+	// a few hundred KB was copied whole four times over and written
+	// twice by encoding/json, on each try of the request
 	var q map[string]json.RawMessage
 	var msgs []json.RawMessage
-	if decodeJSON(body, &q) != nil || decodeJSON(q["messages"], &msgs) != nil {
+	if decodeJSONView(body, &q) != nil || decodeJSONView(q["messages"], &msgs) != nil {
 		return body
 	}
-	space, _ := json.Marshal(aBlock{Type: "thinking", Thinking: noReasoning})
+	space := noReasoningBlock()
 	changed := false
 	// afterTool: the message before is the user's tool results alone
 	afterTool := false
@@ -723,23 +853,23 @@ func withThinkingOnToolTurns(body []byte) []byte {
 		var m map[string]json.RawMessage
 		var role string
 		var blocks []json.RawMessage
-		if decodeJSON(raw, &m) != nil || decodeJSON(m["role"], &role) != nil {
+		if decodeJSONView(raw, &m) != nil || decodeJSONView(m["role"], &role) != nil {
 			afterTool = false
 			continue
 		}
 		if role != "assistant" {
-			afterTool = decodeJSON(m["content"], &blocks) == nil && len(blocks) > 0 &&
+			afterTool = decodeJSONView(m["content"], &blocks) == nil && len(blocks) > 0 &&
 				!slices.ContainsFunc(blocks, func(b json.RawMessage) bool {
 					var t struct {
 						Type string `json:"type"`
 					}
-					return decodeJSON(b, &t) != nil || t.Type != "tool_result"
+					return decodeJSONView(b, &t) != nil || t.Type != "tool_result"
 				})
 			continue
 		}
 		after := afterTool
 		afterTool = false
-		if decodeJSON(m["content"], &blocks) != nil {
+		if decodeJSONView(m["content"], &blocks) != nil {
 			continue
 		}
 		var out []json.RawMessage
@@ -748,7 +878,7 @@ func withThinkingOnToolTurns(body []byte) []byte {
 			var t struct {
 				Type string `json:"type"`
 			}
-			decodeJSON(b, &t)
+			decodeJSONView(b, &t)
 			switch t.Type {
 			case "thinking":
 				thought = true
@@ -770,21 +900,98 @@ func withThinkingOnToolTurns(body []byte) []byte {
 		if !edited {
 			continue
 		}
-		m["content"], _ = json.Marshal(out)
-		if nb, err := json.Marshal(m); err == nil {
-			msgs[i], changed = nb, true
-		}
+		// written as it is: the request's one write below compacts it
+		m["content"] = rawList(out)
+		msgs[i], changed = sortedRawObject(m), true
 	}
 	if !changed {
 		return body
 	}
-	q["messages"], _ = json.Marshal(msgs)
+	if nb, ok := writeWithMessages(q, msgs); ok {
+		return nb
+	}
+	q["messages"], _ = marshalJSON(msgs)
 	nb, err := marshalJSON(q)
 	if err != nil {
 		return body
 	}
 	return nb
 }
+
+// sortedRawObject is m's members in key order, its keys quoted as
+// encoding/json quotes them, each value as it is.
+func sortedRawObject(m map[string]json.RawMessage) json.RawMessage {
+	keys := make([]string, 0, len(m))
+	n := 2
+	for k, v := range m {
+		keys = append(keys, k)
+		n += len(k) + len(v) + 4
+	}
+	slices.Sort(keys)
+	out := make([]byte, 0, n)
+	out = append(out, '{')
+	for i, k := range keys {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out, _ = appendJSONKey(out, k, true) // a string always quotes
+		out = append(out, ':')
+		out = append(out, m[k]...)
+	}
+	return append(out, '}')
+}
+
+// writeWithMessages is marshalJSON(q) with msgs, json.Marshal's bytes,
+// as its messages, in one write: each message compacted where it goes.
+func writeWithMessages(q map[string]json.RawMessage, msgs []json.RawMessage) (_ []byte, ok bool) {
+	keys := make([]string, 0, len(q))
+	n := 2
+	for k, v := range q {
+		keys = append(keys, k)
+		if n += len(k) + 4; k != "messages" {
+			n += len(v)
+		}
+	}
+	for _, m := range msgs {
+		n += len(m) + 1
+	}
+	slices.Sort(keys)
+	dst := make([]byte, 0, n)
+	dst = append(dst, '{')
+	for i, k := range keys {
+		if i > 0 {
+			dst = append(dst, ',')
+		}
+		if dst, ok = appendJSONKey(dst, k, true); !ok {
+			return nil, false
+		}
+		dst = append(dst, ':')
+		if k != "messages" {
+			if dst, ok = appendRawJSON(dst, q[k], true); !ok {
+				return nil, false
+			}
+			continue
+		}
+		dst = append(dst, '[')
+		for j, m := range msgs {
+			if j > 0 {
+				dst = append(dst, ',')
+			}
+			if dst, ok = appendRawJSON(dst, m, true); !ok {
+				return nil, false
+			}
+		}
+		dst = append(dst, ']')
+	}
+	return append(dst, '}'), true
+}
+
+// noReasoningBlock is the thinking block withThinkingOnToolTurns gives a
+// tool turn that has none.
+var noReasoningBlock = sync.OnceValue(func() json.RawMessage {
+	b, _ := json.Marshal(aBlock{Type: "thinking", Thinking: noReasoning})
+	return b
+})
 
 // anthropicModel is one of Anthropic's own models, which think only when asked,
 // so a request for one is left as the agent sent it.
@@ -799,8 +1006,13 @@ var anthropicModel = lazyre.New(`(?i)(?:^|[/.:-])claude-`)
 // reasoning.effort=none) is not allowed (2013)", and Volcengine Ark's
 // glm-5.3 "thinking.type `disabled` is not supported by this model"
 // (#1141). Kimi Code (China)'s K3.1 answers "…does not support disabled
-// thinking mode" (#3739).
-var alwaysThinks = lazyre.New(`(?i)always engages in thinking|thinking (?:can ?not|can't) be (?:disabled|turned off)|enable_thinking[^"]{0,60}restricted to true|始终(?:支持|开启|启用)?思考|思考[^"]{0,20}(?:不可|无法|不能)关闭|requires adaptive thinking\W+thinking\.type\W+disabled\W+\(including reasoning\.effort=none\) is not allowed|thinking\.type \x60disabled\x60 is not supported by this model|does not support disabled thinking mode`)
+// thinking mode" (#3739). MiniMax-M4 answers its own name and "requires
+// adaptive thinking" alone, on every API, for thinking disabled or effort
+// none (platform.minimax.io/docs/guides/text-generation, Limitations:
+// `model "MiniMax-M4" requires adaptive thinking`; xMopf7RF on X): read
+// only where thinking was asked off, where it can't mean the budget
+// adaptiveNeededRefusal is about.
+var alwaysThinks = lazyre.New(`(?i)always engages in thinking|thinking (?:can ?not|can't) be (?:disabled|turned off)|enable_thinking[^"]{0,60}restricted to true|始终(?:支持|开启|启用)?思考|思考[^"]{0,20}(?:不可|无法|不能)关闭|requires adaptive thinking|thinking\.type \x60disabled\x60 is not supported by this model|does not support disabled thinking mode`)
 
 // refusesThinkingOff is an Anthropic endpoint turning away a request
 // with thinking turned off (thinking.type disabled): a model that always
@@ -839,6 +1051,35 @@ func withoutThinkingOff(body []byte) ([]byte, bool) {
 	return out, err == nil
 }
 
+// withLeastEffort is body, its thinking off taken away for a model that
+// can't stop thinking (withoutThinkingOff) or turned on at the least
+// budget for one that must think (withThinkingEnabled), asking in
+// output_config.effort for the lowest level the model thinks at
+// (onEffort): the nearest it comes to the thinking off the request asked
+// for. Left to itself, such a model thinks at its own default, the
+// highest on GLM-5.4 and MiniMax-M4, for a title or an auto mode check
+// (xMopf7RF on X). Only where the effort is read there: a model that
+// takes it so (outputEffortAt), or a request that carries one already, as
+// Claude Code's titles and auto mode checks do, whose level beside
+// thinking off asked nothing of the thinking.
+func withLeastEffort(p provider.Provider, model string, body []byte) []byte {
+	if !outputEffortAt(p.VendorHost(), model) && !topGet(body, "output_config").Get("effort").Exists() {
+		return body
+	}
+	var v struct {
+		OutputConfig map[string]any `json:"output_config"`
+	}
+	if decodeJSON(body, &v) != nil {
+		return body
+	}
+	oc := v.OutputConfig
+	if oc == nil {
+		oc = map[string]any{}
+	}
+	oc["effort"] = onEffort(p, model)
+	return withFields(body, map[string]any{"output_config": oc})
+}
+
 // claudeVersion finds the family's version in a Claude model id however a
 // relay spells it: claude-opus-4-6, claude-opus-5, anthropic.claude-sonnet-4.6-v1,
 // a relay's opus-5.5, claude-fable-5-1, or the old order, claude-3-7-sonnet.
@@ -852,6 +1093,14 @@ func adaptiveOnly(model string) bool {
 	major, minor, ok := claudeVersionOf(model)
 	return ok && (major > 4 || major == 4 && minor >= 6)
 }
+
+// claudeTakesEffort is a Claude that takes output_config.effort, with
+// thinking on or not, without a beta header: every Claude from 4.6 on
+// (platform.claude.com/docs/en/build-with-claude/effort: "Because effort
+// applies to every output token, it works with or without thinking").
+// Opus 4.5 takes it only under effort-2025-11-24, and older ones turn it
+// away, so they are sent none they weren't sent before.
+func claudeTakesEffort(model string) bool { return adaptiveOnly(model) }
 
 // noXhigh is a Claude that thinks only adaptively but has no xhigh effort,
 // Opus and Sonnet 4.6, so it is asked max in its place. Every later one
@@ -1089,8 +1338,11 @@ var asksBetweenTools = lazyre.New(`(?i)between_tools\W+instead of|use\W+thinking
 
 // thinkingOffRefused is a Claude refusing thinking turned off at any
 // effort, as Opus 5.5 does: ""thinking.type.disabled" is not supported for
-// this model. Use "thinking.type.adaptive"…".
-var thinkingOffRefused = lazyre.New(`(?i)thinking\.type\.disabled\W+is not supported`)
+// this model. Use "thinking.type.adaptive"…", or a relay saying no more
+// than "unsupported thinking.type" to it (#9833). refusesThinkingOff
+// reads it only for a request that turned thinking off, so the type it
+// names is disabled.
+var thinkingOffRefused = lazyre.New(`(?i)thinking\.type\.disabled\W+is not supported|\bunsupported thinking[._ ]type\b`)
 
 // withBetweenTools is body with its thinking turned off as Sonnet 5.5
 // asks it, at effort high at most; false when body doesn't turn it off.
@@ -1189,13 +1441,18 @@ func AdaptiveThinking(model string) bool { return adaptiveOnly(model) }
 // -Preview, which think at low…max (MiniMax Code's catalog: forced_on),
 // are asked the same way as MiniMax Code asks them: a budget alone gave
 // medium to max one budget under an 8192 cap, so the level was lost
-// (shin4 on plugins#316).
+// (shin4 on plugins#316). MiniMax-M4 takes it there too, at low…max, max
+// its default (platform.minimax.io/docs/guides/text-generation: the
+// Anthropic API's effort is output_config.effort), and GLM-5.4 is GLM-5.3's
+// successor on the same reasoning levels (max, high, low), so a title or
+// an auto mode check asked at the least reaches them at it, not at their
+// default max (xMopf7RF on X).
 //
 // GPT models are asked so too, on whatever Messages endpoint serves them (a
 // relay the user set up): a relay that maps Messages onto OpenAI reads the
 // level from output_config.effort, and a budget alone left every request at
 // its default, medium (zxz8009195489 on Discord, 2026-11-04).
-var effortInOutputConfig = lazyre.New(`(?i)glm-5\.[23](?:$|[-.:/\[])|minimax-m3\.1-flash(?:$|[-.:/\[])|(?:^|[^a-z0-9])gpt-\d`)
+var effortInOutputConfig = lazyre.New(`(?i)glm-5\.[2-4](?:$|[-.:/\[])|minimax-m(?:3\.1-flash|4)(?:$|[-.:/\[])|(?:^|[^a-z0-9])gpt-\d`)
 
 // deepseekHost is DeepSeek's own API, whose Anthropic endpoint
 // (api.deepseek.com/anthropic) takes the effort in output_config.
@@ -1257,7 +1514,8 @@ func AsksAdaptively(model string) bool {
 	return adaptiveOnly(model) || AdaptiveWithEffort(model) || geminiGeneration(strings.ToLower(model)) >= 3
 }
 
-// glmOutputEffort is effortInOutputConfig's Z.ai half.
+// glmOutputEffort is effortInOutputConfig's Z.ai half that takes
+// thinking adaptive: GLM-5.4 isn't, until it is tried.
 var glmOutputEffort = lazyre.New(`(?i)glm-5\.[23](?:$|[-.:/\[])`)
 
 // withOutputEffort is body asking, in output_config.effort, for the level
@@ -1307,6 +1565,15 @@ type aMessage struct {
 // pairToolItems make for the Chat and Responses paths.
 const interruptedTool = "[The result of this tool call is unavailable: the turn was interrupted.]"
 
+// anthropicBodyThinks reports whether anthropicBody enables thinking
+// (adaptive or enabled with a budget) for r on model.
+func anthropicBodyThinks(r *Request, model string) bool {
+	if r.ThinkOff || (!r.Thinking && r.Effort == "") {
+		return false
+	}
+	return adaptiveOnly(model) || r.MaxTokens <= 0 || r.MaxTokens > 2048
+}
+
 // buildAnthropic renders a request for an Anthropic-style upstream.
 func buildAnthropic(r *Request, model string) []byte {
 	return anthropicBody(r, model, "", false)
@@ -1317,7 +1584,12 @@ func buildAnthropic(r *Request, model string) []byte {
 // signature goes as its text instead of being left out. host is the
 // upstream's (outputEffortAt).
 func anthropicBody(r *Request, model, host string, replay bool) []byte {
-	r = responseInstructions(r)
+	if !r.asSent {
+		// a system turn of another API's conversation goes in the system,
+		// or as a reminder once replied; a Messages client's own stays
+		// where it put it (asSent), as its relayed request goes
+		r = responseInstructions(r)
+	}
 	if r.Format != nil && r.Format.schema() == nil {
 		// output_config.format takes a schema only: any JSON object is
 		// asked for in words
@@ -1328,7 +1600,7 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 		if len(blocks) == 0 {
 			return
 		}
-		if n := len(msgs); n > 0 && msgs[n-1].Role == role {
+		if n := len(msgs); n > 0 && msgs[n-1].Role == role && role != "system" {
 			msgs[n-1].Content = append(msgs[n-1].Content, blocks...)
 			return
 		}
@@ -1382,7 +1654,10 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 				rest = append(rest, aBlock{Type: "tool_use", ID: anthropicOutID(p.ID), Name: p.Name, Input: argsOf(p), CacheControl: partMark(p.cache)})
 			case ToolResult:
 				c, _ := json.Marshal(p.Text)
-				if len(p.Images) > 0 {
+				if raw := resultAsSent(r, p); raw != nil {
+					// ToolSearch's answer, as Claude Code sent it
+					c = raw
+				} else if len(p.Images) > 0 {
 					// a tool_result holds images beside its text
 					var blocks []aBlock
 					if strings.TrimSpace(p.Text) != "" {
@@ -1402,10 +1677,24 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 				} else if replay && p.Text != "" {
 					rest = append(rest, aBlock{Type: "thinking", Thinking: p.Text})
 				}
+			case ServerBlock:
+				// DeepSeek's own API alone gets them back (serverBlocks)
+				if r.serverBlocks && p.SealedBy == sealAnthropic && len(p.Sealed) > 0 {
+					rest = append(rest, aBlock{Type: gjson.GetBytes(p.Sealed, "type").String(), sealed: p.Sealed})
+				}
+				// and Claude Code's deferred tools coming and going, to
+				// Messages as they came (asSent)
+				if r.asSent && p.SealedBy == sealDeferred && len(p.Sealed) > 0 {
+					rest = append(rest, aBlock{Type: gjson.GetBytes(p.Sealed, "type").String(), sealed: p.Sealed})
+				}
 			}
 		}
 		role := m.Role
-		if role != "assistant" {
+		if role != "assistant" && !(r.asSent && role == "system") {
+			// a message of role system stays one only as the client sent
+			// it to a Messages upstream (asSent): where the upstream turns
+			// it away, forwardOnce learns and sends it as Claude Code's
+			// relayed request goes (shapeTurnSystem)
 			role = "user"
 		}
 		push(role, append(results, rest...))
@@ -1444,7 +1733,12 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	if n := len(msgs); n > 0 && tail != nil {
 		c := msgs[n-1].Content
 		for i := len(c) - 1; i >= 0; i-- {
-			if c[i].Type != "thinking" && c[i].Type != "redacted_thinking" {
+			if len(c[i].sealed) > 0 && deferredBlock(c[i].Type) && bytes.Contains(c[i].sealed, cacheControlField) {
+				// the client's own tail mark, on a block that goes as it
+				// came (asSent): one more would pass Anthropic's four
+				break
+			}
+			if c[i].Type != "thinking" && c[i].Type != "redacted_thinking" && len(c[i].sealed) == 0 {
 				c[i].CacheControl = tail
 				break
 			}
@@ -1452,7 +1746,12 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	}
 	// an assistant turn made only of unsigned thinking is nothing to Anthropic
 	out := map[string]any{"model": model, "messages": msgs, "stream": r.Stream}
-	if r.System != "" {
+	if sys := systemAsSent(r, ownSystemMark(r, systemMark)); sys != nil {
+		// the system in the client's blocks, its marks where it put them
+		// (asSent): joined into one, Claude Code's billing line ran into
+		// its identity line, which no relayed turn's prompt began with
+		out["system"] = sys
+	} else if r.System != "" {
 		// the tools and system prompt, the same every turn, are cached
 		// apart from the conversation
 		out["system"] = []aBlock{{Type: "text", Text: r.System, CacheControl: systemMark}}
@@ -1466,7 +1765,7 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	// low budget: it was thinking at 4096 tokens while the log said none
 	// (#1636). A model that won't stop thinking is asked again as before
 	// (forwardTranslated); thinkingOffAsTaken fits off to each Claude
-	think := (r.Thinking || r.Effort != "") && !r.ThinkOff
+	think := anthropicBodyThinks(r, model)
 	if r.ThinkOff {
 		out["thinking"] = map[string]any{"type": "disabled"}
 	}
@@ -1482,7 +1781,8 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 			}
 			out["output_config"] = map[string]any{"effort": e}
 		}
-	} else if budget := budgetOf(r.Effort); think && (r.MaxTokens <= 0 || r.MaxTokens > 2048) {
+	} else if think {
+		budget := budgetOf(r.Effort)
 		if r.MaxTokens > 0 {
 			// the client's cap is what the model can write (Pi sends the
 			// model's own output limit): the budget fits under it, leaving
@@ -1500,6 +1800,15 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 		out["temperature"] = *r.Temp
 	} else if r.TopP != nil {
 		out["top_p"] = *r.TopP
+	}
+	if e := r.OutputEffort; !think && e != "" && claudeTakesEffort(model) {
+		// the effort a client sent with thinking off or not asked, which
+		// such a Claude reads with or without thinking: dropped, it ran
+		// at its default, and Opus 5.5, asked thinking off, at low (#6621)
+		if e == "xhigh" && noXhigh(model) {
+			e = "max"
+		}
+		out["output_config"] = map[string]any{"effort": e}
 	}
 	if s := r.Format.schema(); len(s) > 0 {
 		oc, _ := out["output_config"].(map[string]any)
@@ -1533,17 +1842,42 @@ func anthropicBody(r *Request, model, host string, replay bool) []byte {
 	}
 	if len(rTools) > 0 || r.WebSearch {
 		var tools []map[string]any
-		for _, t := range rTools {
+		placeholder := func(i int) {
+			if r.asSent && r.placeholder != nil && i == min(r.placeholderAt, len(rTools)) {
+				if t := toolAsSent(r.placeholder); t != nil {
+					tools = append(tools, t)
+				}
+			}
+		}
+		for i, t := range rTools {
+			placeholder(i)
 			schema := t.Schema
 			if len(schema) == 0 {
 				schema = json.RawMessage(`{"type":"object","properties":{}}`)
 			} else {
 				schema = objectSchema(schema)
 			}
-			tools = append(tools, map[string]any{"name": t.Name, "description": t.Description, "input_schema": schema})
+			tool := map[string]any{"name": t.Name, "description": t.Description, "input_schema": schema}
+			if r.asSent && t.Deferred {
+				// loaded where ToolSearch, or a tool_addition, says, and
+				// no part of the prompt's start until then
+				tool["defer_loading"] = true
+			}
+			if r.asSent && t.cache != "" {
+				tool["cache_control"] = cacheMark(t.cache)
+			}
+			tools = append(tools, tool)
 		}
-		if r.System == "" && len(tools) > 0 && systemMark != nil {
-			tools[len(tools)-1]["cache_control"] = systemMark
+		placeholder(len(rTools))
+		if r.System == "" && systemMark != nil {
+			// the last tool the prompt starts with: a deferred one is
+			// none of it
+			for i := len(tools) - 1; i >= 0; i-- {
+				if !deferredEntry(tools[i]) {
+					tools[i]["cache_control"] = systemMark
+					break
+				}
+			}
 		}
 		if r.WebSearch {
 			tools = append(tools, map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 5})
@@ -1610,6 +1944,12 @@ func pairToolBlocks(msgs []aMessage) []aMessage {
 		pending, open, answered = nil, map[string]bool{}, map[string]bool{}
 	}
 	for _, m := range msgs {
+		if m.Role == "system" {
+			// a client's own system message, kept (asSent): no part of
+			// the exchange
+			out = append(out, m)
+			continue
+		}
 		if m.Role == "assistant" {
 			closeExchange()
 			for _, b := range m.Content {
@@ -1655,9 +1995,15 @@ func pairToolBlocks(msgs []aMessage) []aMessage {
 }
 
 // blocksCallsLast is callsLast for a built message's blocks: the ones
-// after its first call that are neither a call nor thinking go before
-// that call, an empty text block left out; blocks with none such come
-// back as they are.
+// after its first call that are neither a call, thinking, nor a sealed
+// server block (ServerBlock) go before that call, an empty text block
+// left out; blocks with none such come back as they are. Keeping sealed
+// server blocks in place preserves DeepSeek's parallel search+tool_use
+// segment order (e.g. [thinking, text, server_tool_use, tool_use,
+// web_search_tool_result]) so DeepSeek does not treat a tool_use after
+// web_search_tool_result as a new segment missing thinking (#9689). Only
+// DeepSeek's own Anthropic API sets Request.serverBlocks, so other
+// upstreams never carry sealed non-thinking blocks and stay unchanged.
 func blocksCallsLast(blocks []aBlock) []aBlock {
 	var head, calls []aBlock
 	called, moved := false, false
@@ -1668,7 +2014,7 @@ func blocksCallsLast(blocks []aBlock) []aBlock {
 			calls = append(calls, b)
 		case !called:
 			head = append(head, b)
-		case b.Type == "thinking" || b.Type == "redacted_thinking":
+		case b.Type == "thinking" || b.Type == "redacted_thinking" || len(b.sealed) > 0:
 			calls = append(calls, b)
 		default:
 			moved = true
@@ -1714,9 +2060,18 @@ type anthropicDecoder struct {
 	// the server tool's id, which may arrive after another search's call
 	searchInputs map[int]*strings.Builder
 	searches     map[string]*strings.Builder
+	// Raw upstream server_tool_use blocks kept for multi-round replay
+	serverRaw   map[int]string
+	serverInput map[int]*strings.Builder
 }
 
 func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
+	if d.plain() && !strings.Contains(data, "content_block_start") && !strings.Contains(data, `\u`) {
+		// no block of the server's or with its input whole is open, and
+		// this is no block's start: nothing below would act on it, and
+		// reading it here was a second whole decode of every delta
+		return decodeAnthropic(data, emit)
+	}
 	var ev struct {
 		Type         string `json:"type"`
 		Index        int    `json:"index"`
@@ -1732,6 +2087,20 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			d.server[ev.Index] = ev.ContentBlock.Type == "server_tool_use"
 			d.whole[ev.Index] = false
 			delete(d.searchInputs, ev.Index)
+			delete(d.serverRaw, ev.Index)
+			delete(d.serverInput, ev.Index)
+			if b := ev.ContentBlock; b.Type == "server_tool_use" {
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					if d.serverRaw == nil {
+						d.serverRaw = map[int]string{}
+						d.serverInput = map[int]*strings.Builder{}
+					}
+					d.serverRaw[ev.Index] = raw
+					if !fullInput(b.Input) {
+						d.serverInput[ev.Index] = &strings.Builder{}
+					}
+				}
+			}
 			if b := ev.ContentBlock; b.Type == "server_tool_use" && (b.Name == "web_search" || b.Name == "deepseek_web_search") && b.ID != "" {
 				track := true
 				if b.Name == "deepseek_web_search" && fullInput(b.Input) {
@@ -1754,9 +2123,15 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			}
 			if b := ev.ContentBlock; b.Type == "web_fetch_tool_result" {
 				delete(d.searches, b.ToolUseID)
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+				}
 				return nil
 			}
 			if b := ev.ContentBlock; b.Type == "web_search_tool_result" {
+				if raw := gjson.Get(data, "content_block").Raw; raw != "" {
+					emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+				}
 				input := d.searches[b.ToolUseID]
 				delete(d.searches, b.ToolUseID)
 				if input == nil {
@@ -1800,11 +2175,30 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 			}
 		case "content_block_delta", "content_block_stop":
 			if d.server[ev.Index] {
-				if input := d.searchInputs[ev.Index]; input != nil && !d.whole[ev.Index] && ev.Delta.Type == "input_json_delta" {
-					input.WriteString(ev.Delta.PartialJSON)
+				if ev.Delta.Type == "input_json_delta" {
+					if input := d.searchInputs[ev.Index]; input != nil && !d.whole[ev.Index] {
+						input.WriteString(ev.Delta.PartialJSON)
+					}
+					if sb := d.serverInput[ev.Index]; sb != nil {
+						sb.WriteString(ev.Delta.PartialJSON)
+					}
 				}
 				if ev.Type == "content_block_stop" {
 					delete(d.searchInputs, ev.Index)
+					if raw := d.serverRaw[ev.Index]; raw != "" {
+						delete(d.serverRaw, ev.Index)
+						if sb := d.serverInput[ev.Index]; sb != nil {
+							delete(d.serverInput, ev.Index)
+							if in := strings.TrimSpace(sb.String()); in != "" && json.Valid([]byte(in)) {
+								if _, found, ok := topMember([]byte(raw), "input"); ok && found {
+									raw = string(withTopValue([]byte(raw), "input", []byte(in)))
+								} else {
+									raw = string(withFields([]byte(raw), map[string]any{"input": json.RawMessage(in)}))
+								}
+							}
+						}
+						emit(Event{Kind: KServerBlock, Name: sealAnthropic, Text: raw})
+					}
 				}
 				return nil
 			}
@@ -1816,6 +2210,22 @@ func (d *anthropicDecoder) decode(data string, emit func(Event)) error {
 	return decodeAnthropic(data, emit)
 }
 
+// plain is whether no open block needs this decoder: none is the
+// server's own, none had its input whole at its start.
+func (d *anthropicDecoder) plain() bool {
+	for _, on := range d.server {
+		if on {
+			return false
+		}
+	}
+	for _, on := range d.whole {
+		if on {
+			return false
+		}
+	}
+	return true
+}
+
 // fullInput says whether a tool_use start's input is the call's own: an
 // object with something in it.
 func fullInput(in json.RawMessage) bool {
@@ -1825,6 +2235,41 @@ func fullInput(in json.RawMessage) bool {
 
 // decodeAnthropic turns an Anthropic event stream into events.
 func decodeAnthropic(data string, emit func(Event)) error {
+	if e, ok := anthropicDeltaInPlace(data); ok {
+		emit(e)
+		return nil
+	}
+	return decodeAnthropicDecoded(data, emit)
+}
+
+// deltaCountsPrompt is whether a message_delta, data, with usage u,
+// counts the reply's prompt, so its input, cache reads and writes stand
+// for the reply's in place of message_start's (Usage.restart), a zero
+// among them too. It does when its usage names input_tokens, at 0 too,
+// and its input, cache reads and writes come to more than 0. A
+// message_start may hold another magpie's estimate (startUsage), all of
+// it as input; a message_delta that then counts the prompt as read from
+// the cache, input 0, left the estimate standing as input beside the
+// read: a chained magpie's Chat client was told the estimate and the
+// read as its prompt, near twice the context, and compacted at half its
+// window, and the ledger booked the estimate as input (plugins#2699).
+// One naming no input_tokens (output alone, or the cache alone, as
+// Grok Build's upstream did, start_usage.go) or counting 0 in all three
+// leaves message_start's counts, the estimate too, as they were.
+func deltaCountsPrompt(data []byte, u aUsage) bool {
+	if u.InputTokens+u.CacheReadInputTokens+u.CacheCreationInputTokens == 0 {
+		return false
+	}
+	usage, found, ok := topMember(data, "usage")
+	if !found || !ok {
+		return false
+	}
+	_, named, _ := topMember(usage, "input_tokens")
+	return named
+}
+
+// decodeAnthropicDecoded is decodeAnthropic by decoding the event whole.
+func decodeAnthropicDecoded(data string, emit func(Event)) error {
 	var ev struct {
 		Type    string `json:"type"`
 		Message struct {
@@ -1918,7 +2363,9 @@ func decodeAnthropic(data string, emit func(Event)) error {
 		if r := ev.Delta.SafeguardResults; len(r) > 0 && string(r) != "null" {
 			review = r
 		}
-		emit(Event{Kind: KUsage, Usage: ev.Usage.usage(), SafeguardResults: review, StopDetails: stopDetails(ev.Delta.StopDetails)})
+		u := ev.Usage.usage()
+		u.restart = deltaCountsPrompt([]byte(data), ev.Usage)
+		emit(Event{Kind: KUsage, Usage: u, SafeguardResults: review, StopDetails: stopDetails(ev.Delta.StopDetails)})
 	case "error":
 		code, status, said := filterRefused(data)
 		if status == 0 {
@@ -2182,6 +2629,8 @@ type anthropicEncoder struct {
 	// req is the client's request, whose estimated prompt message_start
 	// tells when the upstream counted none by then (startUsage)
 	req *Request
+	// out is the buffer deltaOf writes each delta into, kept for the next
+	out []byte
 }
 
 // anthropicID is a reply's id as Anthropic's API gives one, msg_…: an
@@ -2302,12 +2751,45 @@ func (e *anthropicEncoder) thinking() {
 	// signed empty where it starts, as Anthropic's own stream starts one:
 	// its signature_delta, if any, comes before the block's stop, and a
 	// client that reads the field as required (Grok Build) turns a block
-	// without it away (thinking_signature.go)
-	e.openBlock(Thinking, map[string]any{"thinking": "", "signature": ""})
+	// without it away (thinking_signature.go). The block's map is made
+	// only to open one: made for every piece, it was garbage at once.
+	if e.open != Thinking {
+		e.openBlock(Thinking, map[string]any{"thinking": "", "signature": ""})
+	}
+}
+
+// openText makes the open block a text block, as openBlock does, with
+// the block's map made only when one opens.
+func (e *anthropicEncoder) openText() {
+	if e.open != Text {
+		e.openBlock(Text, map[string]any{"text": ""})
+	}
 }
 
 func (e *anthropicEncoder) delta(d map[string]any) {
 	e.w.event("content_block_delta", map[string]any{"type": "content_block_delta", "index": e.index, "delta": d})
+}
+
+// deltaOf is delta of {field: text, "type": kind}, written as json.Marshal
+// writes those maps (keys in order) into a buffer the encoder keeps: a
+// reply's every piece of text, thinking or tool arguments made two maps
+// and a Marshal of them, sorting their keys by reflection.
+func (e *anthropicEncoder) deltaOf(field, kind, text string) {
+	const head = "event: content_block_delta\ndata: {\"delta\":{\""
+	const tail = `,"type":"content_block_delta"}` + "\n\n"
+	b := slices.Grow(e.out[:0], len(head)+len(field)+2+jsonStringSize(text)+
+		len(`,"type":""},"index":`)+len(kind)+20+len(tail))
+	b = append(b, head...)
+	b = append(b, field...)
+	b = append(b, '"', ':')
+	b = appendJSONString(b, text)
+	b = append(b, `,"type":"`...)
+	b = append(b, kind...)
+	b = append(b, `"},"index":`...)
+	b = strconv.AppendInt(b, int64(e.index), 10)
+	b = append(b, tail...)
+	e.out = b
+	e.w.raw(b)
 }
 
 // sayCited says a line of text after a search (citer): a line that cites
@@ -2329,10 +2811,10 @@ func (e *anthropicEncoder) sayCited(text string, cites []map[string]any, tail bo
 		if e.cited {
 			e.close()
 		}
-		e.openBlock(Text, map[string]any{"text": ""})
+		e.openText()
 		e.cited = false
 	}
-	e.delta(map[string]any{"type": "text_delta", "text": text})
+	e.deltaOf("text", "text_delta", text)
 }
 
 func (e *anthropicEncoder) event(ev Event) {
@@ -2356,8 +2838,8 @@ func (e *anthropicEncoder) event(ev Event) {
 			e.cite.feed(ev.Text, e.sayCited)
 			break
 		}
-		e.openBlock(Text, map[string]any{"text": ""})
-		e.delta(map[string]any{"type": "text_delta", "text": ev.Text})
+		e.openText()
+		e.deltaOf("text", "text_delta", ev.Text)
 	case KThinkStart:
 		// opened with what it says first: one that says nothing isn't
 		e.fresh = true
@@ -2376,16 +2858,16 @@ func (e *anthropicEncoder) event(ev Event) {
 			return
 		}
 		e.thinking()
-		d := map[string]any{"type": "thinking_delta", "thinking": ev.Text}
-		if ev.Estimated != nil {
-			d["estimated_tokens"] = *ev.Estimated
+		if ev.Estimated == nil {
+			e.deltaOf("thinking", "thinking_delta", ev.Text)
+			break
 		}
-		e.delta(d)
+		e.delta(map[string]any{"type": "thinking_delta", "thinking": ev.Text, "estimated_tokens": *ev.Estimated})
 	case KSig:
 		// a block signed with no text goes as it came, signed (#1445)
 		if e.open == Thinking || e.fresh {
 			e.thinking()
-			e.delta(map[string]any{"type": "signature_delta", "signature": ev.Text})
+			e.deltaOf("signature", "signature_delta", ev.Text)
 		}
 	case KSealed:
 		if ev.Name == sealAnthropic {
@@ -2405,7 +2887,7 @@ func (e *anthropicEncoder) event(ev Event) {
 	case KToolArgs:
 		if e.open == ToolCall && ev.Text != "" {
 			e.args = true
-			e.delta(map[string]any{"type": "input_json_delta", "partial_json": ev.Text})
+			e.deltaOf("partial_json", "input_json_delta", ev.Text)
 		}
 	case KSearch:
 		// as Anthropic's own web search tells it, which Claude Code's

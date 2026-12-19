@@ -115,7 +115,7 @@ func pricedRoutes(routes []gateway.Route) []routeJSON {
 			ids = append(ids, id)
 		}
 	}
-	titles := sessions.CodexTitles(ids)
+	titles := sessions.CodexNames(ids)
 	var loose []string
 	need, now := false, time.Now()
 	for _, r := range routes {
@@ -411,6 +411,10 @@ func mainView(q url.Values) string {
 		if id := q.Get("edit"); id != "" && mainName.MatchString(id) {
 			view += "&edit=" + url.QueryEscape(id)
 		}
+	case "gateway":
+		if q.Get("connect") == "1" {
+			view += "&connect=1"
+		}
 	case "routing":
 		if id, err := strconv.ParseInt(q.Get("req"), 10, 64); err == nil && id > 0 {
 			view += "&req=" + strconv.FormatInt(id, 10)
@@ -456,8 +460,9 @@ func mainURL(view, query string) string { return "/?view=" + view + query }
 // restart to update) as ShowMain takes it: a name, never parameters.
 func argView(s string) string { return url.QueryEscape(s) }
 
-// quotaView opens the Usage overview at a provider/account card, or at
-// the period of one of magpie's own totals (trayTotal). Invalid provider
+// quotaView opens the Usage overview at a provider/account card, at
+// the period of one of magpie's own totals (trayTotal), or a spend cap's
+// provider in its editor (traySpend). Invalid provider
 // names fall back to the overview without a target.
 func quotaView(id string) string {
 	view := "usage&tab=usage"
@@ -465,6 +470,13 @@ func quotaView(id string) string {
 		// magpie's own total: the Requests tab at its period, which sums
 		// what the total does (trayTotalSum)
 		return "usage&tab=requests&period=" + string(p)
+	}
+	if c, ok := strings.CutPrefix(id, traySpend); ok {
+		// a spend cap or a budget: the provider's editor, where it is set
+		if pid, _, _ := strings.Cut(c, "|"); mainName.MatchString(pid) {
+			return "providers&edit=" + url.QueryEscape(pid)
+		}
+		return view
 	}
 	provider, _, hasAccount := strings.Cut(id, "|")
 	if mainName.MatchString(provider) {
@@ -506,12 +518,13 @@ func withGatewayTitles(out map[string]string, keys []string) map[string]string {
 	return out
 }
 
-// codexReadableTitles is each Codex thread's name from Codex's index, else
-// the title its own files give (its first prompt, as the Sessions page
-// heads it), else the first words recorded through the gateway: a thread
-// never named was headed by its folder and id alone.
+// codexReadableTitles is each Codex thread's name from Codex's index or
+// Orca's store (CodexNames), else the title its own files give (its first
+// prompt, as the Sessions page heads it), else the first words recorded
+// through the gateway: a thread never named was headed by its folder and
+// id alone.
 func codexReadableTitles(ids []string) map[string]string {
-	out := sessions.CodexTitles(ids)
+	out := sessions.CodexNames(ids)
 	var keys []string
 	for _, id := range ids {
 		if id != "" && out[id] == "" {
@@ -556,7 +569,7 @@ func traceRoutes(mux *http.ServeMux) {
 			return
 		}
 		if !in.Groups {
-			writeJSON(rw, sessions.CodexTitles(in.IDs))
+			writeJSON(rw, sessions.CodexNames(in.IDs))
 			return
 		}
 		var rows []gateway.Route
@@ -733,3 +746,7 @@ func traceRoutes(mux *http.ServeMux) {
 // ownerUnrest asks the magpie serving the gateway to lift a rest.
 // Swapped in tests.
 var ownerUnrest = gateway.OwnerUnrest
+
+// ownerReconnect asks the magpie serving the gateway to connect anew to
+// an MCP server it holds. Swapped in tests.
+var ownerReconnect = gateway.OwnerReconnect

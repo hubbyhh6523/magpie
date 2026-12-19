@@ -26,10 +26,10 @@ test("no language has a key twice", () => {
 
 test("a plugin's words are said in every language", () => {
   for (const { file, dict } of strings().files.slice(1)) {
-    assert.deepEqual(Object.keys(dict).sort(), ["de", "ja", "zh", "zh-TW"], file);
+    assert.deepEqual(Object.keys(dict).sort(), ["de", "ja", "ko", "zh", "zh-TW"], file);
     const zh = Object.keys(dict.zh);
     assert.ok(zh.length, `${file} says nothing`);
-    for (const lang of ["zh-TW", "ja", "de"]) assert.deepEqual(Object.keys(dict[lang]).sort(), [...zh].sort(), `${file} ${lang}`);
+    for (const lang of ["zh-TW", "ja", "de", "ko"]) assert.deepEqual(Object.keys(dict[lang]).sort(), [...zh].sort(), `${file} ${lang}`);
   }
 });
 
@@ -55,6 +55,9 @@ test("a plugin's words are its own", () => {
         // the …" and "Use the library's sets …" cite a plugin's words
         // (#5332, #5327, #5426, #5482)
         if (/\.(go|js)$/.test(e.name)) text = text.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+        // nor does a CSS comment: app.css's note on privacymodel.js's rows
+        // cited "Read images with a local model" and turned this red (#10688)
+        if (e.name.endsWith(".css")) text = text.replace(/\/\*[\s\S]*?\*\//g, "");
         texts.push([p, text]);
       }
     }

@@ -105,13 +105,13 @@ func walkImagesIn(proto provider.Protocol, body []byte, src bool, swap func(imag
 		return body, nil
 	}
 	var turns []json.RawMessage
-	if decodeJSONView(request[turnsKey], &turns) != nil {
+	if decodePart(request[turnsKey], &turns, shareRaw) != nil {
 		return body, nil
 	}
 	changed := false
 	for i, raw := range turns {
 		var turn map[string]json.RawMessage
-		if decodeJSONView(raw, &turn) != nil {
+		if decodePart(raw, &turn, shareRaw) != nil {
 			continue
 		}
 		key := contentKey
@@ -119,7 +119,7 @@ func walkImagesIn(proto provider.Protocol, body []byte, src bool, swap func(imag
 		var kind string
 		if proto == provider.Responses {
 			decodeJSON(turn["type"], &kind)
-			if kind == "function_call_output" {
+			if kind == "function_call_output" || kind == "custom_tool_call_output" {
 				key, tool = "output", true
 			}
 		}
@@ -145,29 +145,30 @@ func walkImagesIn(proto provider.Protocol, body []byte, src bool, swap func(imag
 	return json.Marshal(request)
 }
 
+// imageWordIn says body names proto's image block type as written; true
+// for a protocol with no such word.
+func imageWordIn(proto provider.Protocol, body []byte) bool {
+	switch proto {
+	case provider.Anthropic:
+		return bytes.Contains(body, []byte(`"image"`))
+	case provider.Chat:
+		return bytes.Contains(body, []byte(`"image_url"`))
+	case provider.Responses:
+		return bytes.Contains(body, []byte(`"input_image"`))
+	case provider.Gemini:
+		return bytes.Contains(body, []byte(`"inlineData"`)) || bytes.Contains(body, []byte(`"fileData"`))
+	}
+	return true
+}
+
 // anyImageTurn is whether body may hold a block walkImages gives to swap:
 // it is a JSON object whose turnsKey is a list anyImageBlock says yes to,
 // read in place. A key given twice is looked at each time.
 func anyImageTurn(proto provider.Protocol, body []byte, turnsKey, contentKey string) bool {
-	if bytes.Index(body, []byte(`\u`)) < 0 {
-		switch proto {
-		case provider.Anthropic:
-			if !bytes.Contains(body, []byte(`"image"`)) {
-				return false
-			}
-		case provider.Chat:
-			if !bytes.Contains(body, []byte(`"image_url"`)) {
-				return false
-			}
-		case provider.Responses:
-			if !bytes.Contains(body, []byte(`"input_image"`)) {
-				return false
-			}
-		case provider.Gemini:
-			if !bytes.Contains(body, []byte(`"inlineData"`)) && !bytes.Contains(body, []byte(`"fileData"`)) {
-				return false
-			}
-		}
+	// The word as written settles it at once; only a body without it pays
+	// for the scan that tells whether an escape could spell it.
+	if !imageWordIn(proto, body) && !mayEscapeASCII(body) {
+		return false
 	}
 	if !jsonValid(body) {
 		return false
@@ -272,16 +273,17 @@ func anyImageIn(proto provider.Protocol, blocks []byte) bool {
 }
 
 // swapImageBlocks swaps the images among a turn's blocks, and those in an
-// Anthropic tool_result's, which are a tool's.
+// Anthropic tool_result's, which are a tool's. raw is a value a decode
+// gave, read as valid (decodePart).
 func swapImageBlocks(proto provider.Protocol, raw json.RawMessage, last, tool, src bool, swap func(imageAt) (json.RawMessage, error)) (json.RawMessage, bool, error) {
 	var blocks []json.RawMessage
-	if decodeJSONView(raw, &blocks) != nil {
+	if decodePart(raw, &blocks, shareRaw) != nil {
 		return raw, false, nil
 	}
 	swapped := false
 	for i, rawBlock := range blocks {
 		var block map[string]json.RawMessage
-		if decodeJSONView(rawBlock, &block) != nil {
+		if decodePart(rawBlock, &block, shareRaw) != nil {
 			continue
 		}
 		var kind string
@@ -301,7 +303,7 @@ func swapImageBlocks(proto provider.Protocol, raw json.RawMessage, last, tool, s
 		// Gemini's function response holds a tool's images in its own parts
 		if proto == provider.Gemini && len(block["functionResponse"]) > 0 {
 			var fr map[string]json.RawMessage
-			if decodeJSONView(block["functionResponse"], &fr) == nil && len(fr["parts"]) > 0 {
+			if decodePart(block["functionResponse"], &fr, shareRaw) == nil && len(fr["parts"]) > 0 {
 				content, nested, err := swapImageBlocks(proto, fr["parts"], last, true, src, swap)
 				if err != nil {
 					return raw, false, err
@@ -334,7 +336,8 @@ func swapImageBlocks(proto provider.Protocol, raw json.RawMessage, last, tool, s
 }
 
 // imageSrc is whether a block is an image, and the image as a URL when it
-// can be read from the block and src is set.
+// can be read from the block and src is set. block is a decode's, so its
+// values are read as valid (decodePart).
 func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMessage, src bool) (string, bool) {
 	switch proto {
 	case provider.Chat:
@@ -345,11 +348,11 @@ func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMes
 			return "", true
 		}
 		var url string
-		if decodeJSON(block["image_url"], &url) != nil {
+		if decodePart(block["image_url"], &url, copyAll) != nil {
 			var obj struct {
 				URL string `json:"url"`
 			}
-			decodeJSON(block["image_url"], &obj)
+			decodePart(block["image_url"], &obj, copyAll)
 			url = obj.URL
 		}
 		return url, true
@@ -361,7 +364,7 @@ func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMes
 			return "", true
 		}
 		var url string
-		decodeJSON(block["image_url"], &url)
+		decodePart(block["image_url"], &url, copyAll)
 		return url, true
 	case provider.Anthropic:
 		if kind != "image" {
@@ -376,7 +379,7 @@ func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMes
 			Data      string `json:"data"`
 			URL       string `json:"url"`
 		}
-		decodeJSON(block["source"], &source)
+		decodePart(block["source"], &source, copyAll)
 		switch {
 		case source.Type == "base64" && source.Data != "":
 			return "data:" + source.MediaType + ";base64," + source.Data, true
@@ -391,7 +394,7 @@ func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMes
 			var data struct {
 				MimeType string `json:"mimeType"`
 			}
-			decodeJSON(block["inlineData"], &data)
+			decodePart(block["inlineData"], &data, copyAll)
 			if strings.HasPrefix(data.MimeType, "image/") {
 				return "", true
 			}
@@ -400,7 +403,7 @@ func imageSrc(proto provider.Protocol, kind string, block map[string]json.RawMes
 				MimeType string `json:"mimeType"`
 				Data     string `json:"data"`
 			}
-			decodeJSON(block["inlineData"], &data)
+			decodePart(block["inlineData"], &data, copyAll)
 			if strings.HasPrefix(data.MimeType, "image/") {
 				return "data:" + data.MimeType + ";base64," + data.Data, true
 			}

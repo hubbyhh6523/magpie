@@ -4,8 +4,9 @@
 // pmAuto: an installed plugin's own Automatic updates switch, the last of
 // its page's facts (@ApocalypseYun on X: 插件能不能允许用户来设置是否自动
 // 更新呢？). Off by default for anyone else's, on for the magpie
-// community's; what the user picks is kept in plugins.json (autoUpdate)
-// and the hourly look follows it (plugin.AutoUpdates). A plugin a
+// community's; what the user picks is kept in plugins.json (autoUpdate),
+// shown as it is (autoWanted) on a plugin turned off too, and the hourly
+// look follows it (plugin.AutoUpdates) while the plugin is on. A plugin a
 // subscription was moved onto still gets the version that subscription
 // needs while it is off (the mover's min). A folder has no versions, and
 // one pinned to a version stays at it: no switch. Then its Last checked
@@ -24,10 +25,14 @@
     fact(t("Automatic updates"), box);
     const after = async () => (await refresh(), entryOf(pkg));
     const draw = (e) => {
-      const on = !!e.auto;
+      // the user's choice, else magpie's default, whether or not the
+      // plugin is on: auto is false while it is off, so a switch drawn
+      // from it came back off after every click (jjiabdhhdhjiann on X:
+      // 不能启用自动更新). Off, it still doesn't update until it is on.
+      const on = !!(e.autoWanted ?? e.auto);
       const sw = libSwitch("pm-auto", on, t("Automatic updates"));
       const moved = (e.moved || []).map((id) => SUBS.find((x) => x.agent === id)?.name || id);
-      sw.title = on ? t("Updates by itself within the hour") : moved.length ? t("Waits for you to update it. {names} still gets the version it needs", { names: moved.join(t(", ")) }) : t("Waits for you to update it");
+      sw.title = on && e.off ? t("Off for now: updates by itself within the hour once it is switched on") : on ? t("Updates by itself within the hour") : moved.length ? t("Waits for you to update it. {names} still gets the version it needs", { names: moved.join(t(", ")) }) : t("Waits for you to update it");
       sw.onclick = async (ev) => {
         ev.stopPropagation();
         sw.disabled = true;
@@ -93,6 +98,28 @@
     };
     draw();
     return draw;
+  };
+
+  // why npm said nothing of a plugin, in the page's words; a git one's
+  // repository, in its own (plugins.js's whyText, with its isGit)
+  window.pmWhy = (c, isGit) => {
+    if (isGit(c.spec || "")) return t("Couldn't ask {repo} for its newest commit: {error}", { repo: c.spec, error: c.limited ? limitedText(c.limited) : c.error || "" });
+    switch (c.why) {
+      case "offline": return t("npm couldn't be reached — check your connection or proxy");
+      case "limited": return t("npm is turning requests away for now (too many); try again in a few minutes");
+      case "missing": return t("npm doesn't have it");
+      default: return t("npm answered with an error: {error}", { error: c.error || "" });
+    }
+  };
+  // GitHub's rate limit used up, in the page's words as the library's
+  // skill check says it: when it lifts, and how a token raises it (#1942)
+  const limitedText = (l) => {
+    const d = l.until ? new Date(l.until) : null;
+    const time = d && !isNaN(d) ? d.toLocaleTimeString(intlLang(), { hour: "2-digit", minute: "2-digit" }) : "";
+    if (l.token) return time ? t("GitHub's rate limit for your GitHub token is used up until {time}", { time })
+      : t("GitHub's rate limit for your GitHub token is used up for now");
+    return time ? t("GitHub allows 60 requests an hour without a token, used up until {time}. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.", { time })
+      : t("GitHub allows 60 requests an hour without a token, used up for now. Add a GitHub token in Settings › Network and sharing to raise it to 5,000.");
   };
 
   // one plugin's Check, in the status line: its update, that it is pinned

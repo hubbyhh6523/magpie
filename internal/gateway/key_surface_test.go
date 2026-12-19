@@ -24,6 +24,10 @@ var keySurfaceNeither = []string{
 	"GET /v1/magpie/usage", "GET /v1/magpie/usage/requests", "POST /v1/magpie/usage/requests",
 	"GET /v1/magpie/limit", "GET /v1/magpie/concurrency", "GET /v1/magpie/library",
 	"GET " + SkillsArchivePath, "GET " + SkillsPullPath,
+	// another computer's magpie telling its agents and their models: it
+	// uses no model and is told nothing back (agent_reports.go)
+	"POST " + provider.RemoteAgentReportPath,
+	// a release's file for another magpie's update (update_files.go)
 	// pages and files answered without a key, joins and proofs
 	"GET " + KeyPagePath, "GET " + keyPageData, "GET " + ChatPagePath, "GET " + ChatPagePath + "/{path...}",
 	"GET " + JoinPagePath, "GET " + joinData, "POST " + joinData, "GET " + CAPath,
@@ -32,6 +36,12 @@ var keySurfaceNeither = []string{
 	"GET " + ClaudeRunsPath, "GET " + HeapPath, "GET " + CPUPath, "GET " + GoroutinesPath, AdminPath, "POST " + KeysPath, "GET " + KeysPath, "DELETE " + KeysPath + "/{id}", "POST " + OIDCKeysPath,
 	// Try now from a magpie window beside this one (unrestAsked)
 	"POST " + UnrestPath,
+	// Reconnect from a magpie window beside this one (mcpReconnectAsked)
+	"POST " + MCPReconnectPath,
+	// a reading's word told by a magpie beside this one, which lets a
+	// rest go as a lifted one does (toldAsked)
+	"GET " + ToldPath,
+	"POST " + ToldPath,
 	// the Claude bridge's own helper, by a token of its own, not a key
 	"POST " + claudeMCPPath + "{token}",
 	// artifacts' pages and the Magpie Browser extension

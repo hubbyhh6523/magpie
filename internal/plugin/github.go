@@ -9,7 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +32,11 @@ type Tagged struct {
 	Owner       string `json:"owner"` // its owner's login
 	OwnerAvatar string `json:"ownerAvatar,omitempty"`
 	Description string `json:"description,omitempty"`
-	Stars       int    `json:"stars"`
+	// Homepage is the Website its author set on the repository: the
+	// page's Homepage link, as npm's homepage is most often the
+	// repository's README again
+	Homepage string `json:"homepage,omitempty"`
+	Stars    int    `json:"stars"`
 	// License is its SPDX id as GitHub reads its LICENSE file, else as
 	// its package.json says (PkgLicense): a LICENSE GitHub can't match to
 	// one (NOASSERTION: MIT's text with a line of credit added) or none at
@@ -45,7 +49,7 @@ type Tagged struct {
 	// it as, its version, and whether it is gateway middleware or an agent
 	Package string `json:"package,omitempty"`
 	Version string `json:"version,omitempty"`
-	Kind    string `json:"kind,omitempty"` // "agent" when it adds an agent (a module of its own too or not); "middleware", "page" or "hooks" when that is all it is
+	Kind    string `json:"kind,omitempty"` // "agent" when it adds an agent (a module of its own too or not); "middleware", "page", "hooks" or "privacy" when that is all it is
 	// its package.json's magpie.icon, as an installed plugin gives its
 	// provider one: an https URL or a data:image URI, as it is written
 	Icon string `json:"icon,omitempty"`
@@ -57,6 +61,41 @@ type Tagged struct {
 	Summary map[string]string `json:"summary,omitempty"`
 }
 
+// webPage is a repository's Website as a link the page may open: an
+// http(s) URL, or a bare host GitHub took as written ("gray.ai"); ""
+// for anything else.
+func webPage(said string) string {
+	s := strings.TrimSpace(said)
+	if s == "" || strings.ContainsAny(s, " \t\n<>\"") {
+		return ""
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" || !strings.Contains(u.Hostname(), ".") {
+		return ""
+	}
+	return u.String()
+}
+
+// ownSite is a repository's Website when it is a page of its own: none
+// when it is the repository again (its README) or the npm page of what
+// Install adds, which the page links already. Many authors set one of
+// those (github.com/<repo>#readme, npmjs.com/package/<name>).
+func ownSite(t Tagged) string {
+	bare := func(u string) string {
+		if i := strings.IndexAny(u, "#?"); i >= 0 {
+			u = u[:i]
+		}
+		return strings.ToLower(strings.TrimRight(u, "/"))
+	}
+	if h := bare(t.Homepage); h == bare(t.URL) || h == bare("https://www.npmjs.com/package/"+t.Spec) {
+		return ""
+	}
+	return t.Homepage
+}
+
 // Where GitHub is asked, moved by tests.
 var (
 	githubAPI = "https://api.github.com"
@@ -65,10 +104,11 @@ var (
 
 // taggedTTL is how long what GitHub said stands: short, so a repository
 // tagged a moment ago shows within minutes (lee04052822 on X tagged theirs
-// and, asked six hours apart, didn't see it). A search is one request of
-// the ten a minute; what each repository's package.json and npm said is
-// kept while its last push stays the same (but see rawFresh), so asking
-// again costs no more.
+// and, asked six hours apart, didn't see it). A search is a page for
+// each hundred tagged, of the ten a minute GitHub lets through without a
+// token (github_search.go: 13 for 12-19's 1053); what each repository's
+// package.json and npm said is kept while its last push stays the same
+// (but see rawFresh), so asking again costs no more.
 const taggedTTL = 10 * time.Minute
 
 // taggedSearch bounds each page of GitHub's search: from mainland China
@@ -190,14 +230,16 @@ func TaggedRepos(ctx context.Context) ([]Tagged, error) {
 	if last == nil {
 		last, saved = taggedOnDisk(), true
 	}
-	if l, whole, missing, err := askListOrGitHub(ctx, last); err == nil {
+	if l, whole, why, err := askListOrGitHub(ctx, last); err == nil {
 		at := time.Now()
-		if !whole {
+		var part *taggedPartial
+		switch {
+		// a slice of the search didn't answer: asked again in a minute,
+		// as a search that didn't answer at all is
+		case errors.As(why, &part):
+			at = time.Now().Add(-taggedTTL + time.Minute)
+		case !whole:
 			at = time.Now().Add(-taggedTTL + taggedRetry)
-		}
-		var why error
-		if missing != nil {
-			why = missing
 		}
 		wrote := false
 		if b, err := json.Marshal(l); err == nil {
@@ -291,57 +333,17 @@ func TaggedStanding() (l []Tagged, fresh bool, err error) {
 // askTagged asks GitHub's search, and reads each repository it names
 // that wasn't read at its last push, or was read less than rawFresh after
 // it. whole is false when a repository was left out for want of an answer
-// in taggedWait: it is then as last had it, if it had it, and missing
-// counts those last didn't have.
-func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, missing *TaggedMissing, err error) {
-	type item struct {
-		FullName      string    `json:"full_name"`
-		HTMLURL       string    `json:"html_url"`
-		Description   string    `json:"description"`
-		Stars         int       `json:"stargazers_count"`
-		DefaultBranch string    `json:"default_branch"`
-		Pushed        time.Time `json:"pushed_at"`
-		Archived      bool      `json:"archived"`
-		Fork          bool      `json:"fork"`
-		Owner         struct {
-			Login     string `json:"login"`
-			AvatarURL string `json:"avatar_url"`
-		} `json:"owner"`
-		License *struct {
-			SPDX string `json:"spdx_id"`
-		} `json:"license"`
+// in taggedWait: it is then as last had it, if it had it, and why is a
+// *TaggedMissing counting those last didn't have. A slice of the search
+// that didn't answer (searchTagged) leaves whole false too, every
+// repository last had and the search didn't name kept as it was, and why
+// a *taggedPartial.
+func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, why error, err error) {
+	items, partial, err := searchTagged(ctx)
+	if err != nil {
+		return nil, false, nil, err
 	}
-	var r struct{ Items []item }
-	// every page, not the first: one page left out every repository past
-	// it. GitHub's search answers at most 1000 results.
-	listed := map[string]bool{}
-	for page := 1; page*taggedPage <= 1000; page++ {
-		v := url.Values{"q": {"topic:" + Topic + " archived:false fork:false"}, "sort": {"stars"}, "order": {"desc"},
-			"per_page": {strconv.Itoa(taggedPage)}, "page": {strconv.Itoa(page)}}
-		sc, cancel := context.WithTimeout(ctx, taggedSearch)
-		b, err := fetchJSON(sc, githubAPI+"/search/repositories?"+v.Encode(), 4<<20)
-		cancel()
-		if err != nil {
-			return nil, false, nil, err
-		}
-		var p struct {
-			Total int    `json:"total_count"`
-			Items []item `json:"items"`
-		}
-		if err := json.Unmarshal(b, &p); err != nil {
-			return nil, false, nil, err
-		}
-		for _, it := range p.Items {
-			// a repository starred between two pages can show on both
-			if k := strings.ToLower(it.FullName); !listed[k] {
-				listed[k] = true
-				r.Items = append(r.Items, it)
-			}
-		}
-		if len(p.Items) < taggedPage || page*taggedPage >= p.Total {
-			break
-		}
-	}
+	r := struct{ Items []searchItem }{items}
 	c, cancel := context.WithTimeout(ctx, taggedWait)
 	defer cancel()
 	before := map[string]Tagged{}
@@ -350,15 +352,15 @@ func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, miss
 	}
 	// what the search says now, over what is kept of a repository
 	fresh := func(r, t Tagged) Tagged {
-		r.URL, r.Owner, r.OwnerAvatar, r.Description, r.Stars, r.License, r.Pushed = t.URL, t.Owner, t.OwnerAvatar, t.Description, t.Stars, t.License, t.Pushed
+		r.URL, r.Owner, r.OwnerAvatar, r.Description, r.Homepage, r.Stars, r.License, r.Pushed = t.URL, t.Owner, t.OwnerAvatar, t.Description, t.Homepage, t.Stars, t.License, t.Pushed
 		if r.License == "" {
 			r.License = r.PkgLicense
 		}
 		return r
 	}
-	var mu sync.Mutex // out, keep, done, why; late once the page stops waiting
+	var mu sync.Mutex // out, keep, done, readWhy; late once the page stops waiting
 	late := false
-	var why error // a read GitHub or npm didn't answer, the last one
+	var readWhy error // a read GitHub or npm didn't answer, the last one
 	out := make([]Tagged, len(r.Items))
 	keep := make([]bool, len(r.Items))
 	done := make([]bool, len(r.Items))
@@ -376,7 +378,7 @@ func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, miss
 		}
 		t := Tagged{
 			Spec: "github:" + it.FullName, Repo: it.FullName, URL: it.HTMLURL, Owner: it.Owner.Login, OwnerAvatar: it.Owner.AvatarURL,
-			Description: it.Description, Stars: it.Stars, Pushed: it.Pushed,
+			Description: it.Description, Homepage: webPage(it.Homepage), Stars: it.Stars, Pushed: it.Pushed,
 		}
 		if it.License != nil && it.License.SPDX != "NOASSERTION" {
 			t.License = it.License.SPDX
@@ -422,7 +424,7 @@ func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, miss
 				// a package.json GitHub didn't answer for: not known
 				done[i] = ok || read
 				if !done[i] && rerr != nil {
-					why = rerr
+					readWhy = rerr
 				}
 			}
 			mu.Unlock()
@@ -437,15 +439,19 @@ func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, miss
 	mu.Lock()
 	late = true
 	mu.Unlock()
-	// a repository pushed to again, or no longer tagged, is forgotten
-	readMu.Lock()
-	for k := range readRepo {
-		if !seen[k] {
-			delete(readRepo, k)
-			delete(readSoon, k)
+	// a repository pushed to again, or no longer tagged, is forgotten:
+	// when the search answered whole, as one in a slice that didn't
+	// answer isn't known to be either
+	if partial == nil {
+		readMu.Lock()
+		for k := range readRepo {
+			if !seen[k] {
+				delete(readRepo, k)
+				delete(readSoon, k)
+			}
 		}
+		readMu.Unlock()
 	}
-	readMu.Unlock()
 	l, whole = []Tagged{}, true
 	gone := 0
 	for i := range out {
@@ -461,16 +467,35 @@ func askTagged(ctx context.Context, last []Tagged) (l []Tagged, whole bool, miss
 			}
 		}
 	}
+	for i := range l {
+		l[i].Homepage = ownSite(l[i])
+	}
 	if gone > 0 {
 		mu.Lock()
-		w := why
+		w := readWhy
 		mu.Unlock()
 		if w == nil {
 			w = fmt.Errorf("%w in %s", ErrNoAnswer, taggedWait)
 		}
-		missing = &TaggedMissing{Missing: gone, Why: w}
+		why = &TaggedMissing{Missing: gone, Why: w}
 	}
-	return l, whole, missing, nil
+	// a slice of the search didn't answer: what last had that the search
+	// didn't name may be in it, so it stays as it was, never dropped for
+	// a search that couldn't say
+	if partial != nil {
+		named := map[string]bool{}
+		for _, it := range r.Items {
+			named[strings.ToLower(it.FullName)] = true
+		}
+		for _, t := range last {
+			if !named[strings.ToLower(t.Repo)] {
+				l = append(l, t)
+			}
+		}
+		sort.SliceStable(l, func(i, j int) bool { return l[i].Stars > l[j].Stars })
+		whole, why = false, partial
+	}
+	return l, whole, why, nil
 }
 
 // keyword is whether npm's keywords (a list of strings, anything else
@@ -501,27 +526,20 @@ func readTagged(pc context.Context, t Tagged, branch string) (Tagged, bool, bool
 		return t, false, false, err
 	}
 	var pj struct {
-		Name    string          `json:"name"`
-		Version string          `json:"version"`
-		Main    string          `json:"main"`
-		Exports json.RawMessage `json:"exports"`
-		License any             `json:"license"`
-		// npm's keywords, any shape: a list that isn't one names none
-		Keywords any `json:"keywords"`
-		Magpie   struct {
-			Middleware string `json:"middleware"`
-			Agent      string `json:"agent"`
-			Hooks      string `json:"hooks"`
-			Icon       string `json:"icon"`
-			Name       string `json:"name"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+		License any    `json:"license"`
+		Magpie  struct {
+			Icon string `json:"icon"`
+			Name string `json:"name"`
 			// a map of language to sentence, anything else read as none
 			Summary json.RawMessage `json:"summary"`
-			Page    struct {
-				File string `json:"file"`
-			} `json:"page"`
 		} `json:"magpie"`
 	}
-	if json.Unmarshal(pb, &pj) != nil || !pkgName.MatchString(pj.Name) {
+	// what kind of plugin it is, read as npm's copy of a version is
+	// (manifestKind): a package.json either doesn't read is not kept
+	var mk manifestKind
+	if json.Unmarshal(pb, &pj) != nil || json.Unmarshal(pb, &mk) != nil || !pkgName.MatchString(pj.Name) {
 		return t, false, true, nil
 	}
 	t.Package, t.Version = pj.Name, pj.Version
@@ -539,29 +557,8 @@ func readTagged(pc context.Context, t Tagged, branch string) (Tagged, bool, bool
 	// and what it says of itself, shown on its card as its own words
 	// rather than the community's (#3608)
 	t.Name, t.Summary = ownName(pj.Magpie.Name), ownSummary(pj.Magpie.Summary)
-	// runs is whether Bun loads a module of its own (main, exports)
-	runs := pj.Main != "" || len(pj.Exports) > 0
-	switch {
-	case !runs && strings.TrimSpace(pj.Magpie.Middleware) != "":
-		t.Kind = "middleware"
-	// a package that adds an agent is an agent plugin, its Bun module
-	// (main) only what keeps the agent working, not a provider
-	// (plugins#737)
-	case strings.TrimSpace(pj.Magpie.Agent) != "":
-		t.Kind = "agent"
-	// a page with a module of its own (the local service its page
-	// talks to, magpie.page.service) is a page when it says so in its
-	// keywords, as every page in the plugins repository does; a
-	// provider or middleware with a page of settings beside it says
-	// "magpie-page" nowhere and stays what it is (plugins#1226)
-	case strings.TrimSpace(pj.Magpie.Page.File) != "" && (!runs || keyword(pj.Keywords, pageKeyword)):
-		t.Kind = "page"
-	// gateway hooks alone (magpie.hooks) need no entry of their
-	// own, as the host loads them: the hooks file is the one to
-	// find (#3821)
-	case !runs && strings.TrimSpace(pj.Magpie.Hooks) != "":
-		t.Kind = "hooks"
-	}
+	runs := mk.runs()
+	t.Kind = mk.kind()
 	// published to npm from this repository: npm's copy is the one
 	// built to be installed (a repository often leaves its dist out,
 	// built only to publish), so it is installed from npm
@@ -586,7 +583,7 @@ func readTagged(pc context.Context, t Tagged, branch string) (Tagged, bool, bool
 			if s := ownSummary(l.Magpie.Summary); s != nil {
 				t.Summary = s
 			}
-			npmNames = l.Main != "" || len(l.Exports) > 0
+			npmNames = hasHostEntry(l.Main, l.Exports)
 		}
 	}
 	// installed from the repository, the file it loads must be in
@@ -600,20 +597,22 @@ func readTagged(pc context.Context, t Tagged, branch string) (Tagged, bool, bool
 	if IsGit(t.Spec) || !npmNames {
 		// a package with a module of its own loads that module, an
 		// agent plugin's too; else the one file it declares
-		entry := pkgEntry(pj.Exports, pj.Main)
+		entry := pkgEntry(mk.Exports, mk.Main)
 		if !IsGit(t.Spec) {
 			entry = pkgEntry(nil, "")
 		}
 		if !runs {
 			switch t.Kind {
 			case "middleware":
-				entry = pj.Magpie.Middleware
+				entry = mk.Magpie.Middleware
 			case "agent":
-				entry = pj.Magpie.Agent
+				entry = mk.Magpie.Agent
 			case "page":
-				entry = pj.Magpie.Page.File
+				entry = mk.Magpie.Page.File
 			case "hooks":
-				entry = pj.Magpie.Hooks
+				entry = mk.Magpie.Hooks
+			case "privacy":
+				entry = ""
 			}
 		}
 		if path.Ext(entry) != "" {
@@ -699,7 +698,7 @@ func githubRepo(spec string) string {
 // askListOrGitHub is the list the community repo's workflow built (see
 // catalog.go) when it can be had, else GitHub's own answer, as askTagged
 // gives it. GitHub's error is the one reported when neither answers.
-func askListOrGitHub(ctx context.Context, last []Tagged) ([]Tagged, bool, *TaggedMissing, error) {
+func askListOrGitHub(ctx context.Context, last []Tagged) ([]Tagged, bool, error, error) {
 	if l, err := askCatalog(ctx); err == nil {
 		return l, true, nil, nil
 	}

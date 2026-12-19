@@ -22,24 +22,24 @@ import (
 // field of Provider that is in neither it nor the fields that sync.
 var settingFields = []string{
 	// models
-	"ListOff", "Models", "NoModels", "BestInFamily", "FreeOnly", "PickedFrom", "Delisted", "DelistedAt",
+	"ListOff", "Models", "Match", "NoModels", "BestInFamily", "FreeOnly", "PickedFrom", "Delisted", "DelistedAt",
 	"RefreshEvery", "AutoInclude", "Unlisted", "HiddenDrawers", "HiddenVideomakers", "HiddenAPIModels", "Contexts", "Family",
-	"AccountModels", "AccountModelsAll", "AccountModelsSeen",
+	"AccountModels", "AccountModelsAll", "AccountModelsSeen", "AccountAdded",
 	// on or off
-	"Off",
+	"Off", "OffUntil",
 	// routing
 	"Fallback", "Routing", "Sink", "UseFirst", "NoStandIn", "Affinity", "AgentAccounts",
 	// limits and rests
-	"MaxConcurrency", "MaxAccounts", "AccountConcurrency", "AccountWeights", "QueueLimit", "QueueWait",
-	"FirstToken", "MaxRPM", "MaxSessions", "MaxImages", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff",
-	"AccountCaps", "AccountWindowCaps", "AccountWindowAmounts", "CapStop", "CapCareful", "KeySpendCaps",
+	"MaxConcurrency", "MaxAccounts", "AccountConcurrency", "AccountWeights", "QueueLimit", "QueueWait", "NoQueue",
+	"FirstToken", "MaxRPM", "MaxSessions", "MaxImages", "ImageSide", "QuotaRest", "QuotaResetAt", "RestCap", "LimitRestOff", "LimitRestCap", "RetryInPlaceOff", "RetryCount", "RetryCodes", "PassCodes",
+	"AccountCaps", "AccountCapsPermille", "AccountWindowCaps", "AccountWindowCapsPermille", "AccountWindowAmounts", "CapStop", "CapCareful", "KeySpendCaps",
 	"Budgets",
 	// prices and balances
 	"PriceRate", "CountFree", "Billing", "RateWindows", "KeyOwnBalances", "KeyPriceRates", "TopUpRate",
 	"RateReadHours", "KeyRateFactors", "EndpointPriceRates", "BalanceURL", "BalancePath", "BalanceMethod", "QuotaGroups", "NoBalanceProbe", "BalanceToken",
 	"KeyBalanceAuth",
 	// requests
-	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff", "Flex",
+	"Headers", "ExtraBody", "ReplyHeaders", "PassHeaders", "Searches", "CodexAsSent", "ImageFilesOff", "NativeFetch", "Flex",
 	"UpstreamProviders", "PromptAsWritten", "AdditionalTools", "AdditionalToolsOff", "PassErrors", "StreamOff", "Patience",
 	"Socket", "NativeCompaction", "MagpieUserAgent", "PinUpstream", "Unredacted",
 	// the connection

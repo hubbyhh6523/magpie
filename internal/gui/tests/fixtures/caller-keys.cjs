@@ -23,6 +23,9 @@ function fixture(lang, theme, events, options = {}) {
   let serial = 0;
   let lan = !!options.lan;
   let accountGroups = structuredClone(options.accountGroups || []);
+  // the Gateway page's Hide usage, as settings.json keeps it
+  // (gateway-key-usage); options.refuseUsage: it can't be saved
+  let usageHidden = !!options.usageHidden;
   let lanKeyID = "", rotations = 0, lanSecret = "";
   const secrets = new Map([["laptop", "fixture-laptop"], ["server", "fixture-server"], ["work", "fixture-work"]]);
   // options.lanURLs is the test's own list, so it can take the network away
@@ -46,7 +49,7 @@ function fixture(lang, theme, events, options = {}) {
     ...(container().containerHost ? { lanContainerHost: container().containerHost } : {}),
     ...(lan && options.lazyCat ? { lanLazyCat: options.lazyCat, ...(options.lazyCatBox ? { lanLazyCatBox: true } : {}) } : {}), fx: { rate: 7.2, at: new Date().toISOString() },
     ...(options.publicURL ? { gateway: "http://127.0.0.1:3999", ...publicURL() } : {}),
-    // options.settings: more of settings.json, as Settings › Privacy's masking
+    // options.settings: more of settings.json, as Settings › Privacy & Security's masking
     ...(options.settings || {}) });
   const rows = [
     { callerKeyId: "laptop", callerKeyName: "Laptop", in: 100, out: 10, cost: 0.1 },
@@ -114,7 +117,14 @@ function fixture(lang, theme, events, options = {}) {
     }
     // options.keysError: the list can't be read
     if (url.pathname === "/api/caller-keys" && options.keysError) return route.fulfill({ status: 500, json: { error: options.keysError } });
-    if (url.pathname === "/api/caller-keys") return json({ keys, accountGroups });
+    if (url.pathname === "/api/caller-keys") return json({ keys, accountGroups, usageHidden });
+    if (url.pathname === "/api/settings/gateway-key-usage") {
+      const body = req.postDataJSON();
+      events.push({ action: "gateway-key-usage", body });
+      if (options.refuseUsage) return route.fulfill({ status: 500, json: { error: options.refuseUsage } });
+      usageHidden = !!body.hidden;
+      return json({ usageHidden });
+    }
     // options.accountGroups: named sets of accounts a key's list names as
     // "@<id>" or "!@<id>" (LeiWang_2000 on X), saved and removed as
     // access.SaveAccountGroup and RemoveAccountGroup do
@@ -203,6 +213,7 @@ function fixture(lang, theme, events, options = {}) {
       if (action === "on-key" || action === "off-key") k.off = action === "off-key";
       if (action === "admin-key") k.admin = body.admin || undefined;
       if (action === "memory-key") k.memory = body.memory || undefined;
+      if (action === "library-key") k.library = body.library || undefined;
       if (action === "limit-key") {
         // what a key has used is the fixture's; a new limit starts unused
         const usedOf = (l) => {
@@ -252,6 +263,8 @@ function fixture(lang, theme, events, options = {}) {
       if (action === "concurrency-key") {
         if (!Number.isInteger(body.maxConcurrency) || body.maxConcurrency < 0 || body.maxConcurrency > 1000) return route.fulfill({ status: 400, json: { error: "Concurrency: a whole number from 0 to 1000" } });
         k.maxConcurrency = body.maxConcurrency || undefined;
+        // noQueue beside it, kept when left out
+        if (typeof body.noQueue === "boolean") k.noQueue = body.noQueue || undefined;
       }
       if (action === "sessions-key") {
         if (!Number.isInteger(body.maxSessions) || body.maxSessions < 0 || body.maxSessions > 1000) return route.fulfill({ status: 400, json: { error: "Sessions at once: a whole number from 0 to 1000" } });

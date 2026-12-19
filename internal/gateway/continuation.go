@@ -18,6 +18,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -208,38 +209,86 @@ func saysItsEnd(p provider.Provider, proto provider.Protocol, model string) bool
 // last chunk counted the usage and whether it made calls. A reply asked
 // whole is read through it too, for whether it said anything (said), and
 // a stream for whether it carried anything at all (void).
-type chatTail struct{ usage, calls, text, thought bool }
+type chatTail struct {
+	usage, hasUsage, calls, text, thought bool
+	// chunk and choice are where see decodes each chunk and each of its
+	// choices: one of each for the stream, not one on the heap a chunk
+	chunk  chatTailChunk
+	choice chatTailChoice
+}
+
+// chatTailChunk is a Chat chunk as see reads it. Its choices are read one
+// at a time into chatTail.choice: decoded as a slice, each chunk's
+// choices took an array of their own, one allocation for every chunk of
+// every Chat reply.
+type chatTailChunk struct {
+	Choices json.RawMessage `json:"choices"`
+	Usage   *cUsage         `json:"usage"`
+}
+
+type chatTailChoice struct {
+	Delta struct {
+		Content          string            `json:"content"`
+		Refusal          string            `json:"refusal"`
+		ToolCalls        []json.RawMessage `json:"tool_calls"`
+		FunctionCall     json.RawMessage   `json:"function_call"`
+		ReasoningContent json.RawMessage   `json:"reasoning_content"`
+		Reasoning        json.RawMessage   `json:"reasoning"`
+		ReasoningText    json.RawMessage   `json:"reasoning_text"`
+		ReasoningDetails []json.RawMessage `json:"reasoning_details"`
+	} `json:"delta"`
+	Message struct {
+		Content          string            `json:"content"`
+		Refusal          string            `json:"refusal"`
+		ToolCalls        []json.RawMessage `json:"tool_calls"`
+		FunctionCall     json.RawMessage   `json:"function_call"`
+		ReasoningContent json.RawMessage   `json:"reasoning_content"`
+		Reasoning        json.RawMessage   `json:"reasoning"`
+		ReasoningText    json.RawMessage   `json:"reasoning_text"`
+		ReasoningDetails []json.RawMessage `json:"reasoning_details"`
+	} `json:"message"`
+}
 
 func (t *chatTail) see(data []byte) {
-	var v struct {
-		Choices []struct {
-			Delta struct {
-				Content          string            `json:"content"`
-				Refusal          string            `json:"refusal"`
-				ToolCalls        []json.RawMessage `json:"tool_calls"`
-				FunctionCall     json.RawMessage   `json:"function_call"`
-				ReasoningContent json.RawMessage   `json:"reasoning_content"`
-				Reasoning        json.RawMessage   `json:"reasoning"`
-				ReasoningText    json.RawMessage   `json:"reasoning_text"`
-				ReasoningDetails []json.RawMessage `json:"reasoning_details"`
-			} `json:"delta"`
-			Message struct {
-				Content   string            `json:"content"`
-				ToolCalls []json.RawMessage `json:"tool_calls"`
-			} `json:"message"`
-		} `json:"choices"`
-		Usage *cUsage `json:"usage"`
-	}
-	if json.Unmarshal(data, &v) != nil {
+	v, c := &t.chunk, &t.choice
+	*v = chatTailChunk{}
+	// every chunk of every Chat reply is read here, and only whether each
+	// value is there is kept: its text is not copied (decodeJSONFacts)
+	// and nothing of it is kept past the chunk: its values are views of
+	// the stream's buffer
+	defer func() { *v, *c = chatTailChunk{}, chatTailChoice{} }()
+	if decodeJSONFacts(data, v) != nil {
 		return // [DONE], or nothing to read
 	}
-	t.usage = v.Usage != nil && (v.Usage.PromptTokens > 0 || v.Usage.CompletionTokens > 0)
-	for _, c := range v.Choices {
-		d := c.Delta
-		t.calls = t.calls || len(d.ToolCalls) > 0 || rawSays(d.FunctionCall) || len(c.Message.ToolCalls) > 0
-		t.text = t.text || d.Content != "" || d.Refusal != "" || c.Message.Content != ""
-		t.thought = t.thought || rawSays(d.ReasoningContent) || rawSays(d.Reasoning) || rawSays(d.ReasoningText) || len(d.ReasoningDetails) > 0
+	// a chunk whose choices aren't a list, or one of whose choices isn't
+	// one, tells nothing, as when the chunk was decoded whole
+	calls, text, thought := t.calls, t.text, t.thought
+	if ch := v.Choices; len(ch) > 0 && string(ch) != "null" {
+		if ch[0] != '[' {
+			return
+		}
+		ok := true
+		eachElement(ch, func(el []byte) bool {
+			*c = chatTailChoice{}
+			if decodePart(el, c, shareText) != nil {
+				ok = false
+				return false
+			}
+			d, m := &c.Delta, &c.Message
+			calls = calls || len(d.ToolCalls) > 0 || rawSays(d.FunctionCall) || len(m.ToolCalls) > 0 || rawSays(m.FunctionCall)
+			text = text || d.Content != "" || d.Refusal != "" || m.Content != "" || m.Refusal != ""
+			thought = thought ||
+				rawSays(d.ReasoningContent) || rawSays(d.Reasoning) || rawSays(d.ReasoningText) || len(d.ReasoningDetails) > 0 ||
+				rawSays(m.ReasoningContent) || rawSays(m.Reasoning) || rawSays(m.ReasoningText) || len(m.ReasoningDetails) > 0
+			return true
+		})
+		if !ok {
+			return
+		}
 	}
+	t.usage = v.Usage != nil && (v.Usage.PromptTokens > 0 || v.Usage.CompletionTokens > 0)
+	t.hasUsage = t.hasUsage || t.usage
+	t.calls, t.text, t.thought = calls, text, thought
 }
 
 // rawSays tells whether a JSON value carries something: not left out,
@@ -368,12 +417,12 @@ func chatPrefill(host, model string) string {
 // cut reply's next try asks the model to go on from there and only what
 // is new goes to the client.
 type continuation struct {
-	think, text strings.Builder // thinking and text the client has
-	tools       bool            // a tool call was begun: the reply can't go on
-	mode        string          // how the upstream goes on from a prefill (prefillHow), "" where it can't
-	resume      bool            // this try is a continuation
-	echo        string          // the text it was prefilled with: a full echo of it is dropped
-	seen        string          // what of a possible echo has come
+	think, text textRope // thinking and text the client has
+	tools       bool     // a tool call was begun: the reply can't go on
+	mode        string   // how the upstream goes on from a prefill (prefillHow), "" where it can't
+	resume      bool     // this try is a continuation
+	echo        string   // the text it was prefilled with: a full echo of it is dropped
+	seen        string   // what of a possible echo has come
 }
 
 // possible says whether the reply can go on: the upstream goes on from a
@@ -480,6 +529,7 @@ func (c *continuation) unecho(s string) string {
 // client's own protocol, as it used to.
 func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p provider.Provider, from, to provider.Protocol, request *Request, model string, zen *zenReply, u *Usage) (int, string) {
 	sw := newSSEWriter(w)
+	sw.member = memberWriterOf(r)
 	enc := encoder(from, sw, request, u)
 	free := request.Free
 	cont := &continuation{mode: prefillHow(p, to, model)}
@@ -491,6 +541,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 	var failedStatus int
 	// failedVendor: the vendor's own code for the error held (VendorCode)
 	var failedVendor string
+	// failedWait, failedResets: the wait the error held named (Wait,
+	// Resets), for the client's error to say too
+	var failedWait time.Duration
+	var failedResets time.Time
 	// errNamed: the status the last try's error event named for itself,
 	// 0 when it named none or the try failed otherwise
 	var errNamed int
@@ -565,6 +619,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				// held while the reply may yet go on; sent when it can't
 				failed, failedCode, failedStatus, cut = ev.Text, ev.Code, ev.Status, true
 				errNamed, failedVendor = ev.Status, ev.VendorCode
+				failedWait, failedResets = ev.Wait, ev.Resets
 				return
 			}
 			failed, failedCode, failedStatus = ev.Text, ev.Code, ev.Status
@@ -617,7 +672,9 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		cutBy, cutCode, cutErr := failed, failedCode, serr
 		failed, failedCode, failedStatus, cut, serr = "", "", 0, false, nil
 		errNamed, failedVendor, spent = 0, "", false
+		failedWait, failedResets = 0, time.Time{}
 		var held func() // what a textCallSee of this try holds back
+		var tail chatTail
 		req := request
 		if cont.resume {
 			req = cont.request(request)
@@ -692,11 +749,10 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 				dec := carryReasoning(decoderFor(p, actual, request.Tools), from, actual, sealerIn(r.Context(), p))
 				attemptSee := see
 				if names := textCallNames(request.Tools); names != nil {
-					t := &textCallSee{names: names, see: see}
+					t := &textCallSee{names: names, aliases: zen.textCallAliases(names), see: see}
 					attemptSee, held = t.event, t.release
 				}
-				ended := false // the upstream said its reply ended
-				var tail chatTail
+				ended := false        // the upstream said its reply ended
 				var found searchTally // the searches it ran by itself
 				// the client is kept alive while the upstream says
 				// nothing at all, its first event yet to come too: the
@@ -712,10 +768,11 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 					wmu.Lock()
 					defer wmu.Unlock()
 					heard()
-					tail.see([]byte(data))
-					found.see(actual, []byte(data))
-					st := upstreamStop([]byte(data))
-					u.add(Usage{Upstream: upstreamOf([]byte(data)), Stop: st, Tier: upstreamTier([]byte(data)), searches: found.count()})
+					b := eventBytes(data)
+					tail.see(b)
+					found.see(actual, b)
+					st := upstreamStop(b)
+					u.add(Usage{Upstream: upstreamOf(b), Stop: st, Tier: upstreamTier(b), searches: found.count()})
 					ended = ended || replyEnds(actual, data, st)
 					if err := dec(data, attemptSee); err != nil {
 						return err
@@ -795,7 +852,7 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 			if held != nil {
 				held()
 			}
-			if (empty || counts && uncounted(this) || voids && stop == "") && !said && answersNothing(stop) {
+			if (empty || counts && uncounted(this) || voids && stop == "" || chatThoughtEmpty(actual, tail.thought, tail.hasUsage, stop)) && !said && answersNothing(stop) {
 				if empties < emptyRetries(w, r.Context()) && r.Context().Err() == nil && !p.PassesErrors() {
 					// asked again here first, for the agent to have the
 					// answer rather than the error: Gemini on a long
@@ -900,7 +957,16 @@ func (s *Server) streamTranslated(w http.ResponseWriter, r *http.Request, p prov
 		noteSaidStatus(w, errNamed)
 	}
 	if !errSent {
-		enc.event(Event{Kind: KError, Text: failed, Code: failedCode, Status: errNamed, VendorCode: failedVendor})
+		enc.event(Event{Kind: KError, Text: failed, Code: failedCode, Status: errNamed, VendorCode: failedVendor, Wait: failedWait, Resets: failedResets})
+	}
+	if sw.answered != 0 {
+		// a Gemini client answered the error's status, nothing of the
+		// stream begun (geminiEncoder): booked by the error object it
+		// was told, as the same error said in the stream was (the
+		// holdWriter's frame, call.Error), so an insufficient_quota
+		// still fails as out of credit, not as a rate limit by its
+		// message alone
+		return sw.answered, nameOnce(p, cmp.Or(sw.answeredSaid, failed))
 	}
 	return 200, failed
 }

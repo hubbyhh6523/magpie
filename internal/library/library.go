@@ -17,6 +17,7 @@ import (
 
 	"github.com/yetone/magpie/internal/capre"
 	"github.com/yetone/magpie/internal/edit"
+	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/settings"
 )
 
@@ -74,6 +75,11 @@ type Library struct {
 	// git repository has changed (0xYaCo on X, skill_autoupdate.go). This
 	// computer's own: Collect doesn't carry it
 	AutoUpdateSkills bool `json:"autoUpdateSkills,omitempty"`
+	// SkillOwnWay is how an agent's own skill by a library skill's name
+	// is settled: OwnKeep, OwnLibrary, or OwnAsk ("" until the user
+	// chooses; #9872, skill_ownway.go). This computer's own: Collect
+	// doesn't carry it
+	SkillOwnWay string `json:"skillOwnWay,omitempty"`
 	// MCPHub gives each agent that can reach it magpie's one MCP server,
 	// which hands each call on to the library's servers ticked for it, in
 	// place of their own entries (#2679, mcp_hub.go)
@@ -137,6 +143,11 @@ type Library struct {
 	// as new again (skill_takeover.go). This computer's own: Collect
 	// doesn't carry it
 	FoundLeft []string `json:"foundLeft,omitempty"`
+	// FoundSkip are the agents the user left out of finding skills in the
+	// agents (foundSkills, windy on Discord): none of their skills is
+	// listed under the agents' own or offered to take over. None by
+	// default. This computer's own, as FoundLeft is
+	FoundSkip []string `json:"foundSkip,omitempty"`
 	// kept is where a change put what it kept aside before the sync, for
 	// the sync to keep the agents' files beside it
 	kept *backups
@@ -332,6 +343,26 @@ func readSaved() (*Library, error) {
 		}
 	}
 	return l, nil
+}
+
+// hubOn is whether the saved library has the MCP hub on (MCPHub), read
+// once each time the file changes. The gateway asks it on every request
+// to the hub, and reading the whole library for it each time was 30 MB
+// of what a live magpie allocated in 35 minutes.
+func hubOn() bool {
+	savedMu.RLock()
+	defer savedMu.RUnlock()
+	on, err := filememo.ReadNow("library mcp hub", path(), func(b []byte) (bool, error) {
+		var l struct {
+			MCPHub bool `json:"mcpHub"`
+		}
+		if b = edit.TrimBOM(b); len(b) == 0 {
+			return false, nil
+		}
+		err := json.Unmarshal(b, &l)
+		return l.MCPHub, err
+	})
+	return err == nil && on
 }
 
 func load() (*Library, error) {

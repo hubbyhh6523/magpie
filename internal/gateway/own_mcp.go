@@ -59,6 +59,8 @@ func ownMCP() []OwnMCP {
 	if SettingsMCP != nil {
 		out = append(out, OwnMCP{settingsServerName, "Magpie Settings", SettingsMCPPath})
 	}
+	// and the mailbox: channels the agents here write to each other in
+	out = append(out, OwnMCP{mailboxServerName, "Magpie Mailbox", MailboxMCPPath})
 	// and the artifacts: pages kept on this computer
 	out = append(out, OwnMCP{artifactsServerName, "Magpie Artifacts", ArtifactsMCPPath})
 	if gwtool.Served(gwtool.PluginTools) {
@@ -137,6 +139,8 @@ func OwnMCPTools(ctx context.Context) []OwnMCPServer {
 			s.Tools = []string{sessionsSearchTool, sessionsReadTool}
 		case settingsServerName:
 			s.Tools = settingsToolNames()
+		case mailboxServerName:
+			s.Tools = []string{mailboxListTool, mailboxPostTool, mailboxReadTool, mailboxWaitTool}
 		case artifactsServerName:
 			s.Tools = []string{artifactPublishTool, artifactReadTool, artifactListTool, artifactOpenTool, artifactShareTool, artifactDeleteTool}
 		case "magpie-tools":
@@ -181,11 +185,28 @@ func OwnToolDead(route, tool string) bool {
 	return false
 }
 
+// ownDeadable are the route and tool of each one OwnToolDead can find
+// dead.
+var ownDeadable = [][2]string{{SearchMCPPath, searchMCPTool}, {VisionMCPPath, visionMCPTool}, {ImageMCPPath, GenerateImageTool}}
+
+// OwnDeadTools are the tools at magpie's own route that OwnToolDead
+// finds dead now, for the Library's page to say a Remote magpie's router
+// gives its copy of them.
+func OwnDeadTools(route string) []string {
+	var out []string
+	for _, rt := range ownDeadable {
+		if rt[0] == route && OwnToolDead(rt[0], rt[1]) {
+			out = append(out, rt[1])
+		}
+	}
+	return out
+}
+
 // OwnDeadState is which of OwnToolDead's tools are dead now, for the
 // hub's Version: a change gives its clients the list again.
 func OwnDeadState() string {
 	b := []byte("000")
-	for i, rt := range [][2]string{{SearchMCPPath, searchMCPTool}, {VisionMCPPath, visionMCPTool}, {ImageMCPPath, GenerateImageTool}} {
+	for i, rt := range ownDeadable {
 		if OwnToolDead(rt[0], rt[1]) {
 			b[i] = '1'
 		}

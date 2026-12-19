@@ -64,7 +64,10 @@ type message struct {
 	Data    string            `json:"data"`
 	// raw is Data decoded, filled by push so the body reads it without
 	// decoding the same frame a second time. It is never on the wire.
-	raw      []byte
+	raw []byte
+	// kept is the frame buffer raw is in, when chunkFrame took it from
+	// frameBufs: the body that reads raw gives it back. Never on the wire.
+	kept     *[]byte
 	Provider string `json:"provider"`
 	Account  string `json:"account"`
 	Said     string `json:"said"`
@@ -136,7 +139,8 @@ type call struct {
 	stream      bool
 	cancellable bool // asynchronous I/O of its own, without a stream slot: an aborted call is told to the host
 	mu          sync.Mutex
-	queue       []message
+	queue       []message     // from qhead on: what is queued
+	qhead       int           // the next one pop takes; the slots before it are spent
 	queued      int           // the queued chunks' decoded bytes
 	over        error         // why the call was given up on
 	stopped     bool          // the call is over for good: nothing more is queued
@@ -265,11 +269,19 @@ func (c *call) push(m message) bool {
 		// before it is queued, so a flood of empty chunks cannot grow the
 		// queue without spending the window. The frame is decoded once, here,
 		// so the body reads it without decoding the same bytes again.
-		raw, err := base64.StdEncoding.DecodeString(m.Data)
-		if err != nil || len(raw) == 0 || len(raw) > maxFrame {
+		// chunkFrame decoded a frame in host.js's shape as it read it;
+		// another is decoded here. The base64 is not queued beside it.
+		raw := m.raw
+		if raw == nil {
+			var err error
+			if raw, err = base64.StdEncoding.DecodeString(m.Data); err != nil {
+				return c.rejectFrameLocked()
+			}
+		}
+		if len(raw) == 0 || len(raw) > maxFrame {
 			return c.rejectFrameLocked()
 		}
-		m.raw = raw
+		m.raw, m.Data = raw, ""
 		cost = len(raw) + frameOverhead
 	default:
 		// an event the host does not know: refuse it rather than queue it for
@@ -302,17 +314,20 @@ func (c *call) rejectFrameLocked() bool {
 }
 
 // pop takes the next chunk queued for the call; false when none is queued.
+// A queue read empty keeps its array for the next frames: a stream whose
+// reader keeps up queues and pops a frame at a time, and made the array
+// again for each one.
 func (c *call) pop() (message, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if len(c.queue) == 0 {
+	if c.qhead == len(c.queue) {
 		return message{}, false
 	}
-	m := c.queue[0]
-	c.queue[0] = message{} // let the chunk's data go with the chunk
-	c.queue = c.queue[1:]
-	if len(c.queue) == 0 {
-		c.queue = nil
+	m := c.queue[c.qhead]
+	c.queue[c.qhead] = message{} // let the chunk's data go with the chunk
+	c.qhead++
+	if c.qhead == len(c.queue) {
+		c.queue, c.qhead = c.queue[:0], 0
 	}
 	c.queued -= len(m.raw)
 	return m, true
@@ -393,7 +408,7 @@ func (c *call) transitionLocked(event callEvent, why error, answer *message) fun
 		if c.state != callDraining && c.over == nil {
 			c.over = why
 		}
-		c.queue, c.queued, c.owed = nil, 0, 0
+		c.queue, c.qhead, c.queued, c.owed = nil, 0, 0, 0
 		if c.terminal == nil && why != nil {
 			m := message{Error: &struct {
 				Message string `json:"message"`
@@ -515,8 +530,9 @@ type host struct {
 	// with magpie's now (proxyMoved), zero for a host not started here.
 	proxy   string
 	proxyAt time.Time
-	// addr is the gateway's address the host was told (hostAddr)
-	addr string
+	// addr is the gateway's address the host was told (hostAddr), key
+	// the key (HostKey)
+	addr, key string
 	// started is when its child was started; zero in the tests' fake
 	// hosts (staleWait)
 	started time.Time
@@ -528,6 +544,13 @@ type host struct {
 	// tree is the child with what it starts (Output.StartTree), ended
 	// together; nil in the fake hosts
 	tree *proc.Tree
+	// stderrTail keeps the last few stderr lines the child wrote before
+	// quitting, so quitErr can show why it exited instead of bare exit
+	// status 1 (#10291). stderrDone closes once drainStderrTo returns.
+	stderrMu    sync.Mutex
+	stderrTail  []string
+	stderrBytes int
+	stderrDone  chan struct{}
 }
 
 // wait is the child's end: what Wait said, once it has ended and the
@@ -548,7 +571,7 @@ func (h *host) wait() error {
 // after 47 hours as a systemd service). proc.Output waits for the child
 // at once and closes the pipe a moment later, which ends the reader too.
 func (h *host) reap() {
-	h.fail(quitErr(h.wait()))
+	h.fail(h.quitErr(h.wait()))
 	live.Lock()
 	delete(live.hosts, h)
 	live.Unlock()
@@ -602,6 +625,60 @@ func quitErr(err error) error {
 		err = errors.New("the plugin host quit")
 	}
 	return fmt.Errorf("the plugin host quit: %v", err)
+}
+
+const (
+	stderrTailLines = 6
+	stderrTailBytes = 1024
+	stderrLineCap   = 300
+	stderrTailWait  = 200 * time.Millisecond
+)
+
+func (h *host) recordStderr(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return
+	}
+	if len(line) > stderrLineCap {
+		cut := stderrLineCap
+		for cut > 0 && line[cut]&0xc0 == 0x80 {
+			cut--
+		}
+		line = line[:cut] + "…"
+	}
+	h.stderrMu.Lock()
+	h.stderrTail = append(h.stderrTail, line)
+	h.stderrBytes += len(line)
+	for len(h.stderrTail) > stderrTailLines || (len(h.stderrTail) > 1 && h.stderrBytes > stderrTailBytes) {
+		h.stderrBytes -= len(h.stderrTail[0])
+		h.stderrTail = h.stderrTail[1:]
+	}
+	h.stderrMu.Unlock()
+}
+
+func (h *host) stderrSummary() string {
+	if h.stderrDone != nil {
+		// Wait briefly for drainStderrTo to finish reading buffered bytes
+		// after process exit, without stalling if a grandchild holds stderr.
+		select {
+		case <-h.stderrDone:
+		case <-time.After(stderrTailWait):
+		}
+	}
+	h.stderrMu.Lock()
+	defer h.stderrMu.Unlock()
+	if len(h.stderrTail) == 0 {
+		return ""
+	}
+	return strings.Join(h.stderrTail, "; ")
+}
+
+func (h *host) quitErr(err error) error {
+	base := quitErr(err)
+	if tail := h.stderrSummary(); tail != "" {
+		return fmt.Errorf("%w (%s)", base, tail)
+	}
+	return base
 }
 
 // lineLimit is the longest line this host reads from the child.
@@ -1042,6 +1119,16 @@ func Warm(ctx context.Context) error {
 	return err
 }
 
+// gone is why the host ended: what failed it (the child's exit, with its
+// stderr's tail), or errHostGone. Only for a caller that has seen h.dead
+// closed: fail sets h.err before it closes dead, and never again after.
+func (h *host) gone() error {
+	if h.err != nil {
+		return h.err
+	}
+	return errHostGone
+}
+
 func (h *host) alive() bool {
 	select {
 	case <-h.dead:
@@ -1363,7 +1450,7 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	// the host outlives the request that started it
 	proxy := hostProxy(env()) // what bunCommand gives it
 	cmd := bunCommand(context.Background(), bun, settings.Dir(), "run", "--preload", opens, js)
-	addr := hostAddr(cmd.Env)
+	addr, key := hostAddr(cmd.Env), HostKey()
 	log.Printf("plugin: host starts with %s", netLine(cmd.Env))
 	cmd.Env = hostEnv(cmd.Env)
 	in, err := cmd.StdinPipe()
@@ -1395,27 +1482,30 @@ func startOn(ctx context.Context, bun string) (*host, bool, error) {
 	hctx, hcancel := context.WithCancel(context.Background())
 	h := &host{
 		cmd: cmd, in: in,
-		calls:    map[int64]*call{},
-		dead:     make(chan struct{}),
-		slots:    make(chan struct{}, callLimit()),
-		streams:  make(chan struct{}, streamLimit()),
-		out:      make(chan writeReq, callLimit()),
-		ctrl:     map[int64]*ctrl{},
-		ctrlWake: make(chan struct{}, 1),
-		ctx:      hctx,
-		cancel:   hcancel,
-		proxy:    proxy,
-		proxyAt:  time.Now(),
-		started:  time.Now(),
-		addr:     addr,
-		output:   output,
-		waited:   waited,
-		tree:     tree,
+		calls:      map[int64]*call{},
+		dead:       make(chan struct{}),
+		slots:      make(chan struct{}, callLimit()),
+		streams:    make(chan struct{}, streamLimit()),
+		out:        make(chan writeReq, callLimit()),
+		ctrl:       map[int64]*ctrl{},
+		ctrlWake:   make(chan struct{}, 1),
+		ctx:        hctx,
+		cancel:     hcancel,
+		proxy:      proxy,
+		proxyAt:    time.Now(),
+		started:    time.Now(),
+		addr:       addr,
+		key:        key,
+		output:     output,
+		waited:     waited,
+		tree:       tree,
+		stderrDone: make(chan struct{}),
 	}
 	live.hosts[h] = true
 	live.Unlock()
 	go func() {
-		drainStderr(output.Err)
+		defer close(h.stderrDone)
+		drainStderrTo(output.Err, h.recordStderr)
 		output.ErrRead()
 	}()
 
@@ -1615,10 +1705,18 @@ var recycles atomic.Int64
 // stops the scanner; the rest is read and dropped, so the child is never left
 // blocked on a pipe nobody reads, and the log says from where.
 func drainStderr(r io.Reader) {
+	drainStderrTo(r, nil)
+}
+
+func drainStderrTo(r io.Reader, onLine func(string)) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
-		log.Printf("plugin: %s", sc.Text())
+		line := sc.Text()
+		log.Printf("plugin: %s", line)
+		if onLine != nil {
+			onLine(line)
+		}
 	}
 	if errors.Is(sc.Err(), bufio.ErrTooLong) {
 		log.Printf("plugin: a stderr line over 4 MiB; the plugin's stderr is dropped from here on")
@@ -1638,10 +1736,16 @@ func (h *host) read(out io.Reader) {
 	for {
 		line, err := readLine(r, h.lineLimit())
 		if len(line) > 0 {
+			// a line that isn't a chunk frame is unmarshalled into a message
+			// of its own: one the frames share would be on the heap, made
+			// again for every frame
 			if m, ok := chunkFrame(line); ok {
 				h.dispatch(m)
-			} else if json.Unmarshal(line, &m) == nil {
-				h.dispatch(m)
+			} else {
+				var j message
+				if json.Unmarshal(line, &j) == nil {
+					h.dispatch(j)
+				}
 			}
 		}
 		if errors.Is(err, errLineTooLong) {
@@ -1657,7 +1761,7 @@ func (h *host) read(out io.Reader) {
 	if h.output != nil {
 		h.output.OutRead()
 	}
-	h.fail(quitErr(h.wait()))
+	h.fail(h.quitErr(h.wait()))
 }
 
 var (
@@ -1671,6 +1775,11 @@ var (
 // and encoding/json scanned every base64 byte of each, several times what
 // decoding them costs. Any other line is not one, and is unmarshalled; push
 // checks the data is base64 of a frame's size either way.
+//
+// The frame's bytes are decoded from line itself into a slice of exactly
+// their size: that slice is the one allocation a frame costs. Its base64
+// is never copied into a string, and data that doesn't decode is left to
+// encoding/json, which push refuses as before.
 func chunkFrame(line []byte) (message, bool) {
 	line = bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
 	rest, ok := bytes.CutPrefix(line, chunkHead)
@@ -1696,16 +1805,87 @@ func chunkFrame(line []byte) (message, bool) {
 	if !ok || bytes.IndexByte(data, '"') >= 0 || bytes.IndexByte(data, '\\') >= 0 {
 		return message{}, false
 	}
-	return message{ID: id, Event: "chunk", Data: string(data)}, true
+	kept := frameBuf(decodedLen(data))
+	n, err := base64.StdEncoding.Decode(*kept, data)
+	if err != nil {
+		freeFrameBuf(kept)
+		return message{}, false
+	}
+	return message{ID: id, Event: "chunk", raw: (*kept)[:n], kept: kept}, true
+}
+
+// frameBufs hold the buffers frames are decoded into, by size: class i
+// holds buffers of 512<<i bytes, up to maxFrame. A body gives a frame's
+// buffer back once it has copied every byte out, so a stream reads its
+// frames through a few buffers instead of allocating one a frame. A
+// buffer waits in a pool only until the GC after next, like any
+// sync.Pool's.
+var frameBufs [frameClasses]sync.Pool
+
+const (
+	frameSmallest = 512
+	frameClasses  = 8 // 512 B … 64 KiB
+)
+
+// frameBuf is a buffer of n bytes from the smallest class that holds n.
+// A frame past maxFrame, which push refuses, gets a buffer of its own.
+func frameBuf(n int) *[]byte {
+	if n > frameSmallest<<(frameClasses-1) {
+		b := make([]byte, n)
+		return &b
+	}
+	c := 0
+	for frameSmallest<<c < n {
+		c++
+	}
+	if p, _ := frameBufs[c].Get().(*[]byte); p != nil {
+		*p = (*p)[:n]
+		return p
+	}
+	b := make([]byte, n, frameSmallest<<c)
+	return &b
+}
+
+// freeFrameBuf gives a buffer frameBuf made back to its class. Only the
+// one reader of its bytes calls it, once it is done with them.
+func freeFrameBuf(p *[]byte) {
+	c := 0
+	for c < frameClasses && frameSmallest<<c != cap(*p) {
+		c++
+	}
+	if c < frameClasses {
+		frameBufs[c].Put(p)
+	}
+}
+
+// decodedLen is how many bytes padded base64 data decodes to, its padding
+// counted out: DecodedLen's two more would put a 64 KiB frame a page
+// past 64 KiB. Data that turns out shorter only leaves the slice longer.
+func decodedLen(data []byte) int {
+	n := base64.StdEncoding.DecodedLen(len(data))
+	if len(data)%4 == 0 {
+		for i := len(data) - 1; i >= len(data)-2 && i >= 0 && data[i] == '='; i-- {
+			n--
+		}
+	}
+	return n
 }
 
 // readLine reads one '\n'-terminated line, at most max bytes, so a child that
 // never ends a line cannot make the host allocate without bound. It is
-// errLineTooLong once max is passed.
+// errLineTooLong once max is passed. A line that fits in r's buffer, every
+// chunk frame host.js writes, is that buffer, not a copy: it is good until
+// r's next read, and its reader copies out what it keeps.
 func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	var line []byte
 	for {
 		part, err := r.ReadSlice('\n')
+		if line == nil && !errors.Is(err, bufio.ErrBufferFull) {
+			if len(part) > max {
+				return nil, errLineTooLong
+			}
+			return part, err
+		}
 		if len(line)+len(part) > max {
 			return nil, errLineTooLong
 		}
@@ -1717,50 +1897,13 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 	}
 }
 
+// dispatch hands a message from the child to its call, or to the host when
+// it is the host's own (ID 0). Neither the host's events nor an answer is
+// in a frame's path: what they keep of m is taken in their own functions
+// and branches, so a frame's message stays off the heap.
 func (h *host) dispatch(m message) {
 	if m.ID == 0 {
-		switch m.Event {
-		case "auth":
-			if m.Again {
-				savedAgain(m.Provider, m.Account)
-			} else {
-				addedOrRemoved(m.Provider, m.Account)
-			}
-		case "recovered":
-			// the host read plugin-auth.json from its last good
-			// generation (#1505): the GUI says so
-			lastgood.Noted(AuthPath(), m.Said)
-		case "renewing":
-			h.renewing.Store(int32(m.Count))
-		case "signIn":
-			onSignInMu.Lock()
-			f := onSignIn
-			onSignInMu.Unlock()
-			if f != nil {
-				// counted, so Told waits for it: it writes the
-				// account's lapse into logins.json (#1935)
-				tell(func() { f(m.Provider, m.Account, m.Said) })
-			}
-		case "load":
-			noteLoads(m.Provider, m.Account, m.Loads, time.Now())
-		case "tag":
-			noteTags(m.Provider, m.Tags)
-		case "usage":
-			onUsageMu.Lock()
-			f := onUsage
-			onUsageMu.Unlock()
-			if f != nil && m.Usage != nil && m.Provider != "" {
-				u := *m.Usage
-				tell(func() { f(m.Provider, m.Account, u) })
-			}
-		case "toast":
-			log.Printf("plugin: %s %s", m.Title, m.Message)
-		case "log":
-			log.Printf("plugin [%s]: %s", m.Level, m.Message)
-		case "heavy":
-			log.Printf("plugin: the host holds %d MiB after a collection; a new one takes the next calls", m.Count)
-			go h.recycle()
-		}
+		h.hostEvent(m)
 		return
 	}
 	h.mu.Lock()
@@ -1775,7 +1918,54 @@ func (h *host) dispatch(m message) {
 		}
 		return
 	}
-	c.transition(callAnswered, nil, &m)
+	answer := m
+	c.transition(callAnswered, nil, &answer)
+}
+
+// hostEvent is a message the host sends of its own, not a call's.
+func (h *host) hostEvent(m message) {
+	switch m.Event {
+	case "auth":
+		if m.Again {
+			savedAgain(m.Provider, m.Account)
+		} else {
+			addedOrRemoved(m.Provider, m.Account)
+		}
+	case "recovered":
+		// the host read plugin-auth.json from its last good
+		// generation (#1505): the GUI says so
+		lastgood.Noted(AuthPath(), m.Said)
+	case "renewing":
+		h.renewing.Store(int32(m.Count))
+	case "signIn":
+		onSignInMu.Lock()
+		f := onSignIn
+		onSignInMu.Unlock()
+		if f != nil {
+			// counted, so Told waits for it: it writes the
+			// account's lapse into logins.json (#1935)
+			tell(func() { f(m.Provider, m.Account, m.Said) })
+		}
+	case "load":
+		noteLoads(m.Provider, m.Account, m.Loads, time.Now())
+	case "tag":
+		noteTags(m.Provider, m.Tags)
+	case "usage":
+		onUsageMu.Lock()
+		f := onUsage
+		onUsageMu.Unlock()
+		if f != nil && m.Usage != nil && m.Provider != "" {
+			u := *m.Usage
+			tell(func() { f(m.Provider, m.Account, u) })
+		}
+	case "toast":
+		log.Printf("plugin: %s %s", m.Title, m.Message)
+	case "log":
+		log.Printf("plugin [%s]: %s", m.Level, m.Message)
+	case "heavy":
+		log.Printf("plugin: the host holds %d MiB after a collection; a new one takes the next calls", m.Count)
+		go h.recycle()
+	}
 }
 
 // enqueue hands one message to the writer goroutine. It waits only for room in
@@ -1805,6 +1995,17 @@ func (h *host) enqueueOwned(ctx context.Context, v any, done chan error, c *call
 		return err
 	}
 	return h.enqueueLine(ctx, append(b, '\n'), done, c, state)
+}
+
+// creditLine is the credit of n bytes to call id, as the line the host
+// reads, byte for byte what json.Marshal wrote of it. A stream gives one
+// every quarter window it reads, and json.Marshal took two maps and a
+// dozen allocations a credit; this is one, the line itself.
+func creditLine(id int64, n int) []byte {
+	b := make([]byte, 0, len(`{"method":"credit","params":{"id":,"n":}}`)+2*20+1)
+	b = strconv.AppendInt(append(b, `{"method":"credit","params":{"id":`...), id, 10)
+	b = strconv.AppendInt(append(b, `,"n":`...), int64(n), 10)
+	return append(b, "}}\n"...)
 }
 
 // fetchLine is Fetch's call id for r, as the line the host reads, byte
@@ -1958,7 +2159,7 @@ func (h *host) enqueueLine(ctx context.Context, line []byte, done chan error, c 
 		h.mu.Lock()
 		if !h.alive() {
 			h.mu.Unlock()
-			return errHostGone
+			return h.gone()
 		}
 		if err := ctx.Err(); err != nil {
 			h.mu.Unlock()
@@ -1990,7 +2191,7 @@ func (h *host) enqueueLine(ctx context.Context, line []byte, done chan error, c 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-h.dead:
-			return errHostGone
+			return h.gone()
 		}
 	}
 }
@@ -2016,7 +2217,7 @@ func (h *host) writerLoop() {
 			h.tookWrite()
 			if !h.alive() {
 				if req.done != nil {
-					req.done <- errHostGone
+					req.done <- h.gone()
 				}
 				return
 			}
@@ -2151,7 +2352,7 @@ func (h *host) pumpCtrl() {
 			ct.c.transition(callAbortWritten, nil, nil)
 		}
 		if ct.credit > 0 {
-			_ = h.enqueueOwned(h.ctx, map[string]any{"method": "credit", "params": map[string]any{"id": ct.c.id, "n": ct.credit}}, nil, ct.c, callActive)
+			_ = h.enqueueLine(h.ctx, creditLine(ct.c.id, ct.credit), nil, ct.c, callActive)
 		}
 	}
 }
@@ -2196,7 +2397,7 @@ func (h *host) beginStream(ctx context.Context) (int64, *call, error) {
 		case <-ctx.Done():
 			return 0, nil, context.Cause(ctx)
 		case <-h.dead:
-			return 0, nil, errHostGone
+			return 0, nil, h.gone()
 		case <-t.C:
 			return 0, nil, errTooManyCalls
 		}
@@ -2215,7 +2416,7 @@ func (h *host) admit(stream bool) (int64, *call, error) {
 		if h.stopping {
 			return 0, nil, errHostStopping
 		}
-		return 0, nil, errHostGone
+		return 0, nil, h.gone()
 	}
 	c := &call{done: make(chan message, 1), stream: stream, wake: make(chan struct{}, 1), state: callSending}
 	if stream {
@@ -2296,7 +2497,7 @@ func (h *host) call(ctx context.Context, method string, params, out any) error {
 			}
 			return nil
 		}
-		return errHostGone
+		return h.gone()
 	}
 }
 
@@ -2466,6 +2667,11 @@ func (h *host) proxyMoved() bool {
 		log.Printf("plugin: the gateway moved, from %s to %s; a new host takes over", h.addr, a)
 		return true
 	}
+	// a key asked of this computer's apps, or no longer (HostKey)
+	if !h.started.IsZero() && HostKey() != h.key {
+		log.Printf("plugin: the gateway's key here changed; a new host takes over")
+		return true
+	}
 	return false
 }
 
@@ -2529,6 +2735,11 @@ func hostAddr(env []string) string {
 	return a
 }
 
+// HostKey is the key a host is told, as MAGPIE_KEY, for its calls to the
+// gateway on this computer: "" while the gateway takes any key here. The
+// gateway sets it (gateway.OwnKey), which this package can't import.
+var HostKey = func() string { return "" }
+
 // hostEnv is env for the host, MAGPIE_ADDR the gateway's (hostAddr), its
 // *_PROXY named MAGPIE_*_PROXY: Bun
 // reads *_PROXY once and puts every fetch through them, so a provider set
@@ -2546,13 +2757,26 @@ func hostEnv(env []string) []string {
 			out = append(out, "MAGPIE_"+k+"="+v)
 		case "MAGPIE_ADDR":
 			// an empty one is Settings' (hostAddr)
-		case "MAGPIE_EXE":
+		case "MAGPIE_EXE", "MAGPIE_LOCAL_KEY":
 			// this magpie's own, below
 		default:
 			out = append(out, e)
 		}
 	}
 	out = append(out, "MAGPIE_ADDR="+addr)
+	// the key a plugin's own calls to the gateway send (MAGPIE_KEY, as
+	// page-usage-board's and page-account-map's servers read it), while
+	// one is asked of this computer's apps too; a key of the user's own
+	// in env stays
+	if k := HostKey(); k != "" && !slices.ContainsFunc(out, func(e string) bool { return strings.HasPrefix(e, "MAGPIE_KEY=") && e != "MAGPIE_KEY=" }) {
+		out = append(out, "MAGPIE_KEY="+k)
+	}
+	// and the local key alone, whatever MAGPIE_KEY is, which opens.js puts
+	// on every call to the gateway a plugin's program makes with no key of
+	// its own or the bare token, as most read MAGPIE_ADDR only (#10253)
+	if k := HostKey(); k != "" {
+		out = append(out, "MAGPIE_LOCAL_KEY="+k)
+	}
 	// a plugin that drives an agent's interactive mode runs
 	// `$MAGPIE_EXE tui-helper` (internal/tuihelper) for its terminal
 	if exe, err := os.Executable(); err == nil {
@@ -2711,7 +2935,10 @@ type body struct {
 	c      *call
 	ctx    context.Context
 	buf    []byte        // the chunk in hand, not yet read
+	kept   *[]byte       // the frame buffer buf is in, given back once read
 	frame  int           // the frame in hand's overhead, credited when it is done
+	unpaid int           // credit the reader owes the child and hasn't sent (see pay)
+	idle   *time.Timer   // the idle watchdog, made at the body's first wait
 	answer *message      // the call's answer, once it came
 	closed chan struct{} // closed when the body is closed or given up on
 	once   sync.Once
@@ -2725,9 +2952,9 @@ func (b *body) Read(p []byte) (int, error) {
 	// bodyIdleWait after the last one came, so a plugin gone silent mid-reply
 	// (its socket half-alive on a dead network, #4934) ends the read instead
 	// of holding it for ever. The wait runs only while this Read is the one
-	// waiting, and every pass through the loop waits on a fresh window.
-	idle := time.NewTimer(bodyIdleWait)
-	defer idle.Stop()
+	// waiting, and every pass through the loop waits on a fresh window. A
+	// Read answered from what is in hand makes no timer, and a body makes
+	// one timer for all its waits, not one a wait.
 	for {
 		// the end comes first, every time round: a closed body reads
 		// nothing more, and a cancel is not left behind what is queued
@@ -2743,19 +2970,20 @@ func (b *body) Read(p []byte) (int, error) {
 		if len(b.buf) > 0 {
 			n := copy(p, b.buf)
 			b.buf = b.buf[n:]
-			// the bytes are the reader's now: give the child that much
+			// the bytes are the reader's now: the child gets that much
 			// credit back, so a slow reader pauses its upstream and a fast
 			// one keeps it flowing
-			b.c.credit(n)
+			b.pay(n)
 			return n, nil
 		}
+		b.done()
 		if m, ok := b.c.pop(); ok {
 			if b.frame > 0 {
 				// the frame that was in hand is done: its overhead comes back
 				// with the bytes already credited for it
-				b.c.credit(b.frame)
+				b.pay(b.frame)
 			}
-			b.buf = m.raw
+			b.buf, b.kept = m.raw, m.kept
 			b.frame = frameOverhead
 			continue
 		}
@@ -2775,6 +3003,12 @@ func (b *body) Read(p []byte) (int, error) {
 			b.answer = m
 			continue
 		}
+		if b.idle == nil {
+			b.idle = time.NewTimer(bodyIdleWait)
+		} else {
+			b.idle.Reset(bodyIdleWait)
+		}
+		idle := b.idle
 		select {
 		case <-b.c.wake:
 		case m := <-b.c.done:
@@ -2782,24 +3016,46 @@ func (b *body) Read(p []byte) (int, error) {
 			// read first, at the top of the loop
 			b.answer = &m
 		case <-b.closed:
+			idle.Stop()
 			return 0, errBodyClosed
 		case <-b.ctx.Done():
+			idle.Stop()
 			b.giveUp()
 			return 0, b.ctx.Err()
 		case <-b.h.dead:
-			continue
 		case <-idle.C:
 			b.giveUp()
 			return 0, fmt.Errorf("the plugin sent nothing for %s; that fetch was given up on", bodyIdleWait)
 		}
-		// whatever the wait answered, the silence counts afresh from here
-		if !idle.Stop() {
-			select {
-			case <-idle.C:
-			default:
-			}
-		}
-		idle.Reset(bodyIdleWait)
+		// whatever the wait answered, the silence counts afresh from the
+		// next wait (Go 1.23's timers: a stopped one sends nothing stale)
+		idle.Stop()
+	}
+}
+
+// done gives the frame buffer in hand back, once Read has copied every
+// byte of it out. Only Read calls it: Close may come from another
+// goroutine while Read copies, so the buffer is never given back there
+// (the GC takes it).
+func (b *body) done() {
+	if b.kept != nil {
+		freeFrameBuf(b.kept)
+		b.kept, b.buf = nil, nil
+	}
+}
+
+// pay owes the child n bytes of credit, and sends what is owed once it is
+// a quarter of the call's window. A reader of a stream's small chunks sent
+// two credits a chunk, each a line written to the child and parsed there;
+// now it sends one a quarter window. The child is held only when less than
+// frameOverhead of its window is left. What it has out is what is queued or
+// on its way, and what is owed: with nothing queued or on its way, that is
+// less than a quarter window, so a reader waiting is never waiting on it.
+func (b *body) pay(n int) {
+	b.unpaid += n
+	if b.unpaid >= b.c.window/4 {
+		b.c.credit(b.unpaid)
+		b.unpaid = 0
 	}
 }
 

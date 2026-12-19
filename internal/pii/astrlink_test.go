@@ -38,8 +38,7 @@ func guardSandbox(t *testing.T) string {
 		guardBackend.disk.mu.Unlock()
 		guardBackend.disk.saves.Wait()
 		guardBackend.cache.mu.Lock()
-		guardBackend.cache.ll.Init()
-		clear(guardBackend.cache.m)
+		guardBackend.cache.reset()
 		guardBackend.cache.mu.Unlock()
 		gsrv.mu.Lock()
 		gsrv.failed, gsrv.loadMS = "", 0
@@ -415,7 +414,7 @@ func TestGuardPanicFailsOnlyItsRequest(t *testing.T) {
 	}
 }
 
-// Now says when AstrLink Guard runs under Rosetta, for Settings → Privacy
+// Now says when AstrLink Guard runs under Rosetta, for Settings → Privacy & Security
 // to say why it is slow (cdredfox on Discord: 150% of a core in the Intel
 // build on Apple silicon); Privacy Filter's pf-serve is Apple silicon's
 // there (target), so it says nothing.

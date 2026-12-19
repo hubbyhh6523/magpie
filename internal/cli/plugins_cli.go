@@ -160,9 +160,10 @@ func pluginCmd(args []string) error {
 		if len(rest) == 2 {
 			method = rest[1]
 		}
-		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X)
+		// agy-cli's risk, as `accounts add` says it (WdBlink_ on X), and
+		// the one a plugin declares for its provider (#9171), by magpie's id
 		if pp, err := pluginProvider(ctx, rest[0]); err == nil {
-			if err := askRisk(pp.ID); err != nil {
+			if err := askRisk(provider.PluginID(pp.ID)); err != nil {
 				return err
 			}
 		}
@@ -331,6 +332,9 @@ func listPlugins(ctx context.Context, asJSON bool) error {
 		}
 		if p, _ := plugin.PrivacyModels(plugin.Target(e.Spec)); p != nil {
 			fmt.Println("  " + muted.Render("local privacy models"))
+		}
+		if r, _ := plugin.PrivacyRules(plugin.Target(e.Spec)); r != nil {
+			fmt.Println("  " + muted.Render("privacy rules"))
 		}
 		for _, p := range ps {
 			if p.Spec != e.Spec {
@@ -1038,9 +1042,14 @@ func pluginAutoUpdate(name string, set []string) error {
 		return fmt.Errorf("no plugin %q", name)
 	}
 	e := l.Plugins[i]
+	// the choice, else magpie's default, on or off the plugin: a turned
+	// off one said off whatever was set (jjiabdhhdhjiann on X)
 	state, how := "off", "you update it"
-	if plugin.AutoUpdates(e) {
+	if plugin.AutoUpdateWanted(e) {
 		state, how = "on", "magpie updates it by itself within the hour"
+		if e.Off {
+			how = "magpie updates it by itself within the hour once it is turned on; it is off now"
+		}
 	}
 	if e.AutoUpdate == "" {
 		how += ", magpie's default"

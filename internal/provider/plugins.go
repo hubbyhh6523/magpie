@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -232,15 +233,23 @@ func (p Provider) PluginProvider() string {
 func (p Provider) DropsOutputCap() bool { return p.Account != nil && p.Account.uncapped }
 
 // OpenAIBase is where p takes the OpenAI-shaped requests that are no chat
-// (embeddings, rerank, speech, transcriptions): its Chat base, and a
-// plugin's fetch under plugin://<id>/v1 whatever API its chat models are
-// spoken on, for the plugin to answer or put in its vendor's shape
-// (XYenon's Google AI Studio plugin: Gemini's embedContent, its TTS).
+// (embeddings, rerank, speech, transcriptions): its Chat base, or its
+// Responses base for a key provider with no Chat URL and no protocol
+// restriction (#10274), and a plugin's fetch under plugin://<id>/v1 whatever
+// API its chat models are spoken on, for the plugin to answer or put in its
+// vendor's shape (XYenon's Google AI Studio plugin: Gemini's embedContent,
+// its TTS).
 func (p Provider) OpenAIBase() string {
 	if p.IsPlugin() {
 		return pluginBase + p.Account.plugin.ID + "/v1"
 	}
-	return p.Base(Chat)
+	if b := p.Base(Chat); b != "" {
+		return b
+	}
+	if p.Account == nil && p.KeyProtocol == "" {
+		return p.Base(Responses)
+	}
+	return ""
 }
 
 // PluginOpenAICompatible is whether p is a plugin's provider that speaks
@@ -441,7 +450,10 @@ func pluginTierOn(provider string, m plugin.Model, tier string) bool {
 func pluginCatalog(pp plugin.Provider) []catalog.Model {
 	out := make([]catalog.Model, 0, len(pp.Models))
 	for _, m := range pp.Models {
-		if !pluginTalks(m) {
+		// a decision model gives answers, not text (magpie-bohr's dp-kev
+		// says output {text: false}, #10344): kept where its provider
+		// serves a decision API, as a decision model, never one to talk with
+		if !pluginTalks(m) && !(pp.Decide && m.Decides) {
 			continue
 		}
 		c := catalog.Model{
@@ -474,6 +486,9 @@ func pluginCatalog(pp plugin.Provider) []catalog.Model {
 			if n := cursorContext(m.ID, m.Name); c.Context == 0 || n < c.Context {
 				c.Context = n
 			}
+		}
+		if most := catalog.Window(m.MaxContext); c.Context > 0 && most > c.Context {
+			c.MaxContext = most
 		}
 		if c.Name == "" {
 			c.Name = m.ID
@@ -877,6 +892,46 @@ func WithEffort(ctx context.Context, effort string) context.Context {
 	return context.WithValue(ctx, effortKey{}, effort)
 }
 
+type streamedArgsKey struct{}
+
+// WithStreamedArgs is ctx saying a plugin's Gemini request (Code Assist's
+// envelope, sent on as Gemini's own request) is from a client that asked
+// for its function call arguments in pieces (#9072). pluginFetch adds
+// streamFunctionCallArguments when the plugin sends it to Vertex AI, the
+// one API of Google's that takes it: Google's Gemini API, Code Assist and
+// Antigravity don't.
+func WithStreamedArgs(ctx context.Context) context.Context {
+	return context.WithValue(ctx, streamedArgsKey{}, true)
+}
+
+// vertexAPIHost is a host Vertex AI serves its API at (vertexHost).
+func vertexAPIHost(h string) bool {
+	if s, _, err := net.SplitHostPort(h); err == nil {
+		h = s
+	}
+	return h == "aiplatform.googleapis.com" || strings.HasSuffix(h, "-aiplatform.googleapis.com") ||
+		strings.HasPrefix(h, "aiplatform.") && strings.HasSuffix(h, ".rep.googleapis.com")
+}
+
+// withStreamedArgs is a Gemini request asking for its function call
+// arguments in pieces, in the functionCallingConfig it has; a request
+// without one (no tools, or tool_choice none) is left as it is. The rest
+// of the body keeps its bytes.
+func withStreamedArgs(body []byte) []byte {
+	fc := gjson.GetBytes(body, "toolConfig.functionCallingConfig")
+	if !fc.IsObject() || fc.Get("streamFunctionCallArguments").Exists() || fc.Index <= 0 || body[fc.Index] != '{' {
+		return body
+	}
+	field := `"streamFunctionCallArguments":true`
+	if len(fc.Map()) > 0 {
+		field += ","
+	}
+	out := make([]byte, 0, len(body)+len(field))
+	out = append(out, body[:fc.Index+1]...)
+	out = append(out, field...)
+	return append(out, body[fc.Index+1:]...)
+}
+
 // pluginFetch sends a request the gateway made for a plugin's provider
 // through the plugin: to the base URL its loader gave (else the model's,
 // the provider's, the AI SDK package's), with what the loader adds.
@@ -931,6 +986,9 @@ func pluginFetch(pp plugin.Provider, account string, req *http.Request) (*http.R
 	switch {
 	case codeAssist:
 		url = base + "/models/" + GeminiModelPath(api) + ":streamGenerateContent?alt=sse"
+		if on, _ := ctx.Value(streamedArgsKey{}).(bool); on && vertexAPIHost(HostOf(base)) {
+			body = withStreamedArgs(body)
+		}
 	case strings.HasPrefix(rest, "/v1/"):
 		// chat, responses and Anthropic's messages: the AI SDK's base
 		// ends where magpie's /v1 does
@@ -1081,8 +1139,12 @@ const ShapeRefusedHeader = "X-Magpie-Shape-Refused"
 // agy account lacks while another lists it, "agy bridge: model X is
 // unavailable to this agy account" (#9129): that account's model, not the
 // account or the request, so the next account is asked and only the model
-// rests there.
-var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
+// rests there. And Vercel AI Gateway's 403 for a key scoped to Token
+// Pass asked a model the pass doesn't feature, "This API key is scoped to
+// Vercel Token Pass and can only be used with Token Pass models."
+// (vercel.com/docs/ai-gateway/token-pass, Errors): the model, not the
+// key, which serves the pass's models as before (justacati on X).
+var ModelUnserved = lazyre.New(`(?i)model.{0,80}(not (supported|accessible|available|found|enabled|allowed)|unsupported|does ?n[o']t exist|may not exist or you may not have access|unknown|invalid)|agy bridge: model [a-z0-9._:/-]+ is unavailable to this agy account|can only be used with token pass models|not_found_error.{0,40}"model: |(no such|unknown|invalid|unsupported) model|model_not_found|invalid_model|has no provider supported|deployment[ _]?not[ _]?found|deployment.{0,60}does ?n[o']t exist|模型.{0,12}(不存在|不支持|无权|未开通|不认识|无法识别)|(不认识|无法识别).{0,12}模型`)
 
 // signInWords are words of a refusal about the sign-in itself, which a
 // model named beside them doesn't make the model's: "model gpt-x: invalid

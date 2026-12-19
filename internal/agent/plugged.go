@@ -25,7 +25,6 @@ import (
 	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/edit"
-	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/plugin"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sysutil"
@@ -287,7 +286,7 @@ func (f pluggedFile) wired(id string, st pluggedStash) bool {
 		return true
 	}
 	v, _ := f.get(st.Mark)
-	return v == st.Value || ourKey(v) || v == gateway.TokenFor(id) || st.picked(v)
+	return v == st.Value || givenKey(v, id) || st.picked(v)
 }
 
 // modelMark is the prefix magpie writes before a model where st's mark
@@ -681,12 +680,27 @@ func plugged(at place, p *agentplug.Agent) *Agent {
 		}
 	}
 	icon := pluggedIcon(p)
+	website, desc, descs := d.Website, d.Description, d.Descriptions
+	if !hasBuiltinAbout(id) {
+		if website == "" {
+			website = d.PkgWebsite
+		}
+		if desc == "" {
+			desc = d.PkgDescription
+		}
+		if len(descs) == 0 {
+			descs = d.PkgDescriptions
+		}
+	}
 	a := &Agent{
 		ID: id, Name: d.Name, Icon: icon, Spelled: prefixed,
 		UA:  d.UA,
 		Bin: d.Bin, Path: f.path,
-		Plugin:  p.Spec,
-		Aliases: slices.Clone(d.Aliases),
+		Plugin:       p.Spec,
+		Website:      website,
+		Description:  desc,
+		Descriptions: descs,
+		Aliases:      slices.Clone(d.Aliases),
 		Notice: func() string {
 			if l == nil {
 				return d.Notice

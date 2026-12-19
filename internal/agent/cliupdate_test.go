@@ -259,6 +259,30 @@ func TestHowInstalled(t *testing.T) {
 		t.Errorf("pnpm: %+v", u)
 	}
 
+	// pnpm 10's shim in a PNPM_HOME of another name (pnpm 10.34.10's own,
+	// from `pnpm add -g @openai/codex` with PNPM_HOME=~/.pnpm-global): no
+	// "pnpm" folder in the path, only the store the script names
+	pnpmHome := filepath.Join(home, ".pnpm-global")
+	codexShim := file(t, filepath.Join(pnpmHome, "codex"), strings.ReplaceAll(pnpm10CodexShim, "$PNPM_HOME", pnpmHome))
+	if u := howInstalled(cliSpecs["codex"], codexShim); u == nil || u.via != "pnpm" || !reflect.DeepEqual(u.cmd, []string{pnpm, "add", "-g", "@openai/codex@latest"}) {
+		t.Errorf("pnpm 10 in a PNPM_HOME of its own: %+v", u)
+	}
+	// with no pnpm on PATH (a GUI launch's), the pnpm pnpm's installer put
+	// in PNPM_HOME
+	t.Setenv("PATH", filepath.Join(tmp, "empty"))
+	if u := howInstalled(cliSpecs["codex"], codexShim); u != nil {
+		t.Errorf("pnpm nowhere, yet: %+v", u)
+	}
+	beside := file(t, filepath.Join(pnpmHome, "pnpm"), "#!/bin/sh\n")
+	if u := howInstalled(cliSpecs["codex"], codexShim); u == nil || u.via != "pnpm" || u.cmd[0] != beside {
+		t.Errorf("pnpm beside its shim: %+v", u)
+	}
+	t.Setenv("PATH", fake)
+	// another package's pnpm shim is not codex's
+	if u := howInstalled(cliSpecs["claude"], codexShim); u != nil {
+		t.Errorf("codex's pnpm shim taken for claude: %+v", u)
+	}
+
 	// Homebrew: a formula, a cask, and a formula not the agent's
 	brewDir := filepath.Join(tmp, "homebrew")
 	brew := file(t, filepath.Join(brewDir, "bin/brew"), "#!/bin/sh\n")
@@ -334,6 +358,20 @@ func TestHowInstalled(t *testing.T) {
 	codex := link(t, filepath.Join(home, ".codex/packages/standalone/releases/0.155.1-aarch64-apple-darwin/bin/codex"), filepath.Join(home, ".local/bin/codex"))
 	if u := howInstalled(cliSpecs["codex"], codex); u == nil || u.via != "self" || !reflect.DeepEqual(u.cmd, []string{codex, "update"}) {
 		t.Errorf("codex's installer: %+v", u)
+	}
+	// Claude Code's installer with XDG_DATA_HOME set puts its versions
+	// there ($XDG_DATA_HOME/claude/versions), and codex's with CODEX_HOME
+	// set its packages there: the same installers, still updated by the
+	// CLI's own updater
+	file(t, filepath.Join(home, "xdg/claude/versions/2.1.291"), "")
+	xdgClaude := link(t, filepath.Join(home, "xdg/claude/versions/2.1.291"), filepath.Join(home, "bin2/claude"))
+	if u := howInstalled(cliSpecs["claude"], xdgClaude); u == nil || u.via != "self" || !reflect.DeepEqual(u.cmd, []string{xdgClaude, "update"}) {
+		t.Errorf("claude's installer under XDG_DATA_HOME: %+v", u)
+	}
+	file(t, filepath.Join(home, "codex-home/packages/standalone/releases/0.177.4-aarch64-apple-darwin/bin/codex"), "")
+	codexHome := link(t, filepath.Join(home, "codex-home/packages/standalone/releases/0.177.4-aarch64-apple-darwin/bin/codex"), filepath.Join(home, "bin2/codex"))
+	if u := howInstalled(cliSpecs["codex"], codexHome); u == nil || u.via != "self" || !reflect.DeepEqual(u.cmd, []string{codexHome, "update"}) {
+		t.Errorf("codex's installer under CODEX_HOME: %+v", u)
 	}
 	oc := file(t, filepath.Join(home, ".opencode/bin/opencode"), "")
 	if u := howInstalled(cliSpecs["opencode"], oc); u == nil || u.shown() != "opencode upgrade" {
@@ -535,6 +573,77 @@ func TestUpdateCLIOpenCodeByNpmTakesNoVersion(t *testing.T) {
 	}
 }
 
+// A CLI magpie can't tell how was installed is not updated by a guess:
+// no Update offered, and asked anyway, it says so and runs nothing.
+func TestUpdateCLIUnknownInstall(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell script as the CLI")
+	}
+	a, _, _, _ := fakeNpmGemini(t)
+	bin := file(t, filepath.Join(os.Getenv("HOME"), ".local/bin/gemini"), "#!/bin/sh\necho 0.60.0\n")
+	t.Setenv("PATH", filepath.Dir(bin))
+	Rescan()
+	runUpdate = func(context.Context, *updater) ([]byte, error) {
+		t.Error("ran a command for an install magpie can't tell")
+		return nil, nil
+	}
+	if c, ok := a.CLI(); !ok || c.Update || c.Via != "" {
+		t.Errorf("offered: %+v", c)
+	}
+	if _, err := a.UpdateCLI(); err == nil || !strings.Contains(err.Error(), "can't tell how Gemini CLI was installed at "+bin) {
+		t.Errorf("unknown: %v", err)
+	}
+}
+
+// pnpm add -g refuses to run without its global bin dir: with no PNPM_HOME
+// it fails ERR_PNPM_NO_GLOBAL_BIN_DIR, and with PNPM_HOME not on PATH "The
+// configured global bin directory … is not in PATH" (pnpm 10.34.10, run
+// with stdin closed and a bare environment, as a GUI launch has). A pnpm
+// shim's folder holding pnpm's global/ is that dir: the update is given it
+// as PNPM_HOME and first on PATH, unless magpie has a PNPM_HOME already.
+func TestPnpmUpdateGetsItsGlobalBin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the sh shim; Windows' is TestHowInstalledWindowsShim's kind")
+	}
+	tmp, _ := filepath.EvalSymlinks(t.TempDir())
+	fake := filepath.Join(tmp, "fakebin")
+	t.Setenv("PATH", fake)
+	t.Setenv("PNPM_HOME", "")
+	file(t, filepath.Join(fake, "pnpm"), "#!/bin/sh\n")
+	home := filepath.Join(tmp, ".pnpm-global")
+	shim := file(t, filepath.Join(home, "codex"), strings.ReplaceAll(pnpm10CodexShim, "$PNPM_HOME", home))
+	os.MkdirAll(filepath.Join(home, "global/5/.pnpm"), 0o755)
+	u := howInstalled(cliSpecs["codex"], shim)
+	if u == nil || u.via != "pnpm" || u.path != home {
+		t.Fatalf("pnpm: %+v", u)
+	}
+	env := updateEnv(u)
+	if !slices.Contains(env, "PNPM_HOME="+home) {
+		t.Errorf("no PNPM_HOME=%s in %q", home, env)
+	}
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); k == "PATH" && !strings.HasPrefix(v, home+string(os.PathListSeparator)) {
+			t.Errorf("PATH %q doesn't start with %s", v, home)
+		}
+	}
+	// its uninstall the same
+	if un := uninstaller(u); un == nil || !slices.Contains(updateEnv(un), "PNPM_HOME="+home) {
+		t.Errorf("uninstall: %+v", un)
+	}
+	// a PNPM_HOME magpie was started with stays the one pnpm reads
+	t.Setenv("PNPM_HOME", filepath.Join(tmp, "theirs"))
+	for _, kv := range updateEnv(u) {
+		if k, v, _ := strings.Cut(kv, "="); k == "PNPM_HOME" && v != filepath.Join(tmp, "theirs") {
+			t.Errorf("PNPM_HOME %q over the user's", v)
+		}
+	}
+	// a shim with no global/ beside it says nothing of PNPM_HOME
+	other := file(t, filepath.Join(tmp, "elsewhere/codex"), strings.ReplaceAll(pnpm10CodexShim, "$PNPM_HOME", home))
+	if u := howInstalled(cliSpecs["codex"], other); u == nil || u.path != "" {
+		t.Errorf("no global/: %+v", u)
+	}
+}
+
 // An agent's CLI installed with bun is updated by bun add -g, which can't
 // use a SOCKS5 proxy (#1409): it is given the bridge in front of it. npm,
 // which can, is given the proxy as it is.
@@ -647,7 +756,7 @@ func TestGrokInstalled(t *testing.T) {
 	file(t, filepath.Join(other, exe("grok")), "MZ")
 	t.Setenv("PATH", other)
 
-	a := &Agent{ID: "grok", Name: "Grok Build"} // no Bin, as grok(home)
+	a := &Agent{ID: "grok", Name: "Grok Build CLI"} // no Bin, as grok(home)
 	if _, ok := a.CLI(); ok {
 		t.Fatal("PATH's grok taken for Grok Build")
 	}
@@ -847,3 +956,28 @@ func TestHowInstalledBunWindowsShim(t *testing.T) {
 		}
 	}
 }
+
+// pnpm10CodexShim is the shim pnpm 10.34.10 wrote for `pnpm add -g
+// @openai/codex` (PNPM_HOME for $PNPM_HOME); its backquotes as written.
+var pnpm10CodexShim = `#!/bin/sh
+basedir=$(dirname "$(echo "$0" | sed -e 's,\\,/,g')")
+
+case ` + "`" + `uname` + "`" + ` in
+    *CYGWIN*|*MINGW*|*MSYS*)
+        if command -v cygpath > /dev/null 2>&1; then
+            basedir=` + "`" + `cygpath -w "$basedir"` + "`" + `
+        fi
+    ;;
+esac
+
+if [ -z "$NODE_PATH" ]; then
+  export NODE_PATH="$PNPM_HOME/global/5/.pnpm/@openai+codex@0.179.0/node_modules/@openai/codex/node_modules:$PNPM_HOME/global/5/.pnpm/@openai+codex@0.179.0/node_modules:$PNPM_HOME/global/5/.pnpm/node_modules"
+else
+  export NODE_PATH="$PNPM_HOME/global/5/.pnpm/@openai+codex@0.179.0/node_modules/@openai/codex/node_modules:$PNPM_HOME/global/5/.pnpm/@openai+codex@0.179.0/node_modules:$PNPM_HOME/global/5/.pnpm/node_modules:$NODE_PATH"
+fi
+if [ -x "$basedir/node" ]; then
+  exec "$basedir/node"  "$basedir/global/5/.pnpm/@openai+codex@0.179.0/node_modules/@openai/codex/bin/codex.js" "$@"
+else
+  exec node  "$basedir/global/5/.pnpm/@openai+codex@0.179.0/node_modules/@openai/codex/bin/codex.js" "$@"
+fi
+`

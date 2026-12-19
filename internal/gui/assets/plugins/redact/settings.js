@@ -1,10 +1,16 @@
-// Settings › Privacy's Instead of masking, send to, and Masked words and
+// Settings › Privacy & Security's Instead of masking, send to, and Masked words and
 // Never mask as lists, Masked words as dots until Show (the redact
 // plugin's part of Settings). Run after app.js, whose helpers it shares
 // (el, icon, openPicker, modelOpt, prefWrite, api), and before start.js
 // draws Settings. It wraps renderRedact, so app.js carries none of it: the row
 // shows while anything is masked, after the masked-words rows, and then
 // the providers sent unmasked (unmaskedRow).
+
+// a rule's kind as its placeholders have it (redact.RuleKind)
+function maskRuleKind(k) {
+  const x = String(k || "").trim().toUpperCase().replace(/[ .-]/g, "_").replace(/[^A-Z0-9_]/g, "").replace(/^_+|_+$/g, "");
+  return x || "CUSTOM";
+}
 
 // redactRouteRow: where a request masking would change goes instead
 // (redactRouteTo, jessyoungyu on X): Off masks it as before; a model whose
@@ -176,8 +182,31 @@ function wordList(key, list, ph, label, save, savedNow) {
   const no = el("button", "text", t("Cancel"));
   no.type = "button";
   no.onclick = close;
+  // a file of words (JenrySun on X: one Export wrote, or the user's own)
+  // is read into the box, after what it holds, and imported as a paste
+  // is: added to the list, never in place of it
+  const file = el("input");
+  file.type = "file";
+  file.accept = ".txt,.csv,text/plain,text/csv";
+  file.hidden = true;
+  file.onchange = async () => {
+    const f = file.files[0];
+    file.value = "";
+    if (!f) return;
+    if (f.size > WORDS_FILE_MAX) return void status(t("{name} is too big for a list of words", { name: f.name }), "err");
+    let text;
+    try { text = await f.text(); } catch (e) { return void status(e.message, "err"); }
+    const had = area.value.replace(/\s+$/, "");
+    area.value = had ? had + "\n" + text : text;
+    wordImport = { key, text: area.value };
+    counted();
+    area.focus(NO_SCROLL);
+  };
+  const pick = el("button", "text word-import-file", t("Choose a file…"));
+  pick.type = "button";
+  pick.onclick = () => file.click();
   const bar = el("div", "word-import-bar");
-  bar.append(count, el("span", "grow"), no, bring);
+  bar.append(pick, file, count, el("span", "grow"), no, bring);
   imp.append(area, bar);
   counted();
   box.append(imp);
@@ -191,13 +220,53 @@ function wordList(key, list, ph, label, save, savedNow) {
     imp.hidden = false;
     area.focus(NO_SCROLL);
   };
-  const out = el("button", "text word-copy", t("Copy"));
+  // Export, in the app's menu: Copy, or Save as a file (JenrySun on X), a
+  // word a line either way, as Import… takes it back
+  const out = el("button", "text word-export");
   out.type = "button";
-  out.title = t("Copy the list, one word a line");
+  menuOf(out);
+  out.append(el("span", "", t("Export")), svg(CHEV, 11, 1.6));
   out.disabled = !cur.length;
-  out.onclick = () => copy(cur.map((o) => o.w).join("\n"), "", out, t("Words copied: {n}", { n: cur.length }));
+  out.onclick = (e) => {
+    e.stopPropagation();
+    if (out.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(out, [
+      { v: "copy", name: "Copy", note: "" },
+      { v: "file", name: "Save as a file", note: "" },
+    ], null, (v) => {
+      out.focus(NO_SCROLL);
+      const text = cur.map((o) => o.w).join("\n");
+      if (v === "copy") copy(text, "", out, t("Words copied: {n}", { n: cur.length }));
+      else saveWords(key, text, out);
+    }, "Export", "word-export-menu", "right");
+  };
   box.tools = [open, out];
   return box;
+}
+// WORDS_FILE_MAX: the most of a file Import… reads, far past any list
+const WORDS_FILE_MAX = 4 << 20;
+// saveWords: a list as a text file, a word a line. In magpie web the
+// browser downloads what the page has; in the app the server writes the
+// saved list to Downloads and the status says where
+async function saveWords(key, text, b) {
+  const name = key === "allow" ? "magpie-never-mask" : "magpie-masked-words";
+  if (web) {
+    const a = el("a");
+    a.href = URL.createObjectURL(new Blob([text + "\n"], { type: "text/plain;charset=utf-8" }));
+    a.download = name + ".txt";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60e3);
+    return;
+  }
+  b.disabled = true;
+  try {
+    const r = await api("masking/words/export", { list: key });
+    status(t("Saved to {path}", { path: r.path }), "ok");
+  } catch (err) {
+    status(err.message, "err");
+  } finally {
+    b.disabled = false;
+  }
 }
 // wordRow: the row a wordList sits under, its words above and the list
 // across the row's width
@@ -475,6 +544,203 @@ function maskSetRow(s, sel) {
     try { area.setSelectionRange(...sel); } catch {}
   }
 }
+// renderMaskActions: Settings › Privacy & Security's Instead of masking, what is done
+// with each kind found (redactActions), drawn by renderRedact; moved here
+// from app.js, which carries none of the redact page
+let maskActAll = false;
+// the personal kinds, which wait behind "Show all kinds" (redact.Categories)
+const MASK_PERSONAL_KINDS = ["EMAIL", "PHONE", "ID_CARD", "BANK_CARD", "PERSON", "ADDRESS", "ACCOUNT", "SSN", "PASSPORT", "IBAN", "BIRTHDAY", "MAC", "SERIAL", "USCC", "USERNAME", "HOSTNAME", "IP", "BUCKET"];
+function maskActKinds(s) {
+  const acts = s.redactActions || {}, first = [], rest = [];
+  const add = (k, front) => {
+    if (first.includes(k) || rest.includes(k)) return;
+    (front || acts[k] ? first : rest).push(k);
+  };
+  if (s.redact) {
+    for (const k of MASK_SECRET_KINDS) add(k, true);
+    for (const r of s.redactRules || []) add(maskRuleKind(r.kind), true);
+  }
+  if (s.redactWords?.length) add("TERM", true);
+  if (s.redactPersonal) for (const k of MASK_PERSONAL_KINDS) add(k, false);
+  // a choice kept for a kind not masked now stays in view, to be undone
+  for (const k of Object.keys(acts)) add(k, true);
+  return { first, rest };
+}
+function renderMaskActions(s) {
+  const box = $("#maskActList");
+  if (!box) return;
+  box.replaceChildren();
+  const acts = s.redactActions || {};
+  const set = (next) => writingPrefs(api("settings/redact-actions", { actions: next }))
+    .then((ns) => { prefs = ns; renderSettings(); status(t("Saved"), "ok", 1500); })
+    .catch(settingsErr);
+  const row = (name, sub, ...tools) => {
+    const r = el("div", "row pref");
+    const who = el("div", "who"), val = el("div", "val");
+    who.append(el("div", "name", name), el("div", "sub", sub));
+    val.append(...tools);
+    r.append(who, val);
+    box.append(r);
+    return r;
+  };
+  const { first, rest } = maskActKinds(s);
+  if (!first.length && !rest.length) {
+    row(t("Mask everything found"), t("Turn on Mask secrets or Mask personal data first"));
+  }
+  for (const k of maskActAll ? [...first, ...rest] : first) {
+    const now = acts[k] || "mask";
+    const r = row(maskKindName(k), t(MASK_ACT_SUB[now]),
+      segs([["mask", t("Mask")], ["warn", t("Warn")], ["block", t("Block")]], now, (v) => {
+        const next = { ...acts };
+        if (v === "mask") delete next[k]; else next[k] = v;
+        set(next);
+      }));
+    r.classList.add("mask-act");
+    r.dataset.kind = k;
+    r.querySelector(".name").prepend(maskDot(k));
+    if (now !== "mask") r.querySelector(".sub").classList.add(now === "block" ? "act-block" : "act-warn");
+  }
+  if (rest.length) {
+    const more = el("button", "text", maskActAll ? t("Show fewer") : t("Show all kinds ({n} more)", { n: rest.length }));
+    more.onclick = () => { maskActAll = !maskActAll; renderSettings(); };
+    row(t("Personal data"), t("Emails, phone numbers, names and the rest, masked unless set here"), more).classList.add("mask-act-more");
+  }
+  // Never mask's list goes under these, the redact plugin's (wordList)
+}
+
+// imageRows: the text in the images a request carries (rigentei on X),
+// read on this computer and covered where masking finds a value in it
+// (internal/imgmask), on unless turned off; Unavailable where this system
+// has no reader, so such images go as written. Holding a request back
+// for an image left unread is rare, so it sits under Advanced (privacyFold),
+// with PP-OCR's row (ocrRow) on every system (rigentei on X: it was
+// beside Text in images in Docker and under Advanced on Windows). While
+// nothing is masked it waits, as the model and the rules do.
+function imageRows(find, s, keep, why) {
+  const onOff = (on, fn) => segs([["off", t("Off")], ["on", t("On")]], on ? "on" : "off", (v) => fn(v === "on"));
+  const r = el("div", "row pref");
+  r.id = "redactImagesRow";
+  const who = el("div", "who"), val = el("div", "val");
+  who.append(el("div", "name", t("Text in images")));
+  if (why) {
+    who.append(el("div", "sub", why));
+    val.append(el("span", "static-pill", t("Off")));
+  } else {
+    if (!s.imageReader && !s.redactImagesOff) val.append(el("span", "static-pill", t("Unavailable")));
+    val.append(onOff(!s.redactImagesOff, (on) => savePrefs({ ...keep, redactImagesOff: !on })));
+  }
+  r.append(who, val);
+  find.append(r);
+  if (s.redactImagesOff || why) {
+    clearTimeout(ocrTimer);
+    privacyFold("ocr", []);
+    return void privacyFold("img", []);
+  }
+  const h = el("div", "row pref");
+  h.id = "redactImagesStrictRow";
+  const hw = el("div", "who"), hv = el("div", "val");
+  hw.append(el("div", "name", t("Hold back requests with unread images")));
+  hv.append(onOff(!!s.redactImagesStrict, (redactImagesStrict) => savePrefs({ ...keep, redactImagesStrict })));
+  h.append(hw, hv);
+  // open where nothing reads images yet, so PP-OCR's download, which
+  // makes Unavailable go, is in sight
+  privacyFold("img", [h], !!s.redactImagesStrict, !s.imageReader);
+  ocrRow(s);
+}
+// privacyModelRow: the local masking model (internal/pii); its controls and
+// status live in privacymodel.js, imported when Settings › Privacy & Security draws it.
+function privacyModelRow(box, why) {
+  const r = el("div", "row pref" + (why ? " pm-wait" : ""));
+  r.id = "privacyModelRow";
+  const name = () => { const n = el("div", "name", t("Find with a local model")); n.append(el("span", "badge new", t("New"))); return n; };
+  const who = el("div", "who");
+  who.append(name(), el("div", why ? "sub say" : "sub", why || t("Names, addresses and passwords no rule can find, found by a model that runs on this computer")));
+  r.append(who);
+  box.append(r);
+  if (why) { window.pmStop?.(); return; }
+  if (window.pmFill) pmFill(r, name);
+  else import("../../privacymodel.js").then(() => pmFill(r, name), () => {});
+}
+
+// privacyFold: Privacy's one Advanced, at the page's foot (rigentei on X:
+// the local model's Models folder had an Advanced at How it's found's
+// foot, and PP-OCR with Hold back another under it; devjia on Discord:
+// How it's found's Advanced and the page's own were two on one page).
+// It holds each part's rows in the page's order (moreRows): the local
+// model's (pmfolder.js), PP-OCR's (ocrRow), the images' own, then how
+// long recorded gateway conversations are kept (sessions' settings.js),
+// then the skill check's switch (skillcheckpref.js, gandli on X).
+// It goes when no part has a row. A part says whether a value of its
+// isn't its default (open: it opens, as Advanced does elsewhere) and
+// whether it wants it open while the user hasn't chosen (auto: nothing
+// reads images yet); once opened or closed by hand it stays so, a
+// redraw of the page included.
+let privacyMoreOpen = null;
+const privacyWhy = {};
+function privacyFold(part, rows, open = false, auto = false) {
+  const list = $("#privacyMoreList"), d = list?.closest("details");
+  if (!d) return;
+  // a toggle the page made (d.set) is not the user's choice
+  d.ontoggle ||= () => { if (d.open !== d.set) privacyMoreOpen = d.set = d.open; };
+  moreRows(list, part, rows);
+  privacyWhy[part] = rows.length ? [open, auto] : [false, false];
+  const why = Object.values(privacyWhy);
+  // opened of itself, it stays open when what opened it goes (the
+  // download that ends Unavailable is clicked in it)
+  if (privacyMoreOpen === null && why.some((w) => w[1])) privacyMoreOpen = true;
+  d.set = !!privacyMoreOpen || why.some((w) => w[0]);
+  if (d.open !== d.set) d.open = d.set;
+}
+// ocrRow: Read images with a local model (rigentei on X), PP-OCR, a
+// reader for the text in images that runs on this computer, downloaded
+// once (/api/image-reader, pii's ocr.go). On, images are read by it in
+// place of the system's own; off, by the system's (Vision, Windows OCR,
+// Tesseract), or by nothing where it has none, which the row says. Its
+// controls are Find with a local model's (privacymodel.js's pmVal): the
+// model picked by the app's menu, PP-OCR alone so far, and Off and On,
+// as rigentei asked. Its state is read on each draw, and each second
+// while it downloads; when the reader changes, Text in images'
+// Unavailable follows.
+let ocrState = null, ocrTimer = 0;
+function ocrSub(m) {
+  const size = fmtBytes(m.size);
+  if (m.downloading) return t("Downloading the model: {done} of {total}", { done: fmtBytes(m.done || 0), total: fmtBytes(m.total || m.size) });
+  if (m.error) return t("The download stopped: {error}", { error: m.error });
+  if (m.on) return t("Reads text in images ({size} on disk)", { size });
+  if (m.system) return m.installed ? t("Off: images are read by {reader}. The model is downloaded ({size})", { reader: m.system, size }) : t("Off: images are read by {reader}. Turning it on downloads {size} once", { reader: m.system, size });
+  return m.installed ? t("Off: nothing on this computer reads images. The model is downloaded ({size})", { size }) : t("Off: nothing on this computer reads images. Turning it on downloads {size} once", { size });
+}
+// a model for images in the picker: its size, and whether it is downloaded
+const ocrOption = (x) => ({ v: x.model, name: x.name || x.model, literalName: true, note: fmtBytes(x.size) + (x.installed ? " · " + t("downloaded") : "") });
+function ocrRow(s) {
+  clearTimeout(ocrTimer);
+  const draw = (m, fresh) => {
+    if (!m?.model || !$("#redactImagesRow")) return void privacyFold("ocr", []);
+    if (fresh && s.imageReader !== m.reader) {
+      s.imageReader = m.reader;
+      const pill = $("#redactImagesRow .static-pill");
+      if (m.reader) pill?.remove();
+      else if (!pill && !s.redactImagesOff) $("#redactImagesRow .val").prepend(el("span", "static-pill", t("Unavailable")));
+    }
+    if (!window.pmVal) return;
+    const r = el("div", "row pref");
+    r.id = "imageReaderRow";
+    const who = el("div", "who");
+    who.append(el("div", "name", t("Read images with a local model")), el("div", m.downloading || m.error || !m.on && !m.system ? "sub say" : "sub", ocrSub(m)));
+    r.append(who, pmVal(m, act, { pick: true, option: ocrOption }));
+    privacyFold("ocr", [r]);
+    clearTimeout(ocrTimer);
+    if (m.downloading) ocrTimer = setTimeout(load, 1000);
+  };
+  const got = (m) => { ocrState = m; draw(m, true); };
+  const load = () => api("image-reader").then(got).catch(() => {});
+  const act = (doing, model) => api("image-reader", { do: doing, model }).then(got).catch((e) => { statusTErr(e); load(); });
+  draw(ocrState);
+  // its controls are privacymodel.js's, which Find with a local model's
+  // row imports too (one module, by its address)
+  if (window.pmVal) load();
+  else import("../../privacymodel.js").then(load, () => {});
+}
 {
   const draw = renderRedact;
   renderRedact = function (s, keep) {
@@ -485,6 +751,45 @@ function maskSetRow(s, sel) {
     const ssel = sa && [sa.selectionStart, sa.selectionEnd];
     wordsRedrawing = true;
     try { draw(s, keep); } finally { wordsRedrawing = false; }
+    // a plugin's own rules (magpie.privacyRules): one switch a group, one
+    // each kind under it, saved with the built-in kinds in redactKinds
+    if (s.redactPersonal) {
+      const kinds = s.redactKinds || {};
+      const at = $("#redactWordsAnyCaseRow");
+      const put = (r) => { if (at) at.before(r); else $("#redactList").append(r); };
+      for (const g of s.privacyGroups || []) {
+        const head = el("div", "row pref redact-kind");
+        head.dataset.redact = g.id;
+        const who = el("div", "who");
+        if (g.error) {
+          who.append(el("div", "name", g.name), el("div", "sub err", g.error));
+          head.append(who);
+          put(head);
+          continue;
+        }
+        const on = g.categories.some((c) => kinds[c.id] ?? c.on);
+        who.append(el("div", "name", g.name), el("div", "sub", g.summary || g.categories.map((c) => c.name).join(" · ")));
+        const val = el("div", "val");
+        val.append(segsOO(on, (v) => {
+          const next = { ...kinds };
+          for (const c of g.categories) next[c.id] = v;
+          savePrefs({ ...keep, redactKinds: next });
+        }));
+        head.append(who, val);
+        put(head);
+        for (const c of g.categories) {
+          const r = el("div", "row pref redact-kind");
+          r.dataset.redact = c.id;
+          const who = el("div", "who");
+          who.append(el("div", "name", c.name));
+          if (c.summary) who.append(el("div", "sub", c.summary));
+          const val = el("div", "val");
+          val.append(segsOO(kinds[c.id] ?? c.on, (v) => savePrefs({ ...keep, redactKinds: { ...kinds, [c.id]: v } })));
+          r.append(who, val);
+          put(r);
+        }
+      }
+    }
     const wl = wordList("words", s.redactWords || [], t("names, codenames, hosts"), t("Masked words"), (redactWords) => savePrefs({ ...keep, redactWords }), () => prefs?.redactWords);
     const words = wordRow(t("Masked words"), t("Your own words to keep from vendors, one on each row"), wl, ...wl.tools);
     const at = $("#redactWordsAnyCaseRow");
@@ -522,11 +827,17 @@ function maskSetRow(s, sel) {
     if (s.redact || s.redactPersonal || (s.redactWords || []).length) redactRouteRow(s);
     unmaskedRow(s);
     maskSetRow(s, ssel);
+    // after the rules in how a value is found, waiting with them while
+    // nothing is masked
+    const find = $("#findList");
+    // the local model's rows go with it (privacyModelRow draws none then)
+    if (!(s.redact || s.redactPersonal)) privacyFold("pm", []);
+    if (find) imageRows(find, s, keep, s.redact || s.redactPersonal ? "" : t("Turn on Mask secrets or Mask personal data first"));
   };
 }
 
 // Plugins › Built-in › Masking's own line (featGo): on, with nothing
-// chosen to mask, it says so beside the way to Settings › Privacy, where
+// chosen to mask, it says so beside the way to Settings › Privacy & Security, where
 // what to mask is chosen (the scattered settings audit after netube99 on X)
 featWho.redact = (line, f) => {
   if (!f.on) return;

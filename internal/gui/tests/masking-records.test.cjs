@@ -65,7 +65,7 @@ const records = [
     values: [{ p: KEY, k: "API_KEY", b: "rule", h: "sk-p", l: 24, n: 2, known: true }, { p: MAIL, k: "EMAIL", b: "rule", h: "a", l: 15, n: 1, known: true }],
     snips: { [KEY]: `export OPENAI_API_KEY=${KEY} # mail ${MAIL}`, [MAIL]: `…_KEY=${KEY} # mail ${MAIL}` } },
   // from before a restart: no body, no values in memory
-  { key: K1, t: ago(300e3), route: "search", what: "search", agent: "codex", provider: "openai", model: "gpt-5", n: 1,
+  { key: K1, t: ago(300e3), route: "search", what: "search", agent: "codex", provider: "openai", model: "gpt-5", n: 1, restarted: true, started: ago(200e3),
     values: [{ p: NAME, k: "PERSON", b: "model", h: "", l: 3, n: 1 }], snips: { [NAME]: `ask ${NAME} about it` } },
 ];
 
@@ -75,7 +75,7 @@ function serve(lang, sum, asked, opts = {}) {
   return async (route) => {
     const req = route.request(), url = new URL(req.url());
     const json = (data) => route.fulfill({ json: data });
-    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true};` });
+    if (url.pathname === "/boot.js") return route.fulfill({ contentType: "text/javascript", body: `window.bootPrefs = {lang:"${lang}",theme:"light",web:true${opts.gateway ? ",gateway:true" : ""}};` });
     if (url.pathname === "/wails/runtime.js") return route.fulfill({ contentType: "text/javascript", body: "export const Window = {};" });
     if (url.pathname === "/api/state") return json({ agents: [{ id: "claude", name: "Claude Code", icon: "claudecode-color", fields: [] }, { id: "codex", name: "Codex", icon: "codex-color", fields: [] }, { id: "pi", name: "Pi", fields: [] }], profiles: [], settings });
     if (url.pathname === "/api/settings") {
@@ -395,7 +395,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.locator("#maskCard .primary").click();
       const none = page.locator("#maskCard .msk-flow-none");
       await none.locator("button").waitFor();
-      if (lang === "en") assert.match(await none.innerText(), /^Only keys, passwords and tokens are masked now.*Mask personal data is on, in Settings › Privacy$/s);
+      if (lang === "en") assert.match(await none.innerText(), /^Only keys, passwords and tokens are masked now.*Mask personal data is on, in Settings › Privacy & Security$/s);
       else for (const w of ["Only keys", "Emails and phone", "A request that carries"]) assert(!(await none.innerText()).includes(w), `${w} left in English`);
       assert.deepEqual(await wide(page), { page: false, over: [] });
       await shot(page, `${engine}-${lang}-secrets-only`);
@@ -409,7 +409,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       t.after(() => browser.close());
       await page.locator("#maskCard .msk-head").waitFor();
       assert.equal(await page.locator("#maskCard.off").count(), 0, "words alone mask, the card says off");
-      // the way off is Settings › Privacy, where the words are: a click
+      // the way off is Settings › Privacy & Security, where the words are: a click
       // here that turned the switches off would leave words masking
       const off = page.locator("#maskCard .msk-head button");
       assert.equal(await off.count(), 1, "one way off, no Turn on masking while words mask");
@@ -481,7 +481,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await page.goto("http://magpie.test/?view=masking&key=" + K1);
     await page.locator("#maskOne .msk-gone").waitFor();
     assert.equal(new URL(page.url()).searchParams.get("key"), null, "read once");
-    // and Settings › Privacy links to the page
+    // and Settings › Privacy & Security links to the page
     await page.goto("http://magpie.test/?view=settings&tab=privacy");
     await page.locator("#redactList .row", { hasText: "What was masked" }).locator("button").click();
     await page.locator("#maskCard .msk-num").waitFor();
@@ -523,7 +523,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
 // disk (maskrec). The page says that once, and doesn't say the lines are
 // still there (brianeee2 on X, in Docker, took it for a missing volume).
 const restarted = {
-  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 1,
+  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 1, restarted: true, started: ago(200e3),
     values: [{ p: NAME, k: "PERSON", b: "model", h: "", l: 3, n: 1 }] }],
   sent: {},
 };
@@ -549,6 +549,67 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.deepEqual(errors, []);
     });
   }
+}
+
+// sppp on Discord: a record from that afternoon said magpie had restarted
+// when it hadn't. Its text and values had been let go for newer requests
+// (memory keeps the newest only), magpie running all along. Only a record
+// the server says is from before this magpie started says restarted; this
+// one, and its value pointed at in the list, say they were let go.
+const letGo = {
+  records: [{ key: K1, t: ago(300e3), route: "chat", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 5,
+    values: [{ p: MAIL, k: "EMAIL", b: "rule", h: "a", l: 15, n: 4 }, { p: NAME, k: "PERSON", b: "rule", h: "", l: 3, n: 1 }] }],
+  sent: {}, known: { [MAIL]: undefined },
+};
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "de", "ko"]) {
+    test(`${engine} ${lang}: a request let go for newer ones, magpie still running, doesn't say it restarted`, async (t) => {
+      const { browser, page, errors, asked } = await open(engine, lang, 640, summary, "", letGo);
+      t.after(() => browser.close());
+      const restart = await page.evaluate(() => [
+        t("Not known after a restart"),
+        t("Not in memory: magpie has restarted since. The value itself is never written to disk"),
+        t("What was written is kept in memory only, and magpie has restarted since. Still here: each value's kind, length and first characters, and the line around each placeholder as the vendor got it."),
+        t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie has restarted since. The record keeps each value's kind, length and first characters."),
+        t("This request's text and the values masked in it were kept in memory only, never on disk, and magpie restarted after it, at {when}. The record keeps each value's kind, length and first characters.").split("{when}")[0],
+      ]);
+      const saysRestart = (said) => restart.find((r) => said.includes(r)) || (lang === "en" && /restarted|after a restart/i.test(said) && said);
+      // the value masked most whose value is gone, pointed at: let go, no restart
+      await page.locator("#maskList .msk-bar .segs .opt").nth(1).click();
+      await page.locator("#maskList .msk-vrow").nth(1).hover();
+      const tip = page.locator(".mask-tip .v.gone");
+      await tip.waitFor();
+      const tipSaid = await tip.innerText();
+      assert(!saysRestart(tipSaid), `the tip says restarted: ${tipSaid}`);
+      assert.equal(tipSaid, await page.evaluate(() => t("No longer in memory: magpie keeps values for the newest requests only. The value itself is never written to disk")));
+      await page.mouse.move(0, 0);
+      // the request itself
+      await page.goto("http://magpie.test/?view=masking&key=" + K1);
+      const one = page.locator("#maskOne");
+      await until(() => asked.includes("sent " + K1));
+      await one.locator(".msk-gone").waitFor();
+      const said = await one.innerText();
+      assert(!saysRestart(said), `says restarted: ${said}`);
+      assert.equal((await one.locator(".msk-gone").innerText()).trim(), await page.evaluate(() => t("This request's text and the values masked in it are no longer in memory: magpie keeps them for the newest requests only, never on disk. The record keeps each value's kind, length and first characters.")));
+      const gone = await page.evaluate(() => t("No longer in memory"));
+      assert(said.includes(gone), "step 5 and In the answer say it was let go");
+      await untranslated(page, lang);
+      assert.deepEqual(await wide(page), { page: false, over: [] });
+      assert.deepEqual(errors, []);
+    });
+  }
+  test(`${engine}: a request from before a restart says so, and when`, async (t) => {
+    const started = ago(200e3);
+    const { browser, page, errors } = await open(engine, "en", 640, summary, "?view=masking&key=" + K1, { ...letGo, records: [{ ...letGo.records[0], restarted: true, started }] });
+    t.after(() => browser.close());
+    const one = page.locator("#maskOne");
+    await one.locator(".msk-gone").waitFor();
+    const said = await one.locator(".msk-gone").innerText();
+    assert.match(said, /magpie restarted after it, at /);
+    assert(said.includes(await page.evaluate((s) => stamp(s), started)), `names when: ${said}`);
+    assert.match(await one.locator(".msk-steps").innerText(), /Not known after a restart/);
+    assert.deepEqual(errors, []);
+  });
 }
 
 // #4045 (shensmart on Discord): without the request's text, Original and
@@ -589,6 +650,103 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await content.locator(".segs button:disabled").count(), 0, "values in memory still give Original");
       await content.locator(".segs button").first().click();
       assert.match(await content.locator(".msk-msg .msk-text").first().innerText(), /Ann/);
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+// rigentei on X (magpie in Docker): a password read off an ssh card's
+// screenshot was masked in the image, and the details showed neither what
+// it was nor what the vendor got. A value found in an image has no text of
+// the request around it, so it is an item of its own: the value as written
+// here, its placeholder as the vendor got it, and the image as it went.
+const PW = "{{PASSWORD_duypnln2}}";
+// a 1x1 PNG, as an agent sends a screenshot (Anthropic's source.data)
+const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const pictured = {
+  records: [{ key: K5, t: ago(60e3), route: "messages", what: "chat", agent: "claude", provider: "anthropic", model: "claude-opus-4-1", n: 1, held: true,
+    values: [{ p: PW, k: "PASSWORD", b: "model", h: "r", l: 5, n: 1, img: true, known: true }] }],
+  sent: { [K5]: JSON.stringify({ model: "claude-opus-4-1", system: "You are Claude Code. " + filler, messages: [
+    { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: PNG } }, { type: "text", text: "log in to this board" }] }] }) },
+  known: { [PW]: "radxa" },
+};
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) for (const width of lang === "en" ? [1100, 420] : [420]) {
+    test(`${engine} ${lang} ${width}px: a value read off an image shows as written and as the vendor got it`, async (t) => {
+      const { browser, page, errors } = await open(engine, lang, width, summary, "?view=masking&key=" + K5, pictured);
+      t.after(() => browser.close());
+      const one = page.locator("#maskOne"), item = one.locator(".msk-imgmsg");
+      await item.waitFor();
+      assert.equal(await one.locator(".msk-gone").count(), 0, "nothing said gone");
+      const [here, vendor] = await item.locator(".msk-text").all();
+      assert.deepEqual(await here.locator("mark").allTextContents(), ["radxa"], "as written here");
+      assert.deepEqual(await vendor.locator("mark").allTextContents(), [PW], "as the vendor got it");
+      const pic = vendor.locator("img.msk-pic");
+      assert.equal(await pic.count(), 1, "the image as it went");
+      assert.equal(await pic.getAttribute("src"), "data:image/png;base64," + PNG);
+      await page.waitForFunction(() => document.querySelector("#maskOne img.msk-pic")?.complete);
+      assert(await pic.evaluate((i) => i.naturalWidth === 1), "the image drawn");
+      // the image's leaf is not shown again as text, folded or not
+      assert.doesNotMatch(await one.locator(".msk-content").innerText(), /iVBOR/);
+      // picked, the value lights its places in the item
+      await stillClick(page, one.locator(".msk-val").first());
+      assert.equal(await item.locator("mark.lit").count(), 2);
+      await untranslated(page, lang);
+      assert.deepEqual(await wide(page), { page: false, over: [] });
+      await shot(page, `pictured-${engine}-${lang}-${width}`);
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+// each protocol's image as it went: Chat's data: URL, and Gemini's
+// inlineData beside its mimeType
+const bodies = {
+  chat: { model: "gpt-5", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64," + PNG } }, { type: "text", text: "log in to this board" }] }] },
+  gemini: { contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data: PNG } }, { text: "log in to this board" }] }] },
+};
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const [proto, body] of Object.entries(bodies)) {
+    test(`${engine} ${proto}: the image a value was read off is shown as it went`, async (t) => {
+      const { browser, page, errors } = await open(engine, "en", 1100, summary, "?view=masking&key=" + K5, { ...pictured, sent: { [K5]: JSON.stringify(body) } });
+      t.after(() => browser.close());
+      const pic = page.locator("#maskOne .msk-imgmsg img.msk-pic");
+      await pic.waitFor();
+      assert.equal(await pic.getAttribute("src"), "data:image/png;base64," + PNG);
+      assert.doesNotMatch(await page.locator("#maskOne .msk-content").innerText(), /iVBOR/);
+      assert.deepEqual(errors, []);
+    });
+  }
+}
+
+// Show request content off (in gateway mode, as in Docker, unless turned
+// on) keeps no text and no value of a request: the page says that, not
+// that magpie restarted, and a record of this run says nothing was put
+// back rather than that it can't be known (rigentei on X)
+const hiddenRec = { ...pictured, records: [{ ...pictured.records[0], hidden: true, values: [{ ...pictured.records[0].values[0], known: false }] }], sent: {}, known: {} };
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh", "zh-TW", "ja", "de"]) for (const gateway of [false, true]) {
+    test(`${engine} ${lang}${gateway ? " gateway mode" : ""}: request content not kept says why, not a restart`, async (t) => {
+      const { browser, page, errors } = await open(engine, lang, 640, summary, "?view=masking&key=" + K5, { ...hiddenRec, gateway });
+      t.after(() => browser.close());
+      const one = page.locator("#maskOne"), gone = one.locator(".msk-gone");
+      await gone.waitFor();
+      assert.equal(await gone.count(), 1);
+      const said = (await gone.innerText()).trim();
+      const restart = await page.evaluate(() => t("Not known after a restart"));
+      const keeps = await page.evaluate(() => t("magpie keeps none of what requests said"));
+      assert(said.includes(keeps), `says no request text is kept: ${said}`);
+      assert(!(await one.innerText()).includes(restart), "a restart said");
+      assert.equal(await one.locator(".msk-imgmsg").count(), 0, "no image item without the image or the value");
+      const go = gone.locator("button");
+      if (gateway) assert.equal(await go.count(), 0, "gateway mode: no setting to go to here");
+      else {
+        assert.equal(await go.count(), 1);
+        await go.click();
+        await page.locator("#hideRequestTextRow").waitFor({ state: "attached" });
+      }
+      await untranslated(page, lang);
+      assert.deepEqual(await wide(page), { page: false, over: [] });
       assert.deepEqual(errors, []);
     });
   }
@@ -700,5 +858,28 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     await list.locator(".msk-row").first().waitFor();
     assert.equal(await list.locator(".msk-row").count(), 3, "every record still listed");
     assert.deepEqual(errors, []);
+  });
+
+  // #10310: when only one of putBack / notPutBack is non-zero and the other
+  // is omitted from JSON, the stat line must render 0 rather than "undefined".
+  test(`${engine}: omitted zero notPutBack or putBack renders 0, never undefined (#10310)`, async (t) => {
+    for (const [label, patch, want] of [
+      ["only putBack", { putBack: 58, notPutBack: undefined }, ["11", "9", "1", "58", "0"]],
+      ["only notPutBack", { putBack: undefined, notPutBack: 3 }, ["11", "9", "1", "0", "3"]],
+    ]) {
+      const { browser, page, errors } = await open(engine, "zh", 1100, (days) => {
+        const s = { ...summary(days), ...patch };
+        if (s.putBack === undefined) delete s.putBack;
+        if (s.notPutBack === undefined) delete s.notPutBack;
+        return s;
+      });
+      t.after(() => browser.close());
+      const card = page.locator("#maskCard");
+      await card.locator(".msk-stats b").first().waitFor();
+      const nums = await card.locator(".msk-stats b").allTextContents();
+      assert.deepEqual(nums, want, label);
+      assert(!(await card.locator(".msk-stats").innerText()).includes("undefined"), `${label}: rendered undefined`);
+      assert.deepEqual(errors, []);
+    }
   });
 }

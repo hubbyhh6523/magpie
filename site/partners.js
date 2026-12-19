@@ -87,7 +87,7 @@ export const PARTNERS = [
     },
     langs: ["zh", "en"],
     from: "2026-10-24T00:00:00+08:00",
-    until: "2026-12-24T00:00:00+08:00",
+    until: "2027-01-24T00:00:00+08:00",
   },
   {
     id: "wandapi",
@@ -159,5 +159,33 @@ export const PARTNERS = [
     },
     from: "2026-10-26T00:00:00+08:00",
     until: "2026-12-26T00:00:00+08:00",
+  },
+  {
+    id: "gray",
+    name: "Gray",
+    plugin: "@gray-ai/magpie",
+    website: "https://gray.ai",
+    iconUrl: "https://usemagpie.ai/img/partner-gray.svg",
+    notes: {
+      en: "Lower-cost frontier models, verifiable privacy",
+      zh: "一站式保真、隐私、省钱的主流模型通道",
+      "zh-TW": "一站式保真、隱私、省錢的主流模型通道",
+    },
+    from: "2026-12-18T00:00:00+08:00",
+    until: "2027-03-19T00:00:00+08:00",
+  },
+  {
+    id: "simular",
+    name: "box by Simular",
+    plugin: "@simular-ai/tools-simular-box",
+    website: "https://box.simular.ai/?utm_source=magpie&utm_medium=plugin",
+    iconUrl: "https://usemagpie.ai/img/partner-simular.svg",
+    notes: {
+      en: "Give your agents a computer",
+      zh: "给你的智能体一台电脑",
+      "zh-TW": "給你的智能體一台電腦",
+    },
+    from: "2026-12-18T00:00:00+08:00",
+    until: "2027-01-19T00:00:00+08:00",
   },
 ];

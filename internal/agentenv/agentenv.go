@@ -43,6 +43,8 @@ var Vars = []string{
 	"GEMINI_CLI_HOME",
 	// Antigravity's gateway, which wins over its settings.json
 	"AGY_LLM_GATEWAY_URL",
+	// the WSL distro the Antigravity app runs its language server in
+	"ANTIGRAVITY_WSL_DISTRO",
 	// Cline: its folder, its data, its sessions and its MCP settings file
 	"CLINE_DIR", "CLINE_DATA_DIR", "CLINE_SESSION_DATA_DIR", "CLINE_MCP_SETTINGS_PATH", "CLINE_GLOBAL_SETTINGS_PATH",
 	// Pi and its forks (OmO, Senpi), whose profile and config are apart
@@ -63,6 +65,9 @@ var Vars = []string{
 	"MOTHX_DIR",
 	// Kiro Crew's CLI search path adds $BUN_INSTALL/bin
 	"BUN_INSTALL",
+	// pnpm's global bin, where `pnpm add -g` puts an agent's CLI and which
+	// its update needs (cliupdate.go)
+	"PNPM_HOME",
 	// the package caches the MCP check reads a runner's server from
 	// (library/mcp_scan.go): npm's (npx), bun's and uv's
 	"NPM_CONFIG_CACHE", "BUN_INSTALL_CACHE_DIR", "UV_CACHE_DIR",
@@ -71,6 +76,8 @@ var Vars = []string{
 	// PenguinHarness's data root and the Project its CLI works in
 	// ($PENGUIN_HOME/$PENGUIN_PROJECT_ID/.project_config.toml)
 	"PENGUIN_HOME", "PENGUIN_PROJECT_ID",
+	// and where its installer puts the penguin CLI ($PENGUIN_INSTALL_DIR/bin)
+	"PENGUIN_INSTALL_DIR",
 	// Devin CLI's sessions folder ($DEVIN_SESSIONS_DIR/cli)
 	"DEVIN_SESSIONS_DIR",
 	// omp
@@ -158,6 +165,9 @@ var Vars = []string{
 	"ATOMCODE_HOME",
 	// Snow CLI's config folder, ~/.snow without it
 	"SNOW_CONFIG_DIR",
+	// Juggler's config folder, ~/.juggler (macOS, Windows) or
+	// $XDG_CONFIG_HOME/juggler without it
+	"JUGGLER_CONFIG_DIR",
 	// QwenPaw's working folder (~/.qwenpaw, or a legacy ~/.copaw, without
 	// it) and its secret folder, <working folder>.secret without it
 	"QWENPAW_WORKING_DIR", "QWENPAW_SECRET_DIR",
@@ -199,7 +209,7 @@ var Vars = []string{
 var NotPaths = map[string]bool{
 	"PI_PROFILE": true, "OMP_PROFILE": true,
 	"WINDSURF_API_SERVER_URL": true, "ZCODE_CREDENTIAL_SECRET": true,
-	"AGY_LLM_GATEWAY_URL": true, "NMEM_API_URL": true,
+	"AGY_LLM_GATEWAY_URL": true, "NMEM_API_URL": true, "ANTIGRAVITY_WSL_DISTRO": true,
 	"PI_CONFIG_DIR": true, "OPENCODE_DB": true,
 	"STEPCODE_CONFIG_DIR": true,
 	"MAGPIE_ZED_BIN":      true, "MAGPIE_ZED_PROCESS_NAMES": true,

@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yetone/magpie/internal/fx"
 	"github.com/yetone/magpie/internal/provider"
@@ -52,6 +53,11 @@ func TestMain(m *testing.M) {
 	// a run in a container (CI's Go in Docker) is not a magpie in one: the
 	// tests of gateway mode say when they are
 	containerKept = func() bool { return false }
+	// nor is Claude Code downloaded for a Claude account a test adds
+	fetchClaudeCode = func() (bool, error) { return false, nil }
+	// a test's Codex effort is built from a few files: its first answer
+	// waits for it, never going without it on a loaded machine
+	effortFirstWait = time.Hour
 	os.Exit(testenv.RunIn(m, func(string) { testenv.Offline() }))
 }
 

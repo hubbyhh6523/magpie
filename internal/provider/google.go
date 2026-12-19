@@ -441,13 +441,18 @@ func (g googleAccount) token(ctx context.Context) (string, error) {
 		ExpiresIn   int64  `json:"expires_in"`
 	}
 	if err := postToken(ctx, googleTokenURL, "application/x-www-form-urlencoded", []byte(form.Encode()), &fresh); err != nil || fresh.AccessToken == "" {
-		how := "sign in again from magpie"
-		if g.own {
-			how = "run gemini and sign in again"
-		}
 		msg := "no token"
 		if err != nil {
 			msg = err.Error()
+		}
+		// only Google turning the refresh token away signs it out; a 429,
+		// a 5xx or no answer is a renewal to try again, the sign-in kept
+		if !signInRefused(err) {
+			return "", fmt.Errorf("%s couldn't renew its sign-in with Google (%s); magpie tries again on the next request", g.app.name, msg)
+		}
+		how := "sign in again from magpie"
+		if g.own {
+			how = "run gemini and sign in again"
 		}
 		return "", fmt.Errorf("%s is signed out (%s); %s", g.app.name, msg, how)
 	}
@@ -776,7 +781,7 @@ func (g googleAccount) needsProject(why string) error {
 	if g.own {
 		msg += " or GOOGLE_CLOUD_PROJECT in ~/.gemini/.env"
 	}
-	msg += ". A personal Google account is served to Antigravity instead: add it to Antigravity (local agy CLI), from magpie's Plugins page or with `magpie accounts add antigravity`"
+	msg += ". A personal Google account is served to Antigravity instead: add it to " + AgyTUIName + ", from magpie's Plugins page or with `magpie accounts add antigravity`"
 	if why != "" {
 		msg = why + " — " + msg
 	}

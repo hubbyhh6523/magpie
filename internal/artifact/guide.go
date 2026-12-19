@@ -17,7 +17,7 @@ const guideIntro = `How a Magpie Artifact page calls its capabilities.
 
 Declare each one the page uses in publish_artifact's capabilities, then in the page:
   const db = await claude.use("db")   // the capability's calls, or null
-null means this view can't run it (not declared, or a shared copy): render the page without it and light the feature up when the promise resolves. window.claude has use() alone; the namespace is frozen, so keep the reference and wrap it, never assign to it. A call that fails rejects with an Error that has .code (below) and .message.
+null means this view can't run it (not declared, a shared copy, or a capability magpie doesn't serve): render the page without it and light the feature up when the promise resolves. window.claude has use() alone; the namespace is frozen, so keep the reference and wrap it, never assign to it. A call that fails rejects with an Error that has .code (below) and .message.
 
 Who views it: a page opens on this computer, from magpie, and its viewer is its owner; db, assets and sample keep their data in magpie here. A link the user shares on usemagpie.ai shows a copy of the page to anyone with it. There db, user and room work for its visitors: they sign in on the link's page (level "interact", guest: true), and one not signed in only views (level "view", not in the room). Every other capability but permissions resolves null there, so a page that may be shared works without them (show the data the version embeds, or say it is read-only).
 
@@ -61,7 +61,7 @@ Declare {"artifact": {}} ({"artifact": {"publish": false}} keeps the page from s
      // a file is a string, a Blob, {content, contentType, ifMatch: sha256 | null}, or null / {delete: true}
      // answers {version, changed?, shas?}
 Embed the state as data in the page you publish (JSON in a <script type="application/json">, each < written \u003c) and render from it; never serialize the live DOM. Publish after a viewer's action, never on load, and batch quick edits into one publish.
-Codes: conflict (another view published first: this view reloads to it; don't retry), not_granted, invalid_content, too_large, revoked.`},
+Codes: conflict (another view published first: this view reloads to it; don't retry), not_granted, invalid_content, too_large (a publish carries at most 64 MiB: save big files over several; a file is at most 512 MiB, an HTML one 16 MiB, a version 1 GiB), revoked.`},
 	{"assets", `assets: files people add to the page (images, video, PDF, fonts, CSV, text; 20 MiB each).
 Declare {"assets": {}}.
   const assets = await claude.use("assets")

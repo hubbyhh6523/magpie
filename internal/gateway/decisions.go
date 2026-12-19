@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
@@ -42,6 +44,14 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		writeError(w, provider.Chat, 400, "the body isn't a JSON object")
 		return
 	}
+	// System One's own body, a state and a map of questions (leon38998 on
+	// Discord, #4157): Perplexity's and NVIDIA's /v1/decisions take it as
+	// it is, and their SDKs send it here. It is a System One request, not
+	// one to translate; OpenAI's has an input and a list of questions
+	if systemOneShaped(req) {
+		s.serveSystemOneBody(w, r, body)
+		return
+	}
 	var asked string
 	json.Unmarshal(req["model"], &asked)
 	if asked == "" {
@@ -49,7 +59,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// a decision model that answers System One, not this API (Bailian's
-	// decision-model-preview, Ark's, a Jev, a Clef, a plugin's, or a
+	// decision-model, Ark's, a Jev, a Clef, a plugin's, or a
 	// group of them): asked there, the request and its answer
 	// translated (decisions_systemone.go). One that serves this API
 	// itself (another magpie) is asked here, as it was.
@@ -57,7 +67,44 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		s.decideBySystemOne(w, r, req, asked, ts)
 		return
 	}
+	// a model its plugin marks without saying decide (#10344) is told
+	// what the plugin leaves out, not that the Decisions API isn't served
+	if msg := pluginDecideUnsaid(asked); msg != "" && nameTold(r, asked) {
+		writeError(w, provider.Chat, http.StatusBadRequest, msg)
+		return
+	}
 	s.serveRetrieval(w, r, "/decisions", "decisions", start, asked, &decisionRequest{jsonRetrieval{req: req}})
+}
+
+// pluginDecideUnsaid is the 400's message for a model its plugin marks a
+// decision model without saying decide on its provider
+// (provider.PluginDecideUnsaid, #10344), "" for any other model.
+func pluginDecideUnsaid(asked string) string {
+	if p, model, ok := provider.Resolve(asked); ok {
+		return p.PluginDecideUnsaid(model)
+	}
+	// a model the plugin says gives no text is in no list Resolve reads
+	if pid, model, ok := strings.Cut(strings.TrimSpace(asked), "/"); ok && model != "" {
+		if p, err := provider.Find(pid); err == nil {
+			return p.PluginDecideUnsaid(model)
+		}
+	}
+	return ""
+}
+
+// systemOneShaped reports whether a /v1/decisions body is System One's
+// (model, state, questions as a map by name) rather than OpenAI's (model,
+// input, questions as a list): it has no input, and a state or its
+// questions as an object.
+func systemOneShaped(req map[string]json.RawMessage) bool {
+	if _, ok := req["input"]; ok {
+		return false
+	}
+	if _, ok := req["state"]; ok {
+		return true
+	}
+	q := bytes.TrimSpace(req["questions"])
+	return len(q) > 0 && q[0] == '{'
 }
 
 // decisionRequest is a Decisions API body: a JSON object, sent only to

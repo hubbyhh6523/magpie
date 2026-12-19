@@ -22,6 +22,7 @@ import (
 
 	"github.com/yetone/magpie/internal/appdir"
 	"github.com/yetone/magpie/internal/filememo"
+	"github.com/yetone/magpie/internal/lazyre"
 )
 
 // A vendor's own /models endpoint is the truth about what it serves today;
@@ -66,6 +67,9 @@ type liveFile struct {
 	// list is left out, so a list with none to leave out holds nothing
 	// more
 	chat []Model
+	// drawers is the models that make images, made once a read
+	// (LiveDrawersShared)
+	drawers []Model
 	// key names what the file holds but for when it was fetched (LiveKey)
 	key string
 }
@@ -79,16 +83,24 @@ func readLive(provider string) (liveFile, error) {
 		f.key = liveKey(b, f.Since != nil)
 		// a list saved before Unique was: each model once from its first
 		// read, not from its next fetch
-		f.Models = Unique(f.Models)
+		f.Models = fitted(Unique(f.Models))
 		mendKinds(f.Models, f.Base)
 		for b, side := range f.Sides {
-			f.Sides[b] = Unique(side)
+			f.Sides[b] = fitted(Unique(side))
 			mendKinds(f.Sides[b], f.Base)
 		}
 		f.chat = chatOf(f.Models)
-		f.byID = map[string][]Model{}
-		for _, m := range f.chat {
-			f.byID[m.ID] = append(f.byID[m.ID], m)
+		f.drawers = keptWhere(f.Models, func(m *Model) bool { return m.Draws })
+		// each id's models are its place in chat, not a copy of it: the
+		// copies were a third model list held for every list read
+		f.byID = make(map[string][]Model, len(f.chat))
+		for i := range f.chat {
+			id := f.chat[i].ID
+			if had, ok := f.byID[id]; ok {
+				f.byID[id] = append(had, f.chat[i])
+				continue
+			}
+			f.byID[id] = f.chat[i : i+1 : i+1]
 		}
 		return f, nil
 	})
@@ -187,6 +199,16 @@ func LiveByIDShared(provider, model string) []Model {
 	return slices.Clip(f.byID[model])
 }
 
+// LiveByIDs is LiveByIDShared for many models of one provider: its list
+// read once, not for each model asked about. Only for reading.
+func LiveByIDs(provider string) map[string][]Model {
+	f, err := readLive(provider)
+	if err != nil {
+		return nil
+	}
+	return f.byID
+}
+
 // LiveListed is whether Live lists any model, without the list copied.
 func LiveListed(provider string) bool {
 	f, err := readLive(provider)
@@ -246,17 +268,18 @@ func LiveSplit(provider string) (sides map[string][]Model, all []Model, ok bool)
 // LiveDrawers are the models in the provider's fetched list that make
 // images, in the list's order.
 func LiveDrawers(provider string) []Model {
+	return slices.Clone(LiveDrawersShared(provider))
+}
+
+// LiveDrawersShared is LiveDrawers as read once and shared, read only:
+// the Routing page and each Providers poll copied the image models out
+// one by one for every provider, to copy them again.
+func LiveDrawersShared(provider string) []Model {
 	f, err := readLive(provider)
 	if err != nil {
 		return nil
 	}
-	var out []Model
-	for _, m := range f.Models {
-		if m.Draws {
-			out = append(out, m)
-		}
-	}
-	return out
+	return f.drawers
 }
 
 // LiveVideomakers are the models in the provider's fetched list that make
@@ -336,7 +359,41 @@ func chatOf(ms []Model) []Model {
 	if !slices.ContainsFunc(ms, func(m Model) bool { return m.Draws || m.Films || m.Serves != "" }) {
 		return slices.Clip(ms)
 	}
-	return slices.Clip(Chat(ms))
+	return keptWhere(ms, func(m *Model) bool { return !m.Draws && !m.Films && m.Serves == "" })
+}
+
+// keptWhere is the models of ms that keep says to, in a slice of just
+// their number: Chat's room for every model of the list, and an append's
+// doubling, were kept with each list read for as long as it was.
+func keptWhere(ms []Model, keep func(*Model) bool) []Model {
+	n := 0
+	for i := range ms {
+		if keep(&ms[i]) {
+			n++
+		}
+	}
+	if n == 0 {
+		return nil
+	}
+	out := make([]Model, 0, n)
+	for i := range ms {
+		if keep(&ms[i]) {
+			out = append(out, ms[i])
+		}
+	}
+	return out
+}
+
+// fitted is ms in a slice of just its length: what json.Unmarshal leaves
+// is grown by doubling, up to twice the list, and a read list is kept
+// until its file changes.
+func fitted(ms []Model) []Model {
+	if cap(ms)-len(ms) <= len(ms)/16 {
+		return slices.Clip(ms)
+	}
+	out := make([]Model, len(ms))
+	copy(out, ms)
+	return out
 }
 
 // Unique is ms with each model id once (#6582: some APIs list a model
@@ -473,6 +530,35 @@ func LiveNewest(provider string) time.Time {
 		}
 	}
 	return newest
+}
+
+// LiveRecent is which models of provider's list were first in it within d
+// before now, other than those of its first save: models its vendor
+// listed lately, which the editor marks new where it has no record yet of
+// what the user has seen there (canlee886 on X: a model a background
+// fetch brought sat unseen under Picked only). A list saved before each
+// model's time was kept has none.
+func LiveRecent(provider string, d time.Duration, now time.Time) map[string]bool {
+	f, err := readLive(provider)
+	if err != nil || len(f.Since) == 0 {
+		return nil
+	}
+	first := now
+	for _, t := range f.Since {
+		if t.Before(first) {
+			first = t
+		}
+	}
+	var out map[string]bool
+	for id, t := range f.Since {
+		if t.After(first) && now.Sub(t) < d {
+			if out == nil {
+				out = map[string]bool{}
+			}
+			out[id] = true
+		}
+	}
+	return out
 }
 
 // SaveLiveSides is SaveLive, keeping what each endpoint answered with beside
@@ -884,24 +970,50 @@ func fetchOne(ctx context.Context, url, key string, anthropic bool, headers map[
 // A caller that has to ask the list itself, for the headers it takes or
 // the shape it reads, pages it here rather than with a rule of its own
 // (provider.kiloModels).
+//
+// A vendor that takes a smaller page than PageLimit is still read to the
+// end: a page refused for the size asked is asked again at a smaller one
+// (smallerPage), and the pages after it at that size (Ledun on X: Ant
+// Digital's MaaS answers limit=1000 "400 limit must be between 1 and
+// 100", and the list was left unread).
 func Paged(list string, page func(at string) (more bool, last string, err error)) error {
 	after := ""
+	size := PageLimit
 	for n := 0; ; n++ {
-		at := list
-		if after != "" {
-			u, err := url.Parse(list)
-			if err != nil {
-				return fmt.Errorf("%s: not a URL to page: %w", list, err)
+		var more bool
+		var last string
+		for {
+			at := list
+			if after != "" {
+				u, err := url.Parse(list)
+				if err != nil {
+					return fmt.Errorf("%s: not a URL to page: %w", list, err)
+				}
+				q := u.Query()
+				q.Set("after_id", after)
+				if size > 0 {
+					q.Set("limit", strconv.Itoa(size))
+				} else {
+					q.Del("limit")
+				}
+				u.RawQuery = q.Encode()
+				at = u.String()
 			}
-			q := u.Query()
-			q.Set("after_id", after)
-			q.Set("limit", strconv.Itoa(PageLimit))
-			u.RawQuery = q.Encode()
-			at = u.String()
-		}
-		more, last, err := page(at)
-		if err != nil {
-			return err
+			var err error
+			more, last, err = page(at)
+			if err == nil {
+				break
+			}
+			// the first page is asked as the list stands, with no size of
+			// magpie's to lower
+			smaller, ok := 0, false
+			if after != "" {
+				smaller, ok = smallerPage(err, size)
+			}
+			if !ok {
+				return err
+			}
+			size = smaller
 		}
 		if !more {
 			return nil
@@ -909,12 +1021,49 @@ func Paged(list string, page func(at string) (more bool, last string, err error)
 		if last == "" || last == after {
 			return fmt.Errorf("%s: only a page of the model list (has_more, last id %q), not the whole list", list, last)
 		}
-		if n+1 >= modelPages {
-			return fmt.Errorf("%s: still paging after %d pages of the model list (last id %q)", list, modelPages, last)
+		// as many models as modelPages pages of PageLimit, at the size
+		// asked now (the vendor's own, when none is, taken as 100 or more)
+		if pages := modelPages * PageLimit / max(size, 100); n+1 >= pages {
+			return fmt.Errorf("%s: still paging after %d pages of the model list (last id %q)", list, pages, last)
 		}
 		after = last
 	}
 }
+
+// smallerPage is the page size to ask a list again at, after a page
+// asked at size (0: no size asked) was refused for it: a vendor whose
+// pages are smaller than magpie asks answers 400 (Ant Digital's MaaS:
+// "limit must be between 1 and 100") or 422, a validator's status. The
+// size the refusal names comes first (the largest number in its words
+// that is under size), then 100, the most OpenAI-style lists take, then
+// no size at all, the vendor's own; ok is false when none is left to try,
+// or the refusal is not one of a page size: another status, or words
+// about something else (Google's 400 "API key not valid" is not asked
+// again three times).
+func smallerPage(err error, size int) (int, bool) {
+	var le *ListError
+	if size <= 0 || !errors.As(err, &le) || (le.Status != http.StatusBadRequest && le.Status != http.StatusUnprocessableEntity) {
+		return 0, false
+	}
+	if m := strings.ToLower(le.Msg); m != "" && !strings.Contains(m, "limit") && !strings.Contains(m, "page") && !strings.Contains(m, "size") {
+		return 0, false
+	}
+	named := 0
+	for _, d := range pageDigits.FindAllString(le.Msg, -1) {
+		if n, err := strconv.Atoi(d); err == nil && n > 1 && n < size && n > named {
+			named = n
+		}
+	}
+	switch {
+	case named > 0:
+		return named, true
+	case size > 100:
+		return 100, true
+	}
+	return 0, true
+}
+
+var pageDigits = lazyre.New(`[0-9]+`)
 
 // fetchPage asks one page of the model list at url, and says whether
 // another page follows, and the id it starts after. The caller bounds the
@@ -1046,7 +1195,8 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		// Another magpie's list is already what its user exposed. Keep
 		// its retrieval models too; a vendor's general list still leaves
 		// out models agents can't chat with.
-		decision := r.Kind == "decision" || strings.EqualFold(r.Type, "decision")
+		modelType, _ := r.Type.(string)
+		decision := r.Kind == "decision" || strings.EqualFold(modelType, "decision")
 		ins, outs := Kinds(r.Modalities.Input), Kinds(r.Modalities.Output)
 		if ins == nil && outs == nil {
 			// Volcengine Ark's names: {"input_modalities": […],
@@ -1115,14 +1265,14 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 				drawer, films, serves = false, false, r.Kind
 			}
 		}
-		switch strings.ToLower(r.Type) {
+		switch strings.ToLower(modelType) {
 		case "embedding", "embeddings":
 			drawer, films, serves = false, false, ServesEmbedding
 		case "rerank", "reranking":
 			drawer, films, serves = false, false, ServesRerank
 		}
 		if together {
-			switch r.Type {
+			switch modelType {
 			case "moderation":
 				continue
 			case "image":
@@ -1139,7 +1289,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 			if strings.HasSuffix(id, "-batch") {
 				continue
 			}
-			switch r.Type {
+			switch modelType {
 			case "evaluation":
 				decision, drawer, films, serves = true, false, false, ""
 			case "realtime":
@@ -1368,8 +1518,9 @@ type liveModel struct {
 	// what Vercel's AI Gateway says a model is: "language", "image",
 	// "video", "embedding", "reranking", "speech", "transcription",
 	// "realtime" or "evaluation" (read for its list alone; Anthropic's
-	// rows say "model")
-	Type string `json:"type"`
+	// rows say "model"). any, as a vendor's non-string value (e.g. a
+	// numeric enum, #10273) mustn't lose the whole list
+	Type any `json:"type"`
 	// a Codex catalog entry's (CodexEntry): its id, its window and the
 	// most it may be raised to, and what it takes. any, as an odd value
 	// mustn't lose the whole list
@@ -1626,7 +1777,7 @@ func Decorate(live []Model, known []Model) []Model {
 		}
 		out = append(out, m)
 	}
-	fillNames(out, fallback)
+	fillNames(out, fallback, false)
 	return out
 }
 

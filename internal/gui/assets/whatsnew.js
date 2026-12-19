@@ -293,7 +293,8 @@ function mergedNotes(releases, total = 0) {
   const secs = new Map();
   for (const r of releases) {
     const of = (k) => secs.get(k) || secs.set(k, []).get(k);
-    let sec = null, li = null;
+    // lead: the paragraph a table may follow, with only blank lines between
+    let sec = null, li = null, lead = null;
     const put = (text) => {
       sec ??= of(t("Changes"));
       li = sec.some((b) => b.text === text) ? null : { text, v: r.version };
@@ -307,17 +308,27 @@ function mergedNotes(releases, total = 0) {
       let tb;
       if (h) {
         sec = of(tHeading(h[1]));
-        li = null;
-      } else if (b) put(b[1]);
-      else if (!line.trim()) li = null;
+        li = lead = null;
+      } else if (b) {
+        put(b[1]);
+        lead = null;
+      } else if (!line.trim()) li = null;
       else if (li && /^\s{2,}\S/.test(line)) li.text += " " + line.trim();
       else if ((tb = tableAt(lines, i))) {
-        // a table is a line of its own, kept whole
-        put(lines.slice(i, tb.end).join("\n"));
-        if (li) li.table = tb;
-        li = null;
+        // a table is kept whole, in the item of the paragraph it follows
+        // (WeltAn_X on X: the change and its numbers are one change, and
+        // the focus mustn't put them apart), else in one of its own
+        if (lead && !lead.table) lead.table = tb;
+        else {
+          put(lines.slice(i, tb.end).join("\n"));
+          if (li) li.table = tb, li.alone = true;
+        }
+        li = lead = null;
         i = tb.end - 1;
-      } else put(line.trim());
+      } else {
+        put(line.trim());
+        lead = li;
+      }
     }
   }
   const rank = (k) => { const i = NOTE_ORDER.findIndex((o) => t(o) === k); return i < 0 ? NOTE_ORDER.length : i; };
@@ -332,9 +343,12 @@ function mergedNotes(releases, total = 0) {
     h.append(k, el("span", "wn-n", String(items.length)));
     const list = el("ul");
     for (const it of items) {
-      const e = it.table ? el("li", "wn-tli") : inlineMD(el("li"), it.text);
+      const e = it.alone ? el("li", "wn-tli") : inlineMD(el("li"), it.text);
+      // the version after the paragraph, as on every other line; a table
+      // alone has it under the table
+      if (!it.alone) e.append(el("span", "wn-v", "v" + it.v));
       if (it.table) e.append(noteTable(it.table));
-      e.append(el("span", "wn-v", "v" + it.v));
+      if (it.alone) e.append(el("span", "wn-v", "v" + it.v));
       list.append(e);
     }
     box.append(h, list);
@@ -373,7 +387,9 @@ function noteLink(text, url) {
 // confirmUpdate shows what changed before an update downloaded is put in
 // (Hu9956, #844: every update came unseen, its notes three clicks away in
 // Settings › About): every release's notes after this one up to it, newest
-// first, with Restart to update and Later. go restarts. The tray's panel,
+// first, with Restart to update and Later. go restarts; for one only
+// found, it downloads it and then restarts, so nothing is downloaded
+// before the ask (噜噜噜~ on Discord). The tray's panel,
 // with no room for a dialog, restarts as before.
 // The sheet opens once, with the whole list. It used to open on the
 // update's own notes and swap in the releases between seconds later, which
@@ -382,8 +398,42 @@ function noteLink(text, url) {
 // WN_WAIT the update's own notes are shown.
 const WN_WAIT = 15000;
 let wnAsking = false;
+// wnWhen: Settings' When to show what's new (humorce on Discord), as the
+// server's Settings.WhatsNewWhen reads it: not chosen, the old switch
+// off (noWhatsNew) is Off, and anything else Before updating
+const wnWhen = (s) => ["off", "before", "after"].includes(s?.whatsNew) ? s.whatsNew : s?.noWhatsNew ? "off" : "before";
+
+// Settings' When to show what's new, under the What's new row: Off, they
+// wait there (Alex on Discord); Before updating, the default, in the ask
+// before a restart to update, and the restart's first start keeps quiet;
+// After updating, no ask, and the update's first start shows them
+window.wnWhenPick = function wnWhenPick(b, s, keep) {
+  const when = wnWhen(s), names = { off: "Off", before: "Before updating", after: "After updating" };
+  b.type = "button";
+  b.dataset.value = when;
+  b.setAttribute("aria-label", t("When to show what's new"));
+  b.replaceChildren(el("span", "", t(names[when])), svg(CHEV, 11, 1.6));
+  b.onclick = (e) => {
+    e.stopPropagation();
+    if (b.classList.contains("open")) return closeProtoMenu();
+    openProtoMenu(b, Object.entries(names).map(([v, name]) => ({ v, name, note: "" })), when, (v) => v !== when && savePrefs({ ...keep, whatsNew: v }), "When to show what's new", "sess-menu", "right");
+  };
+};
+
 async function confirmUpdate(u, go, b) {
+  // the notes come before the restart on Before updating alone; Off and
+  // After updating restart at once
+  if (wnWhen(prefs || state?.settings) !== "before") {
+    b?.classList.remove("busy");
+    return go();
+  }
   if (wnAsking) return b?.classList.remove("busy");
+  // the panel has no room for it: the window comes up and asks
+  // (updateask.go); a page with no window restarts
+  if (mode === "panel") {
+    b?.classList.remove("busy");
+    return api("window/askupdate", {}).then((a) => a?.asked || go(), go);
+  }
   wnAsking = true;
   // the notes' answer asks the feed again first, and names a release out
   // since the one downloaded (#910), which the restart then waits for
@@ -435,5 +485,20 @@ async function confirmUpdate(u, go, b) {
   ok.focus(NO_SCROLL);
 }
 
+// wnOpen: Settings' way back to the notes, up to the waiting update;
+// last: the range picked (wnRange); a failed ask keeps the last shown
+let wnKept = null;
+async function wnOpen(b, last = "") {
+  if (b) { b.disabled = true; b.classList.add("busy"); }
+  const w = await api(updatePath("whatsnew?all=1" + (last && "&last=" + last))).catch(() => null);
+  if (b) { b.disabled = false; b.classList.remove("busy"); }
+  let list = w?.releases || [], failed = !w || !!w.error;
+  if (!failed) wnKept = list;
+  else if (!list.length && wnKept) list = wnKept;
+  if (!list.length && !w?.current) return status(t("Couldn't load the release notes"), "err");
+  showWhatsNew(list, false, { failed, current: w?.current, url: w?.url, last, retry: () => wnOpen(null, last) });
+}
+
 window.wnShow = showWhatsNew;
+window.wnOpen = wnOpen;
 window.wnConfirm = confirmUpdate;

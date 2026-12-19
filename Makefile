@@ -68,9 +68,15 @@ endif
 # A release build embeds the UI's files as one zip instead of the tree
 # (internal/gui/assets_packed.go): a Windows or Linux download is the raw
 # binary, and the scripts, styles and svgs are a quarter of their size packed.
-# The zip is not kept in git; every release target makes it first.
+# The zip is not kept in git; every release target makes it first. The JSON
+# snapshots a packedassets file embeds as <name>.gz are gzipped beside
+# their tree's copy (build/datapack, ~0.9MB). The chat page's zip goes in
+# with its text as Zstandard and without the fonts no browser loads beside
+# their woff2 (build/chatpack, ~0.6MB).
 assets-pack:
 	@go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+	@go run ./build/datapack
+	@go run ./build/chatpack internal/gateway/chatpage/chat-demo-v0.1.1.zip internal/gateway/chatpage/chat-demo.packed.zip
 
 # The ConPTY a Windows release carries for Windows before 11 24H2
 # (internal/conptypair, #5205): Microsoft's, from nuget.org, checked against its pinned hashes and
@@ -122,6 +128,12 @@ $(SERVE_DIR)/redact-serve-darwin-arm64: FORCE
 # a darwin-only file, so other systems' builds are the same with it.
 OVERLAY = F=$$(sh build/darwin/footprint-overlay.sh .overlay) || exit 1;
 
+# The desktop app's release builds link the copies of Wails and go-toast
+# build/leandeps.sh makes, through its -modfile ($$M): each leaves out a
+# call of reflect that kept every exported method in the app (~9MB on
+# Windows and macOS, TestNothingKeepsEveryMethod).
+LEANDEPS = M=$$(sh build/leandeps.sh .leandeps) || exit 1;
+
 build: redact-serve-placeholder
 	$(OVERLAY) go build $$F -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
@@ -129,7 +141,7 @@ cli: redact-serve-placeholder
 	$(OVERLAY) CGO_ENABLED=0 go build $$F -tags "nogui $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
 build-release: redact-serve-placeholder assets-pack
-	$(OVERLAY) go build $$F -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
+	$(OVERLAY) $(LEANDEPS) go build $$M $$F -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o magpie .
 
 install: redact-serve-placeholder
 	go install -tags "$(TAGS) $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" .
@@ -217,10 +229,10 @@ release-windows: assets-pack conpty-pair redact-serve
 	@mkdir -p dist
 	@go run github.com/tc-hib/go-winres@v0.3.3 make --in build/windows/winres.json --arch amd64,arm64 --out rsrc \
 		--file-version "$(or $(WINVER),0.0.0)" --product-version "$(or $(WINVER),0.0.0)"
-	@for arch in amd64 arm64; do \
+	@$(LEANDEPS) for arch in amd64 arm64; do \
 		echo "  windows/$$arch (app)"; \
 		CGO_ENABLED=0 GOOS=windows GOARCH=$$arch go build -trimpath -buildvcs=false -ldflags="-s -w" -o internal/sysutil/launcher-$$arch.com ./internal/sysutil/launcher || exit 1; \
-		CGO_ENABLED=0 GOOS=windows GOARCH=$$arch go build -tags production,comlauncher,packedassets,conptypair,$(LEAN) -trimpath -ldflags="$(LDFLAGS) -H windowsgui" -o dist/magpie-windows-$$arch.exe . || exit 1; \
+		CGO_ENABLED=0 GOOS=windows GOARCH=$$arch go build $$M -tags production,comlauncher,packedassets,conptypair,$(LEAN) -trimpath -ldflags="$(LDFLAGS) -H windowsgui" -o dist/magpie-windows-$$arch.exe . || exit 1; \
 	done; rm -f rsrc_windows_*.syso internal/sysutil/launcher-*.com
 
 # The desktop app for Linux links GTK 3 and WebKitGTK 4.1 through cgo, so it
@@ -228,10 +240,10 @@ release-windows: assets-pack conpty-pair redact-serve
 release-linux: assets-pack redact-serve
 	@mkdir -p dist
 	@echo "  linux/$(shell go env GOARCH) (app)"
-	@go build -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o dist/magpie-linux-$(shell go env GOARCH) .
+	@$(LEANDEPS) go build $$M -tags "$(TAGS) packedassets $(LEAN)" -trimpath -ldflags="$(LDFLAGS)" -o dist/magpie-linux-$(shell go env GOARCH) .
 
 clean:
-	rm -rf magpie magpie.exe magpie.app dist .overlay internal/gui/assets.zip rsrc_windows_*.syso internal/sysutil/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64 $(SERVE_CRATE)/target
+	rm -rf magpie magpie.exe magpie.app dist .overlay .leandeps internal/gui/assets.zip internal/*/*.json.gz internal/gateway/chatpage/chat-demo.packed.zip rsrc_windows_*.syso internal/sysutil/launcher-*.com internal/conptypair/amd64 internal/conptypair/arm64 $(SERVE_CRATE)/target
 	@for f in $(SERVE_BINS); do : > "$$f"; done
 
 # Development: the UI is served from internal/gui/assets and the window

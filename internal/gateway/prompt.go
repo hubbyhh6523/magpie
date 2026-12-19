@@ -1033,7 +1033,7 @@ func blocksOfIn(c json.RawMessage, view bool) []rawBlock {
 		}
 		return nil
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return nil
 	}
 	bs := make([]rawBlock, 0, 2)
@@ -1209,7 +1209,7 @@ func (b *promptBuilder) anthropicToolResultCounts(content json.RawMessage) (toke
 		}
 		return tk, bl, 1, true
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return 0, 0, 0, false
 	}
 	// Check for any image/document/fold-only block before emitting side effects.
@@ -1280,7 +1280,7 @@ func (b *promptBuilder) anthropicAssistantFast(role string, content json.RawMess
 		b.chat(tk, PromptPiece{Role: role, Size: bl})
 		return true
 	}
-	if trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return false
 	}
 	// Fast validation + emit: abort only before mutating by checking shape only when needed.
@@ -1425,7 +1425,7 @@ func (b *promptBuilder) anthropicAssistantFast(role string, content json.RawMess
 
 func (b *promptBuilder) anthropicUserResultsFast(content json.RawMessage) bool {
 	trimmed := trimJSON(content)
-	if len(trimmed) == 0 || trimmed[0] != '[' || (!inHeldBody(trimmed) && !jsonValid(trimmed)) {
+	if len(trimmed) == 0 || trimmed[0] != '[' || (!validWithin(trimmed) && !jsonValid(trimmed)) {
 		return false
 	}
 	type resItem struct {
@@ -1511,6 +1511,15 @@ var (
 	// reminders are what agents add to a user's message for the model
 	// alone: Claude Code's <system-reminder>, ZCode's with a source=.
 	reminders = lazyre.New(`(?s)<system-reminder(?:\s[^>]*)?>.*?</system-reminder>`)
+	// notifications are Droid's: it adds one after the user's words for
+	// each skill they called up with /<name>, the skill's whole text in it
+	notifications = lazyre.New(`(?s)<system-notification>.*?</system-notification>`)
+	// skillLead is a skill's whole text an agent puts before the user's
+	// words when they call it up: OpenCode's <skill_content name="…">
+	// (a text of its own, before theirs), Pi's /skill:name block (the
+	// words typed after the name follow it) and Codex's $skill one (a
+	// message of its own)
+	skillLead = lazyre.New(`(?s)^(?:<skill_content name="[^"\n]*">\n.*?\n</skill_content>|<skill name="[^"\n]*" location="[^"\n]*">\n.*?\n</skill>|<skill>\n<name>[^\n]*</name>\n.*?\n</skill>)`)
 	// myRequest heads what the user typed in the Codex app, after the
 	// context it puts first (# Context from my IDE setup:, <in-app-browser-context>…).
 	myRequest = lazyre.New(`(?m)^## My request(?: for Codex)?:[ \t]*\n?`)
@@ -1530,13 +1539,17 @@ var (
 		// the tool list changed: Claude Code's deferred tools and MCP
 		// servers' instructions, told after a result
 		"The following deferred tools are", "# MCP Server Instructions", "The following MCP servers",
+		// a skill's text Claude Code puts in after a Skill call or a
+		// /<skill> typed, and Codex's other notice
+		"Base directory for this skill: ", "<agent_message_board_notification",
 	}
 )
 
 // userWords is what the user said in a text of theirs: "" for a text the
-// agent put in (an instruction file, a reminder, a notice, Dim's runtime
-// state), else the text without the reminders in it, and after the Codex
-// app's context. Routing
+// agent put in (an instruction file, a reminder, a notice, a skill's
+// text, Dim's runtime state), else the text without the reminders,
+// notifications and leading skill texts in it, and after the Codex app's
+// context. Routing
 // (turnIn, userText, firstWords) and the prompt's turns go by it alike.
 func userWords(text string) string {
 	// each pattern is looked for only where its words are: run over every
@@ -1546,7 +1559,17 @@ func userWords(text string) string {
 	if strings.Contains(t, "<system-reminder") {
 		t = reminders.ReplaceAllString(t, "")
 	}
+	if strings.Contains(t, "<system-notification>") {
+		t = notifications.ReplaceAllString(t, "")
+	}
 	t = strings.TrimSpace(t)
+	for strings.HasPrefix(t, "<skill") {
+		m := skillLead.FindStringIndex(t)
+		if m == nil {
+			break
+		}
+		t = strings.TrimSpace(t[m[1]:])
+	}
 	if strings.Contains(t, "## My request") {
 		if at := myRequest.FindAllStringIndex(t, -1); len(at) > 0 {
 			t = strings.TrimSpace(t[at[len(at)-1][1]:])
@@ -1945,10 +1968,13 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 			Role       string          `json:"role"`
 			Content    json.RawMessage `json:"content"`
 			ToolCallID string          `json:"tool_call_id"`
-			// Reasoning: a string, read only for its size unless the
-			// pieces are kept (chatReasoningCounted)
-			Reasoning json.RawMessage `json:"reasoning_content"`
-			ToolCalls []struct {
+			// Reasoning: a string (or OpenRouter-style reasoning_details array),
+			// read only for its size unless the pieces are kept (#10301)
+			Reasoning        json.RawMessage `json:"reasoning_content"`
+			ReasoningAlt     json.RawMessage `json:"reasoning"`
+			ReasoningText    json.RawMessage `json:"reasoning_text"`
+			ReasoningDetails json.RawMessage `json:"reasoning_details"`
+			ToolCalls        []struct {
 				ID       string `json:"id"`
 				Function struct {
 					Name      string `json:"name"`
@@ -2004,7 +2030,7 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 			b.result(m.ToolCallID, n, txt("result", strings.Join(texts, "\n")))
 		default:
 			// its reasoning, what it said and its calls, a piece each
-			if !b.chatReasoning(m.Reasoning) {
+			if !b.chatReasoning(m.Reasoning, m.ReasoningAlt, m.ReasoningText, m.ReasoningDetails) {
 				return false
 			}
 			b.chatSaid(m.Content)
@@ -2018,25 +2044,66 @@ func (b *promptBuilder) chatCompletions(body []byte) bool {
 	return true
 }
 
-// chatReasoning adds a Chat assistant message's reasoning_content, raw:
-// counted off the JSON when only sizes are read, its text when the pieces
-// are kept. false when it is no string, as decoding it into one failed.
-func (b *promptBuilder) chatReasoning(raw json.RawMessage) bool {
-	raw = trimJSON(raw)
-	if len(raw) == 0 || string(raw) == "null" {
+// chatReasoning adds a Chat assistant message's thinking from the first
+// non-empty field in messageReasoning order (reasoning_content, reasoning,
+// reasoning_text, reasoning_details), matching chat.go's chatReasoning so
+// replayed reasoning isn't missed and misattributed to PartUpstream (#10301).
+// Counted off the JSON when only sizes are read, its text when the pieces
+// are kept. false when reasoning_content is not a JSON string.
+func (b *promptBuilder) chatReasoning(content, reasoning, text, details json.RawMessage) bool {
+	for i, raw := range [...]json.RawMessage{content, reasoning, text} {
+		raw = trimJSON(raw)
+		if len(raw) == 0 || string(raw) == "null" || string(raw) == `""` {
+			continue
+		}
+		if !b.keep {
+			if n, size, ok := tokensAndLenJSONString(raw); ok {
+				if size == 0 {
+					continue
+				}
+				b.chat(n, PromptPiece{Role: "thinking", Size: size})
+				return true
+			}
+		}
+		var think string
+		if decodeJSONView(raw, &think) != nil {
+			if i == 0 {
+				return false
+			}
+			continue
+		}
+		if think == "" {
+			continue
+		}
+		b.chat(tokensOf(think), txt("thinking", think))
 		return true
 	}
-	if !b.keep {
-		if n, size, ok := tokensAndLenJSONString(raw); ok {
-			b.chat(n, PromptPiece{Role: "thinking", Size: size})
-			return true
+	details = trimJSON(details)
+	if len(details) == 0 || string(details) == "null" {
+		return true
+	}
+	var parts []struct {
+		Text    string `json:"text"`
+		Summary string `json:"summary"`
+	}
+	if decodeJSONView(details, &parts) != nil {
+		return true
+	}
+	var sb strings.Builder
+	for _, d := range parts {
+		if d.Text != "" {
+			sb.WriteString(d.Text)
+		} else if d.Summary != "" {
+			sb.WriteString(d.Summary)
 		}
 	}
-	var think string
-	if decodeJSONView(raw, &think) != nil {
-		return false
+	if think := sb.String(); think != "" {
+		if !b.keep {
+			b.chat(tokensOf(think), PromptPiece{Role: "thinking", Size: len(think)})
+		} else {
+			b.chat(tokensOf(think), txt("thinking", think))
+		}
 	}
-	b.chat(tokensOf(think), txt("thinking", think))
 	return true
 }
 
@@ -2099,7 +2166,7 @@ func partsCounted(c json.RawMessage, images bool, parts []partCount) (_ []partCo
 	case c[0] == '"':
 		n, l, ok := tokensAndLenJSONString(c)
 		return append(parts, partCount{n, l}), ok
-	case c[0] != '[' || (!inHeldBody(c) && !jsonValid(c)):
+	case c[0] != '[' || (!validWithin(c) && !jsonValid(c)):
 		return parts, false
 	}
 	ok = true
@@ -2388,11 +2455,16 @@ func (s *Server) inspectPrompt(tr *Route, from provider.Protocol, body, masked [
 // body as the agent wrote it: a value masked in body has a placeholder
 // of its own on each request, where the session's file has the words.
 func convOf(h http.Header, agent string, plain, body []byte) string {
+	return convOfBy(h, agent, plain, func() string { return conversationID(h, body) })
+}
+
+// convOfBy is convOf with conv the request's conversationID.
+func convOfBy(h http.Header, agent string, plain []byte, conv func() string) string {
 	if sessionOf(h) != "" {
 		return ""
 	}
 	if c := dimConv(agent, plain); c != "" {
 		return c
 	}
-	return conversationID(h, body)
+	return conv()
 }

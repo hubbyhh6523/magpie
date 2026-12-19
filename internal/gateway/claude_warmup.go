@@ -49,14 +49,14 @@ func warmClaude(ctx context.Context, configDir string) error {
 // it is how a Claude account's model test runs (provider.ProbeClaudeVia),
 // so the test asks Anthropic as Claude Code does, through Claude Code.
 func askClaude(ctx context.Context, configDir, model string) error {
-	binary, err := claudeBinary()
+	binary, err := claudeToRun()
 	if err != nil {
 		return err
 	}
 	if claudeTUIOn() {
 		return askClaudeTUI(ctx, binary, configDir, model)
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := os.MkdirTemp("", bridgeTempPrefix)
 	if err != nil {
 		return err
 	}
@@ -132,6 +132,11 @@ func askClaudeTUI(ctx context.Context, binary claudeCLI, configDir, model string
 		if out.res.IsError {
 			return errors.New("Claude Code: " + clip(out.res.Result))
 		}
+		if out.limits != nil {
+			// a warm-up's run: what it said of the account's windows
+			// says whether the "hi" started them (provider.ClaudeWarmTold)
+			claudeWarmTold(ctx, claudeLimits(out.limits), claudeResets(out.limits))
+		}
 		return nil
 	}
 	err = oneOffErr(ctx, stderr.String(), runErr)
@@ -147,6 +152,9 @@ type resultLines struct {
 	done func()
 	// sid is the session the helper said it runs (its init's session_id)
 	sid string
+	// limits is the rate_limit_info of the last rate_limit_event before
+	// the result: the account's windows as Anthropic answered the run
+	limits json.RawMessage
 }
 
 func (w *resultLines) Write(p []byte) (int, error) {
@@ -163,6 +171,9 @@ func (w *resultLines) Write(p []byte) (int, error) {
 		if json.Unmarshal(w.buf[:i], &r) == nil {
 			if r.SessionID != "" {
 				w.sid = r.SessionID
+			}
+			if r.Type == "rate_limit_event" && len(r.RateLimitInfo) > 0 {
+				w.limits = r.RateLimitInfo
 			}
 			if r.Type == "result" {
 				w.res = &r
@@ -200,7 +211,7 @@ func claudeUsage(ctx context.Context, configDir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := os.MkdirTemp("", bridgeTempPrefix)
 	if err != nil {
 		return "", err
 	}
@@ -379,7 +390,7 @@ func oneOffDir() (dir string, done func(), err error) {
 	if dir, err := claudeWorkDir(); err == nil {
 		return dir, func() {}, nil
 	}
-	tmp, err := os.MkdirTemp("", "magpie-claude-")
+	tmp, err := os.MkdirTemp("", bridgeTempPrefix)
 	if err != nil {
 		return "", nil, err
 	}
@@ -566,6 +577,46 @@ type claudeRun struct {
 	Result  string `json:"result"`
 	// SessionID is the session the run said it is (stream-json's lines)
 	SessionID string `json:"session_id"`
+	// RateLimitInfo is a rate_limit_event line's allowance
+	RateLimitInfo json.RawMessage `json:"rate_limit_info"`
+}
+
+// claudeWarmTold is where askClaudeTUI tells what its run's
+// rate_limit_event said: the warm-up the run is for, if it is for one.
+var claudeWarmTold = provider.ClaudeWarmTold
+
+// claudeResets is when each window a rate_limit_event's info names
+// renews, by Claude Code's kind (five_hour), in Unix seconds: each of its
+// unifiedWindows, and the one it is about (rateLimitType), which -p's
+// event (Claude Code 2.1.3xx) tells as "allowed" with its resetsAt and no
+// share used, so claudeLimits has nothing of it. A window Anthropic gives
+// a reset is one that runs.
+func claudeResets(raw json.RawMessage) map[string]int64 {
+	var info struct {
+		RateLimitType  string `json:"rateLimitType"`
+		ResetsAt       int64  `json:"resetsAt"`
+		UnifiedWindows map[string]struct {
+			ResetsAt int64 `json:"resetsAt"`
+		} `json:"unifiedWindows"`
+	}
+	if json.Unmarshal(raw, &info) != nil {
+		return nil
+	}
+	out := map[string]int64{}
+	for kind, w := range info.UnifiedWindows {
+		if w.ResetsAt > 0 {
+			out[kind] = w.ResetsAt
+		}
+	}
+	if info.RateLimitType != "" && info.ResetsAt > 0 {
+		if _, ok := out[info.RateLimitType]; !ok {
+			out[info.RateLimitType] = info.ResetsAt
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // claudeResult reads the result from what claude -p --output-format json

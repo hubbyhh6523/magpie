@@ -2,7 +2,7 @@ package usage
 
 import "maps"
 
-//go:generate go run ../gui/genpurposes -out ../gui/assets/purposes.js
+//go:generate go run ../gui/genpurposes -out ../gui/assets/plugins/routing/purposes.js
 
 // PurposeKind is the shared filtering key and untranslated display name of a kind.
 type PurposeKind struct {
@@ -24,6 +24,10 @@ var purposeKinds = func() map[string]PurposeKind {
 	add("Memory", "memory_consolidation", "memgen", "memory")
 	add("Title", "thread_title", "thread_title_reconsideration", "title_generation", "title")
 	add("Description", "thread_description")
+	add("Summary", "thread_summary") // the Codex app's line under a thread's title
+	// the Codex app's commit message, pull request text, or both at once:
+	// one purpose, as they are one button's work (CyberCaius on Discord)
+	add("Commit & PR text", "commit_message", "pull_request_message", "commit_pull_request_message")
 	add("Prediction", "composer_predictions")
 	add("Subagent", "collab_spawn", "thread_spawn", "agent_job")
 	add("Luna Reserve", "luna_reserve")
@@ -32,6 +36,8 @@ var purposeKinds = func() map[string]PurposeKind {
 	add("Read a page", "web_fetch") // a plugin's reader (gateway's page_reader.go)
 	add("Image description", "vision")
 	add("Routing classifier", "routing")
+	add("Translation", KindTranslate)           // the listings' translation, magpie's own (gui's translateAbout)
+	add("Group drafting", KindGroupDraft)       // a routing group drafted, magpie's own (gui's draftAsk)
 	add("Connection check", "connection_check") // Claude Desktop's (gateway.KindDesktopCheck)
 	add("Test", "provider_test")                // magpie's own (probelog.KindTest)
 	add("Detect APIs", "api_detect")            // probelog.KindDetect
@@ -63,7 +69,13 @@ const (
 	KindAdvisor = "advisor"
 	// KindGroupReview is the kind of a routing group's answer or stall
 	// review (the gateway's review)
-	KindGroupReview  = "group_review"
+	KindGroupReview = "group_review"
+	// KindTranslate is the kind of an ask that translates the Plugins
+	// page's and the Library's listings, and KindGroupDraft of one that
+	// drafts a routing group: magpie's own, told apart on the row
+	// (Mikael on Discord)
+	KindTranslate    = "translate"
+	KindGroupDraft   = "group_draft"
 	KindAgentSummary = "agent_summary"
 	KindAutoMode     = "auto_mode_check"
 	InferredSuffix   = "_inferred"

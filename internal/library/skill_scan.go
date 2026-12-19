@@ -42,6 +42,9 @@ func scanFolder(root string) *skillscan.Report {
 // addFolder reads root's files into s, each by prefix and its place in
 // root, as long as left (bytes) and files (read so far) are in the caps.
 func addFolder(s *skillscan.Scanner, root, prefix string, left, files *int) {
+	if s.Off() {
+		return
+	}
 	var list []string
 	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == root {
@@ -49,7 +52,7 @@ func addFolder(s *skillscan.Scanner, root, prefix string, left, files *int) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if skipInSkill(name) || installedDirs[name] {
+			if SkipInSkill(name) || installedDirs[name] {
 				return filepath.SkipDir
 			}
 			return nil
@@ -57,7 +60,7 @@ func addFolder(s *skillscan.Scanner, root, prefix string, left, files *int) {
 		if *files+len(list) >= scanFilesMax {
 			return filepath.SkipAll
 		}
-		if !d.Type().IsRegular() || skipInSkill(name) || fromInstall(name, false, true) {
+		if !d.Type().IsRegular() || SkipInSkill(name) || fromInstall(name, false, true) {
 			return nil
 		}
 		rel, _ := filepath.Rel(root, p)
@@ -123,7 +126,7 @@ func folderStamp(root string) string {
 		if err != nil {
 			return nil
 		}
-		if d.IsDir() && p != root && (skipInSkill(d.Name()) || installedDirs[d.Name()]) {
+		if d.IsDir() && p != root && (SkipInSkill(d.Name()) || installedDirs[d.Name()]) {
 			return filepath.SkipDir
 		}
 		if n++; n > scanFilesMax*2 {
@@ -145,19 +148,14 @@ func folderStamp(root string) string {
 }
 
 func scanLibrarySkill(name string) *skillscan.Report {
-	root := realDir(skillDir(name))
-	stamp := folderStamp(root)
-	scanMemo.Lock()
-	e, ok := scanMemo.m[name]
-	scanMemo.Unlock()
-	if ok && e.stamp == stamp {
-		return e.report
-	}
-	r := scanFolder(root)
-	scanMemo.Lock()
-	scanMemo.m[name] = scanEntry{stamp, r}
-	scanMemo.Unlock()
-	return r
+	return memoScan(name, realDir(skillDir(name)), scanFolder)
+}
+
+// offReport is a check's report while the user has it off (gandli on
+// X): nothing read, nothing found, and nothing kept to stand for the
+// check when it is on again.
+func offReport() *skillscan.Report {
+	return skillscan.New().Report()
 }
 
 // ScanSkill is the check of the library's skill by its name.
@@ -213,6 +211,9 @@ func ScanMarketSkill(source, id string) (*skillscan.Report, error) {
 
 // ScanMarketSkillCtx is ScanMarketSkill whose download ctx stops.
 func ScanMarketSkillCtx(ctx context.Context, source, id string) (*skillscan.Report, error) {
+	if !skillscan.On() {
+		return offReport(), nil
+	}
 	p, i, err := marketSkillCandidate(ctx, source, id)
 	if err != nil {
 		return nil, err

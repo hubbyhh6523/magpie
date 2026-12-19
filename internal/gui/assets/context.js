@@ -47,8 +47,9 @@
     return s[s.length >> 1];
   };
   const agentMeta = (id) => (state.clients || state.agents || []).find((a) => a.id === id);
-  // "scripts": requests naming only a library (context.go's scriptsAgent)
-  const agentLabel = (id) => (id === "scripts" ? t("Scripts") : agentMeta(id)?.name || id || t("your agent"));
+  // "scripts": requests naming only a library (context.go's scriptsAgent);
+  // magpie's own requests by what they are (app.js's ownAgentName)
+  const agentLabel = (id) => (id === "scripts" ? t("Scripts") : ownAgentName(id) || agentMeta(id)?.name || id || t("your agent"));
   const agentIcon = (id) => icon(agentMeta(id)?.icon || "generic");
   // the lab a model id is from, by its name after the provider's; none when
   // it isn't known, so a wrong logo never stands for it
@@ -442,6 +443,8 @@
     grid.setAttribute("role", "img");
     const map = el("div", "ctx-map");
     map.setAttribute("role", "img");
+    // their tip says what each cell and tile is: no browser tooltip over it
+    grid.dataset.ownTip = map.dataset.ownTip = "";
     // the map and the grid in one place, the reader's look shown
     const viz = el("div", "ctx-viz");
     viz.dataset.look = ctxLook;
@@ -613,12 +616,15 @@
         if (n.firstChild.textContent !== name) n.firstChild.textContent = name;
         roll(n.lastChild, fresh ? undefined : n.lastChild._at ?? n.lastChild._n, tl.tokens, v, quiet || enter);
         n.lastChild._n = tl.tokens;
-        // a gap of 3px between tiles: each 1.5px in from its rect
-        const pc = (a, b) => +((a / b) * 100).toFixed(3);
-        n.style.left = `calc(${pc(tl.x, W)}% + 1.5px)`;
-        n.style.top = `calc(${pc(tl.y, H)}% + 1.5px)`;
-        n.style.width = `max(0px, calc(${pc(tl.w, W)}% - 3px))`;
-        n.style.height = `max(0px, calc(${pc(tl.h, H)}% - 3px))`;
+        // a gap of 3px between tiles: each 1.5px in from its rect. In px,
+        // never calc(): WebKit keeps every transition between two calc()
+        // values for good, and a live session's tiles glide a few times a
+        // second (windy on Discord: the window's process grew by GBs)
+        const px = (v) => Math.max(0, v).toFixed(1) + "px";
+        n.style.left = px(tl.x + 1.5);
+        n.style.top = px(tl.y + 1.5);
+        n.style.width = px(tl.w - 3);
+        n.style.height = px(tl.h - 3);
         if (quiet || !n.animate || !(fresh || enter)) return;
         n.animate([{ opacity: 0, transform: "scale(.94)", filter: "blur(4px)" }, { opacity: 1, transform: "none", filter: "none" }],
           { duration: 380, easing: IOS_EASE, delay: enter ? 30 + Math.min(i, 16) * 20 : 0, fill: "backwards" });
@@ -636,7 +642,11 @@
     // out again for it, its tiles' labels shown where they fit
     const mapSizes = new ResizeObserver(() => {
       if (!map.isConnected) return;
-      if (map.dataset.size !== map.clientWidth + "x" + map.clientHeight) drawMap(false);
+      if (map.dataset.size === map.clientWidth + "x" + map.clientHeight) return;
+      // the tiles follow the map's new size at once, as they did in %
+      map.classList.add("sizing");
+      drawMap(false);
+      requestAnimationFrame(() => map.classList.remove("sizing"));
     });
     mapSizes.observe(map);
 
@@ -941,13 +951,20 @@
       drawRows();
 
       // the foot: where it is, and the session's line
-      const foot = el("div", "ctx-foot");
+      // one of magpie's own requests says what it was for and links the
+      // setting that picks its model or turns it off (freefcw on X: a
+      // translation of the listings, and nothing said where it was set):
+      // ownFoot (usage's page.js) names it in the crumbs and gives the link
+      const cr = (opts.crumbs || [agentLabel(r.agent)]).filter(Boolean);
+      const own = globalThis.ownFoot?.(r, cr); // window is the context window here
+      const foot = el("div", "ctx-foot" + (own ? " own" : ""));
       const crumbs = el("code", "ctx-crumbs");
-      crumbs.textContent = (opts.crumbs || [agentLabel(r.agent)]).filter(Boolean).join(" › ");
+      crumbs.textContent = cr.join(" › ");
       const notes = [];
       if (p.held) notes.push(t("Earlier turns are held by the vendor"));
       if (p.turns) notes.push(count(p.turns, "1 turn", "{n} turns"));
       foot.append(crumbs, el("span", "grow"));
+      if (own?.link) foot.append(own.link);
       if (notes.length) foot.append(el("span", "ctx-note", notes.join(" · ")));
       let sp = null;
       if (opts.series && opts.series.length > 1) {
@@ -1023,7 +1040,7 @@
     "file-reader": ["Reads files", (v) => t("Files it read are {pct} of its prompts", { pct: pct(v) })],
     "memory-heavy": ["Memory-heavy", (v) => t("Instruction files and memory are {pct} of its prompts", { pct: pct(v) })],
     "fills-fast": ["Fills fast", (v) => t("A request adds {tokens} to the one before it, the median", { tokens: fmtK(v) })],
-    "near-full": ["Runs near full", (v) => t("A session reached {pct} of its window", { pct: pct(v) })],
+    "near-full": ["A session near full", (v) => t("A session reached {pct} of its model's window", { pct: pct(v) })],
     compacts: ["Compacts", (v) => t("Its context was compacted {n} times", { n: v })],
     steady: ["Steady", () => t("Fewer than 1% of its requests failed")],
     flaky: ["Flaky", (v) => t("{pct} of its requests failed", { pct: pct(v) })],
@@ -1062,6 +1079,8 @@
     const cl = a.clients || [];
     const meta = el("div", "ctx-who-sub", [...(cl.length ? [cl.slice(0, 3).join(", ") + (cl.length > 3 ? " +" + (cl.length - 3) : "")] : []), count(a.requests, "1 request", "{n} requests"), count(a.sessions, "1 session", "{n} sessions")].join(" · "));
     if (cl.length) who.title = t("Requests whose User-Agent names only an HTTP library or an SDK, not an agent: {clients}", { clients: cl.join(", ") });
+    // what magpie's own were, as the Usage page says it (ownWhy)
+    else if (ownAgentName(a.agent)) who.title = window.ownWhy?.() || "";
     const name = el("div", "ctx-who-box");
     name.append(who, meta);
     const [tone, word] = grade(a.score);
@@ -1467,6 +1486,8 @@
       verdict.after(el("span", "ctx-chip good ctx-tune-async", t("In the background at {value}", { value: fmtK(as.value) })));
       verdict.nextSibling.prepend(el("i"));
       btn(t("Undo background"), () => send("undo", "", "async_compact"));
+      // the Codex app's own experiment comes first in its threads (agent.CodexAsyncApp)
+      if (as.app) row.append(el("p", "ctx-tune-caveat ctx-tune-async-app", t("The Codex app can turn background compaction off again with an online experiment of its own; Codex CLI follows this setting.")));
     // after it, Undo for a share taken over from config.toml
     } else btn(t("Use {value} in the background", { value: fmtK(as.value) }), () => send("apply", as.percent, "async_compact"), " ctx-tune-async").dataset.tt = t("Codex compacts in the background past {pct} of the model's window, about {value} of {window}, while the turn goes on; {now} stays as the foreground limit, for when the background one isn't ready. A Codex feature still under development, 0.163 or later.", { pct: as.percent + "%", value: fmtK(as.value), window: fmtK(as.window), now: show(cur) }), aset.ours && btn(t("Undo background"), () => send("undo", "", "async_compact"));
     row.append(foot);

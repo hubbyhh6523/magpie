@@ -84,36 +84,37 @@ func readHistory() (historyFile, error) {
 	return h, nil
 }
 
-// storedGroups are the groups providers.json has now, for store to tell
-// what its write changes; ok is false when the file is there and can't
-// be read (nothing is recorded then).
-func storedGroups() ([]Group, bool) {
+// storedNow is the groups and providers providers.json has now, for
+// store to tell what its write changes; ok is false when the file is
+// there and can't be read (nothing is recorded or stamped then).
+func storedNow() (stored file, ok bool) {
 	b, err := steady.ReadFile(Path())
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, true
+		return file{}, true
 	}
 	if err != nil {
-		return nil, false
+		return file{}, false
 	}
 	var f struct {
-		Groups []Group `json:"groups"`
+		Groups    []Group    `json:"groups"`
+		Providers []Provider `json:"providers"`
 	}
 	if json.Unmarshal(bytes.TrimPrefix(b, utf8BOM), &f) != nil {
-		return nil, false
+		return file{}, false
 	}
-	return f.Groups, true
+	return file{Groups: f.Groups, Providers: f.Providers}, true
 }
 
 // sameVersion is whether two versions of a group are one: what the
-// group is, not the state it is in, so switching it off or on, picking
-// a manual group's model, or magpie noting the models it has seen is
-// no new version (a version restored keeps those as they are).
+// group is, not the state it is in, so switching it off or on, pinning
+// it, picking a manual group's model, or magpie noting the models it has
+// seen is no new version (a version restored keeps those as they are).
 func sameVersion(a, b Group) bool {
 	return bytes.Equal(versionBytes(a), versionBytes(b))
 }
 
 func versionBytes(g Group) []byte {
-	g.Disabled, g.Pick, g.RoutedAt, g.Seen, g.Former, g.Matched = false, "", time.Time{}, nil, nil, nil
+	g.Disabled, g.Pinned, g.Pick, g.First, g.RoutedAt, g.Seen, g.Former, g.Matched = false, false, "", "", time.Time{}, nil, nil, nil
 	b, _ := json.Marshal(g)
 	return b
 }
@@ -122,7 +123,7 @@ func versionBytes(g Group) []byte {
 // the state sameVersion leaves out.
 func asVersion(g Group) Group {
 	g = cloneGroup(g)
-	g.Disabled, g.Pick, g.RoutedAt, g.Seen, g.Former, g.Matched, g.Hidden = false, "", time.Time{}, nil, nil, nil, false
+	g.Disabled, g.Pinned, g.Pick, g.First, g.RoutedAt, g.Seen, g.Former, g.Matched, g.Hidden = false, false, "", "", time.Time{}, nil, nil, nil, false
 	return g
 }
 

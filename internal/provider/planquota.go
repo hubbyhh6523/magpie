@@ -38,6 +38,10 @@ type planQuotaSource struct {
 	sure bool
 }
 
+func miniMaxChinaWalletKey(host, key string) bool {
+	return (host == "api.minimaxi.com" || host == "api.minimax.cn") && strings.HasPrefix(key, "sk-api-")
+}
+
 func planQuotaSourceOf(p Provider) (planQuotaSource, bool) {
 	for _, base := range []string{p.Chat, p.Anthropic, p.Responses} {
 		coding := strings.Contains(base, "/api/coding/")
@@ -62,6 +66,9 @@ func planQuotaSourceOf(p Provider) (planQuotaSource, bool) {
 			// a pay-as-you-go key has none, and no card
 			return planQuotaSource{"https://api.commandcode.ai/alpha/billing/credits", true, readCommandCodePlan, false}, true
 		case "api.minimaxi.com", "api.minimax.cn", "api.minimax.io":
+			if miniMaxChinaWalletKey(hostOf(base), p.Key) {
+				continue
+			}
 			// a Coding Plan key (sk-cp-…) is told its windows; a
 			// pay-as-you-go key isn't, and gets no card (#387).
 			// api.minimax.cn is MiniMax China's host since mmx-cli
@@ -1030,8 +1037,14 @@ func planKeyWindows(ctx context.Context, p Provider, src planQuotaSource, key st
 	plan, ws, err = planWindows(ctx, src, key)
 	// a key refused is refused as a team's too
 	if zhipu := strings.HasSuffix(src.url, "/api/monitor/usage/quota/limit"); zhipu && (err != nil || len(ws) == 0) && !zhipuKeyRefusedErr(err) {
-		if tplan, tws, terr := zhipuKeyTeamWindows(ctx, src.url, key, p.ZhipuTeam); terr == nil && len(tws) > 0 {
+		tplan, tws, terr := zhipuKeyTeamWindows(ctx, src.url, key, p.ZhipuTeam)
+		if terr == nil && len(tws) > 0 {
 			return tplan, tws, true, nil
+		}
+		if u, ok := terr.(zhipuTeamUnknown); ok {
+			// no plan of its own, and whether it is on a team's couldn't
+			// be told: unknown, not "no plan" (#10141)
+			err = u.after(err)
 		}
 	} else if zhipu && err == nil {
 		// a person's plan's booster packs; a team's plan has none
@@ -1087,6 +1100,7 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 			// each key told at its own plan's source: a GLM Coding Plan
 			// key beside a pay-as-you-go one (KeyAccount.Plan)
 			q := p.atKeyPlan(k.Plan)
+			q.Key = k.Key
 			src, ok := planQuotaSourceOf(q)
 			if !ok {
 				continue
@@ -1140,10 +1154,11 @@ func PlanQuotas(ctx context.Context) []SubscriptionQuota {
 				noteKeyAllowance(k, ws, time.Now())
 				if strings.HasSuffix(j.src.url, "/api/monitor/usage/quota/limit") && !team { // Zhipu, Z.ai
 					// the plan's term and its resets (#1191), asked together
-					root := zcodeRoot(j.src.url)
+					// asked through the key's proxy, as its windows were
+					root, via := zcodeRoot(j.src.url), j.p.Via(ctx)
 					resets := make(chan *ResetCredits, 1)
-					go func() { resets <- zhipuPersonalResets(ctx, root, j.key) }()
-					q.Until, q.Renew = zhipuTerm(ctx, root, j.key)
+					go func() { resets <- zhipuPersonalResets(via, root, j.key) }()
+					q.Until, q.Renew = zhipuTerm(via, root, j.key)
 					q.Resets = <-resets
 				}
 			}
@@ -1228,13 +1243,36 @@ func TakesZhipuTeam(p Provider) bool {
 // zhipuKeyTeamWindows is a GLM key's windows on a team's GLM Coding Plan:
 // the quota asked with type=2 where ZCode asks it (bigmodel.cn, api.z.ai),
 // with the team's organization and project in the headers: those the user
-// gave the provider, else those of a ZCode account's team key magpie holds
-// (a key pasted alone is asked without them, which is a guess: ZCode
-// always sends them).
+// gave the provider, else those of a ZCode account's team key magpie holds,
+// else the team projects the key's own account lists (zhipuFoundTeam,
+// #10141). Last, a key is asked without them, which is a guess: ZCode
+// always sends them. err is a zhipuTeamUnknown when whether the key is on
+// a team's plan couldn't be told.
 func zhipuKeyTeamWindows(ctx context.Context, quotaURL, key string, team *ZhipuTeam) (plan string, ws []QuotaWindow, err error) {
-	// the key's own host first (open.bigmodel.cn, as CC Switch asks it),
-	// then where ZCode asks it
-	for _, root := range zhipuTeamRoots(quotaURL) {
+	roots := zhipuTeamRoots(quotaURL)
+	org, project := zhipuTeamOf(key)
+	if team != nil && team.Org != "" && team.Project != "" {
+		org, project = team.Org, team.Project
+	}
+	if org != "" && project != "" {
+		return zhipuTeamAsk(ctx, roots, quotaURL, key, &ZhipuTeam{org, project})
+	}
+	// one of the two typed in narrows what is looked up to it
+	plan, ws, err = zhipuFoundTeamWindows(ctx, roots, quotaURL, key, team)
+	if len(ws) > 0 {
+		return plan, ws, nil
+	}
+	if gplan, gws, gerr := zhipuTeamAsk(ctx, roots, quotaURL, key, nil); gerr == nil && len(gws) > 0 {
+		return gplan, gws, nil
+	}
+	return "", nil, err
+}
+
+// zhipuTeamAsk asks a team's quota at each of roots in turn: the key's own
+// host first (open.bigmodel.cn, as CC Switch asks it), then where ZCode
+// asks it. team nil asks with no team headers.
+func zhipuTeamAsk(ctx context.Context, roots []string, quotaURL, key string, team *ZhipuTeam) (plan string, ws []QuotaWindow, err error) {
+	for _, root := range roots {
 		if plan, ws, err = zhipuKeyTeamAt(ctx, root, quotaURL, key, team); err == nil && len(ws) > 0 {
 			return
 		}
@@ -1251,6 +1289,9 @@ func zhipuTeamRoots(quotaURL string) []string {
 	return []string{own}
 }
 
+// zhipuKeyTeamAt asks a team's quota at root, with the team's headers when
+// team names both. An error that tells nothing of the plan (the network,
+// a 429 or 5xx, a reply that isn't JSON) is a zhipuPassing.
 func zhipuKeyTeamAt(ctx context.Context, root, quotaURL, key string, team *ZhipuTeam) (string, []QuotaWindow, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/api/monitor/usage/quota/limit?type=2", nil)
 	if err != nil {
@@ -1259,25 +1300,30 @@ func zhipuKeyTeamAt(ctx context.Context, root, quotaURL, key string, team *Zhipu
 	req.Header.Set("Authorization", key)
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Accept-Language", "en-US,en")
-	org, project := zhipuTeamOf(key)
 	if team != nil && team.Org != "" && team.Project != "" {
-		org, project = team.Org, team.Project
-	}
-	if org != "" {
-		for k, v := range zcodeTeamHeaders(quotaURL, org, project) {
+		for k, v := range zcodeTeamHeaders(quotaURL, team.Org, team.Project) {
 			req.Header.Set(k, v)
 		}
 	}
 	res, err := Keyed(http.DefaultClient).Do(req)
 	if err != nil {
-		return "", nil, err
+		return "", nil, zhipuPassing{err}
 	}
 	defer res.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= 500 {
+		return "", nil, zhipuPassing{fmt.Errorf("%s", res.Status)}
+	}
 	if res.StatusCode >= 300 {
 		return "", nil, fmt.Errorf("%s", res.Status)
 	}
+	if !json.Valid(b) {
+		return "", nil, zhipuPassing{fmt.Errorf("%s: the reply isn't JSON", res.Status)}
+	}
 	_, ws, err := readZhipuPlan(b)
+	if code, _, ok := zhipuEnvelope(b); err != nil && ok && code != 1113 && zhipuCodeStatus(code) == http.StatusTooManyRequests {
+		err = zhipuPassing{err}
+	}
 	return "GLM Coding Team", ws, err
 }
 

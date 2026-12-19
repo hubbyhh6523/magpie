@@ -13,16 +13,17 @@
 
   // -- words ------------------------------------------------------------
   var WORDS = {
-    zh: { "Comment": "评论", "Comments": "评论", "Add comments": "添加评论", "Add a comment": "添加评论", "Reply": "回复", "Send to {agent}": "发给 {agent}", "Open": "未解决", "Resolved": "已解决", "Resolve": "解决", "Reopen": "重新打开", "Delete": "删除", "Delete?": "确定删除？", "Close": "关闭", "Stop": "停止", "Try again": "重试", "{agent} is working…": "{agent} 正在处理…", "Waiting for {agent}…": "等待 {agent}…", "{agent} couldn't finish: {error}": "{agent} 没能完成：{error}", "It quit before answering.": "它还没回答就退出了。", "No comments yet": "还没有评论", "No resolved comments": "没有已解决的评论", "Comment on the page": "评论整个页面", "You": "你", "The whole page": "整个页面", "Couldn't post: {error}": "没能发出：{error}", "1 reply": "1 条回复", "{n} replies": "{n} 条回复", "magpie can't be reached": "连不上 magpie", "No agent can take it on this computer": "这台电脑上没有能处理它的 agent", "Save “{name}”?": "保存“{name}”？", "Save": "保存", "Cancel": "取消", "Reading aloud": "正在朗读", "Listening": "正在听", "Let “{name}” take dictation?": "允许“{name}”听写？", "It gets the words you say, never the sound.": "它只拿到你说的文字，拿不到声音。", "Allow": "允许", "Don't allow": "不允许", "Ask": "询问", "Permissions": "权限", "Dictation": "听写", "Let “{name}” use {server}?": "允许“{name}”使用 {server}？", "It can run {tools} as you.": "它能以你的身份运行 {tools}。", "Let “{name}” read the files in {folder}?": "允许“{name}”读取 {folder} 里的文件？", "Files": "文件", "Let “{name}” comment as you?": "允许“{name}”以你的身份评论？", "Install as app": "安装为应用", "Install “{name}”?": "安装“{name}”？", "It opens in its own window, always at its newest version.": "它在自己的窗口里打开，总是最新版本。", "Install": "安装", "In Safari, choose File › Add to Dock.": "在 Safari 里选择“文件 › 添加到程序坞”。", "Use the app button in the address bar.": "使用地址栏里的应用按钮。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "这个浏览器不能安装应用。请在 Chrome、Edge 或 Safari 里打开这个页面。", "OK": "好" },
-    "zh-TW": { "Comment": "留言", "Comments": "留言", "Add comments": "新增留言", "Add a comment": "新增留言", "Reply": "回覆", "Send to {agent}": "傳給 {agent}", "Open": "未解決", "Resolved": "已解決", "Resolve": "解決", "Reopen": "重新開啟", "Delete": "刪除", "Delete?": "確定刪除？", "Close": "關閉", "Stop": "停止", "Try again": "重試", "{agent} is working…": "{agent} 正在處理…", "Waiting for {agent}…": "等待 {agent}…", "{agent} couldn't finish: {error}": "{agent} 沒能完成：{error}", "It quit before answering.": "它還沒回答就結束了。", "No comments yet": "還沒有留言", "No resolved comments": "沒有已解決的留言", "Comment on the page": "留言給整個頁面", "You": "你", "The whole page": "整個頁面", "Couldn't post: {error}": "沒能送出：{error}", "1 reply": "1 則回覆", "{n} replies": "{n} 則回覆", "magpie can't be reached": "連不上 magpie", "No agent can take it on this computer": "這台電腦上沒有能處理它的 agent", "Save “{name}”?": "儲存「{name}」？", "Save": "儲存", "Cancel": "取消", "Reading aloud": "正在朗讀", "Listening": "正在聽", "Let “{name}” take dictation?": "允許「{name}」聽寫？", "It gets the words you say, never the sound.": "它只拿到你說的文字，拿不到聲音。", "Allow": "允許", "Don't allow": "不允許", "Ask": "詢問", "Permissions": "權限", "Dictation": "聽寫", "Let “{name}” use {server}?": "允許「{name}」使用 {server}？", "It can run {tools} as you.": "它能以你的身分執行 {tools}。", "Let “{name}” read the files in {folder}?": "允許「{name}」讀取 {folder} 裡的檔案？", "Files": "檔案", "Let “{name}” comment as you?": "允許「{name}」以你的身分留言？", "Install as app": "安裝為應用程式", "Install “{name}”?": "安裝「{name}」？", "It opens in its own window, always at its newest version.": "它在自己的視窗裡開啟，永遠是最新版本。", "Install": "安裝", "In Safari, choose File › Add to Dock.": "在 Safari 裡選擇「檔案 › 加入 Dock」。", "Use the app button in the address bar.": "使用網址列裡的應用程式按鈕。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "這個瀏覽器無法安裝應用程式。請在 Chrome、Edge 或 Safari 裡開啟這個頁面。", "OK": "好" },
-    ja: { "Comment": "コメント", "Comments": "コメント", "Add comments": "コメントを追加", "Add a comment": "コメントを追加", "Reply": "返信", "Send to {agent}": "{agent} に送る", "Open": "未解決", "Resolved": "解決済み", "Resolve": "解決", "Reopen": "再開", "Delete": "削除", "Delete?": "削除しますか？", "Close": "閉じる", "Stop": "停止", "Try again": "再試行", "{agent} is working…": "{agent} が作業中…", "Waiting for {agent}…": "{agent} を待っています…", "{agent} couldn't finish: {error}": "{agent} は完了できませんでした：{error}", "It quit before answering.": "回答する前に終了しました。", "No comments yet": "コメントはまだありません", "No resolved comments": "解決済みのコメントはありません", "Comment on the page": "ページ全体にコメント", "You": "あなた", "The whole page": "ページ全体", "Couldn't post: {error}": "投稿できませんでした：{error}", "1 reply": "返信 1 件", "{n} replies": "返信 {n} 件", "magpie can't be reached": "magpie に接続できません", "No agent can take it on this computer": "このコンピュータには対応できる agent がありません", "Save “{name}”?": "「{name}」を保存しますか？", "Save": "保存", "Cancel": "キャンセル", "Reading aloud": "読み上げ中", "Listening": "聞き取り中", "Let “{name}” take dictation?": "「{name}」に音声入力を許可しますか？", "It gets the words you say, never the sound.": "渡るのは話した言葉だけで、音声は渡りません。", "Allow": "許可", "Don't allow": "許可しない", "Ask": "毎回確認", "Permissions": "権限", "Dictation": "音声入力", "Let “{name}” use {server}?": "「{name}」に {server} の使用を許可しますか？", "It can run {tools} as you.": "あなたとして {tools} を実行できます。", "Let “{name}” read the files in {folder}?": "「{name}」に {folder} のファイルの読み取りを許可しますか？", "Files": "ファイル", "Let “{name}” comment as you?": "「{name}」にあなたとしてのコメントを許可しますか？", "Install as app": "アプリとしてインストール", "Install “{name}”?": "「{name}」をインストールしますか？", "It opens in its own window, always at its newest version.": "専用のウインドウで、常に最新のバージョンで開きます。", "Install": "インストール", "In Safari, choose File › Add to Dock.": "Safari で「ファイル › Dock に追加」を選んでください。", "Use the app button in the address bar.": "アドレスバーのアプリボタンを使ってください。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "このブラウザはアプリをインストールできません。Chrome、Edge または Safari でページを開いてください。", "OK": "OK" },
-    de: { "Comment": "Kommentieren", "Comments": "Kommentare", "Add comments": "Kommentare hinzufügen", "Add a comment": "Kommentar hinzufügen", "Reply": "Antworten", "Send to {agent}": "An {agent} senden", "Open": "Offen", "Resolved": "Erledigt", "Resolve": "Erledigen", "Reopen": "Wieder öffnen", "Delete": "Löschen", "Delete?": "Löschen?", "Close": "Schließen", "Stop": "Stoppen", "Try again": "Erneut versuchen", "{agent} is working…": "{agent} arbeitet…", "Waiting for {agent}…": "Wartet auf {agent}…", "{agent} couldn't finish: {error}": "{agent} wurde nicht fertig: {error}", "It quit before answering.": "Beendet, bevor eine Antwort kam.", "No comments yet": "Noch keine Kommentare", "No resolved comments": "Keine erledigten Kommentare", "Comment on the page": "Die ganze Seite kommentieren", "You": "Du", "The whole page": "Die ganze Seite", "Couldn't post: {error}": "Nicht gesendet: {error}", "1 reply": "1 Antwort", "{n} replies": "{n} Antworten", "magpie can't be reached": "magpie ist nicht erreichbar", "No agent can take it on this computer": "Kein Agent auf diesem Computer kann es übernehmen", "Save “{name}”?": "„{name}“ sichern?", "Save": "Sichern", "Cancel": "Abbrechen", "Reading aloud": "Wird vorgelesen", "Listening": "Hört zu", "Let “{name}” take dictation?": "„{name}“ Diktieren erlauben?", "It gets the words you say, never the sound.": "Die Seite bekommt nur deine Wörter, nie den Ton.", "Allow": "Erlauben", "Don't allow": "Nicht erlauben", "Ask": "Fragen", "Permissions": "Berechtigungen", "Dictation": "Diktieren", "Let “{name}” use {server}?": "„{name}“ {server} verwenden lassen?", "It can run {tools} as you.": "Die Seite kann {tools} in deinem Namen ausführen.", "Let “{name}” read the files in {folder}?": "„{name}“ die Dateien in {folder} lesen lassen?", "Files": "Dateien", "Let “{name}” comment as you?": "„{name}“ in deinem Namen kommentieren lassen?", "Install as app": "Als App installieren", "Install “{name}”?": "„{name}“ installieren?", "It opens in its own window, always at its newest version.": "Sie öffnet sich in einem eigenen Fenster, immer in der neuesten Version.", "Install": "Installieren", "In Safari, choose File › Add to Dock.": "Wähle in Safari „Ablage › Zum Dock hinzufügen“.", "Use the app button in the address bar.": "Nutze die App-Taste in der Adressleiste.", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "Dieser Browser kann keine Apps installieren. Öffne die Seite in Chrome, Edge oder Safari.", "OK": "OK" }
+    zh: { "Comment": "评论", "Comments": "评论", "Add comments": "添加评论", "Add a comment": "添加评论", "Reply": "回复", "Send to {agent}": "发给 {agent}", "Choose an agent": "选择 agent", "Open": "未解决", "Resolved": "已解决", "Resolve": "解决", "Reopen": "重新打开", "Delete": "删除", "Delete?": "确定删除？", "Close": "关闭", "Stop": "停止", "Try again": "重试", "{agent} is working…": "{agent} 正在处理…", "Waiting for {agent}…": "等待 {agent}…", "{agent} couldn't finish: {error}": "{agent} 没能完成：{error}", "It quit before answering.": "它还没回答就退出了。", "No comments yet": "还没有评论", "No resolved comments": "没有已解决的评论", "Comment on the page": "评论整个页面", "You": "你", "The whole page": "整个页面", "Couldn't post: {error}": "没能发出：{error}", "1 reply": "1 条回复", "{n} replies": "{n} 条回复", "magpie can't be reached": "连不上 magpie", "No agent can take it on this computer": "这台电脑上没有能处理它的 agent", "Save “{name}”?": "保存“{name}”？", "Save": "保存", "Cancel": "取消", "Reading aloud": "正在朗读", "Listening": "正在听", "Let “{name}” take dictation?": "允许“{name}”听写？", "It gets the words you say, never the sound.": "它只拿到你说的文字，拿不到声音。", "Allow": "允许", "Don't allow": "不允许", "Ask": "询问", "Permissions": "权限", "Dictation": "听写", "Let “{name}” use {server}?": "允许“{name}”使用 {server}？", "It can run {tools} as you.": "它能以你的身份运行 {tools}。", "Let “{name}” read the files in {folder}?": "允许“{name}”读取 {folder} 里的文件？", "Files": "文件", "Let “{name}” comment as you?": "允许“{name}”以你的身份评论？", "Install as app": "安装为应用", "Install “{name}”?": "安装“{name}”？", "It opens in its own window, always at its newest version.": "它在自己的窗口里打开，总是最新版本。", "Install": "安装", "In Safari, choose File › Add to Dock.": "在 Safari 里选择“文件 › 添加到程序坞”。", "Use the app button in the address bar.": "使用地址栏里的应用按钮。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "这个浏览器不能安装应用。请在 Chrome、Edge 或 Safari 里打开这个页面。", "OK": "好", "Versions": "版本", "Version {n}": "版本 {n}", "Latest": "最新", "Saved from the page": "由页面保存" },
+    "zh-TW": { "Comment": "留言", "Comments": "留言", "Add comments": "新增留言", "Add a comment": "新增留言", "Reply": "回覆", "Send to {agent}": "傳給 {agent}", "Choose an agent": "選擇 agent", "Open": "未解決", "Resolved": "已解決", "Resolve": "解決", "Reopen": "重新開啟", "Delete": "刪除", "Delete?": "確定刪除？", "Close": "關閉", "Stop": "停止", "Try again": "重試", "{agent} is working…": "{agent} 正在處理…", "Waiting for {agent}…": "等待 {agent}…", "{agent} couldn't finish: {error}": "{agent} 沒能完成：{error}", "It quit before answering.": "它還沒回答就結束了。", "No comments yet": "還沒有留言", "No resolved comments": "沒有已解決的留言", "Comment on the page": "留言給整個頁面", "You": "你", "The whole page": "整個頁面", "Couldn't post: {error}": "沒能送出：{error}", "1 reply": "1 則回覆", "{n} replies": "{n} 則回覆", "magpie can't be reached": "連不上 magpie", "No agent can take it on this computer": "這台電腦上沒有能處理它的 agent", "Save “{name}”?": "儲存「{name}」？", "Save": "儲存", "Cancel": "取消", "Reading aloud": "正在朗讀", "Listening": "正在聽", "Let “{name}” take dictation?": "允許「{name}」聽寫？", "It gets the words you say, never the sound.": "它只拿到你說的文字，拿不到聲音。", "Allow": "允許", "Don't allow": "不允許", "Ask": "詢問", "Permissions": "權限", "Dictation": "聽寫", "Let “{name}” use {server}?": "允許「{name}」使用 {server}？", "It can run {tools} as you.": "它能以你的身分執行 {tools}。", "Let “{name}” read the files in {folder}?": "允許「{name}」讀取 {folder} 裡的檔案？", "Files": "檔案", "Let “{name}” comment as you?": "允許「{name}」以你的身分留言？", "Install as app": "安裝為應用程式", "Install “{name}”?": "安裝「{name}」？", "It opens in its own window, always at its newest version.": "它在自己的視窗裡開啟，永遠是最新版本。", "Install": "安裝", "In Safari, choose File › Add to Dock.": "在 Safari 裡選擇「檔案 › 加入 Dock」。", "Use the app button in the address bar.": "使用網址列裡的應用程式按鈕。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "這個瀏覽器無法安裝應用程式。請在 Chrome、Edge 或 Safari 裡開啟這個頁面。", "OK": "好", "Versions": "版本", "Version {n}": "版本 {n}", "Latest": "最新", "Saved from the page": "由頁面儲存" },
+    ja: { "Comment": "コメント", "Comments": "コメント", "Add comments": "コメントを追加", "Add a comment": "コメントを追加", "Reply": "返信", "Send to {agent}": "{agent} に送る", "Choose an agent": "agent を選ぶ", "Open": "未解決", "Resolved": "解決済み", "Resolve": "解決", "Reopen": "再開", "Delete": "削除", "Delete?": "削除しますか？", "Close": "閉じる", "Stop": "停止", "Try again": "再試行", "{agent} is working…": "{agent} が作業中…", "Waiting for {agent}…": "{agent} を待っています…", "{agent} couldn't finish: {error}": "{agent} は完了できませんでした：{error}", "It quit before answering.": "回答する前に終了しました。", "No comments yet": "コメントはまだありません", "No resolved comments": "解決済みのコメントはありません", "Comment on the page": "ページ全体にコメント", "You": "あなた", "The whole page": "ページ全体", "Couldn't post: {error}": "投稿できませんでした：{error}", "1 reply": "返信 1 件", "{n} replies": "返信 {n} 件", "magpie can't be reached": "magpie に接続できません", "No agent can take it on this computer": "このコンピュータには対応できる agent がありません", "Save “{name}”?": "「{name}」を保存しますか？", "Save": "保存", "Cancel": "キャンセル", "Reading aloud": "読み上げ中", "Listening": "聞き取り中", "Let “{name}” take dictation?": "「{name}」に音声入力を許可しますか？", "It gets the words you say, never the sound.": "渡るのは話した言葉だけで、音声は渡りません。", "Allow": "許可", "Don't allow": "許可しない", "Ask": "毎回確認", "Permissions": "権限", "Dictation": "音声入力", "Let “{name}” use {server}?": "「{name}」に {server} の使用を許可しますか？", "It can run {tools} as you.": "あなたとして {tools} を実行できます。", "Let “{name}” read the files in {folder}?": "「{name}」に {folder} のファイルの読み取りを許可しますか？", "Files": "ファイル", "Let “{name}” comment as you?": "「{name}」にあなたとしてのコメントを許可しますか？", "Install as app": "アプリとしてインストール", "Install “{name}”?": "「{name}」をインストールしますか？", "It opens in its own window, always at its newest version.": "専用のウインドウで、常に最新のバージョンで開きます。", "Install": "インストール", "In Safari, choose File › Add to Dock.": "Safari で「ファイル › Dock に追加」を選んでください。", "Use the app button in the address bar.": "アドレスバーのアプリボタンを使ってください。", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "このブラウザはアプリをインストールできません。Chrome、Edge または Safari でページを開いてください。", "OK": "OK", "Versions": "バージョン", "Version {n}": "バージョン {n}", "Latest": "最新", "Saved from the page": "ページから保存" },
+    de: { "Comment": "Kommentieren", "Comments": "Kommentare", "Add comments": "Kommentare hinzufügen", "Add a comment": "Kommentar hinzufügen", "Reply": "Antworten", "Send to {agent}": "An {agent} senden", "Choose an agent": "Agent wählen", "Open": "Offen", "Resolved": "Erledigt", "Resolve": "Erledigen", "Reopen": "Wieder öffnen", "Delete": "Löschen", "Delete?": "Löschen?", "Close": "Schließen", "Stop": "Stoppen", "Try again": "Erneut versuchen", "{agent} is working…": "{agent} arbeitet…", "Waiting for {agent}…": "Wartet auf {agent}…", "{agent} couldn't finish: {error}": "{agent} wurde nicht fertig: {error}", "It quit before answering.": "Beendet, bevor eine Antwort kam.", "No comments yet": "Noch keine Kommentare", "No resolved comments": "Keine erledigten Kommentare", "Comment on the page": "Die ganze Seite kommentieren", "You": "Du", "The whole page": "Die ganze Seite", "Couldn't post: {error}": "Nicht gesendet: {error}", "1 reply": "1 Antwort", "{n} replies": "{n} Antworten", "magpie can't be reached": "magpie ist nicht erreichbar", "No agent can take it on this computer": "Kein Agent auf diesem Computer kann es übernehmen", "Save “{name}”?": "„{name}“ sichern?", "Save": "Sichern", "Cancel": "Abbrechen", "Reading aloud": "Wird vorgelesen", "Listening": "Hört zu", "Let “{name}” take dictation?": "„{name}“ Diktieren erlauben?", "It gets the words you say, never the sound.": "Die Seite bekommt nur deine Wörter, nie den Ton.", "Allow": "Erlauben", "Don't allow": "Nicht erlauben", "Ask": "Fragen", "Permissions": "Berechtigungen", "Dictation": "Diktieren", "Let “{name}” use {server}?": "„{name}“ {server} verwenden lassen?", "It can run {tools} as you.": "Die Seite kann {tools} in deinem Namen ausführen.", "Let “{name}” read the files in {folder}?": "„{name}“ die Dateien in {folder} lesen lassen?", "Files": "Dateien", "Let “{name}” comment as you?": "„{name}“ in deinem Namen kommentieren lassen?", "Install as app": "Als App installieren", "Install “{name}”?": "„{name}“ installieren?", "It opens in its own window, always at its newest version.": "Sie öffnet sich in einem eigenen Fenster, immer in der neuesten Version.", "Install": "Installieren", "In Safari, choose File › Add to Dock.": "Wähle in Safari „Ablage › Zum Dock hinzufügen“.", "Use the app button in the address bar.": "Nutze die App-Taste in der Adressleiste.", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "Dieser Browser kann keine Apps installieren. Öffne die Seite in Chrome, Edge oder Safari.", "OK": "OK", "Versions": "Versionen", "Version {n}": "Version {n}", "Latest": "Aktuell", "Saved from the page": "Von der Seite gespeichert" },
+    ko: { "Comment": "댓글 달기", "Comments": "댓글", "Add comments": "댓글 추가", "Add a comment": "댓글 추가", "Reply": "답글", "Send to {agent}": "{agent}에 보내기", "Choose an agent": "에이전트 선택", "Open": "미해결", "Resolved": "해결됨", "Resolve": "해결", "Reopen": "다시 열기", "Delete": "삭제", "Delete?": "삭제할까요?", "Close": "닫기", "Stop": "중지", "Try again": "다시 시도", "{agent} is working…": "{agent} 작업 중…", "Waiting for {agent}…": "{agent} 기다리는 중…", "{agent} couldn't finish: {error}": "{agent} 작업을 끝내지 못했어요: {error}", "It quit before answering.": "답변하기 전에 종료됐어요.", "No comments yet": "아직 댓글이 없어요", "No resolved comments": "해결된 댓글이 없어요", "Comment on the page": "페이지 전체에 댓글 달기", "You": "나", "The whole page": "페이지 전체", "Couldn't post: {error}": "올리지 못했어요: {error}", "1 reply": "답글 1개", "{n} replies": "답글 {n}개", "magpie can't be reached": "magpie에 연결할 수 없어요", "No agent can take it on this computer": "이 컴퓨터에는 이 일을 맡을 에이전트가 없어요", "Save “{name}”?": "“{name}” 파일을 저장할까요?", "Save": "저장", "Cancel": "취소", "Reading aloud": "소리 내어 읽는 중", "Listening": "듣는 중", "Let “{name}” take dictation?": "“{name}”에 받아쓰기를 허용할까요?", "It gets the words you say, never the sound.": "말한 내용만 전달되고 소리는 전달되지 않아요.", "Allow": "허용", "Don't allow": "허용 안 함", "Ask": "매번 묻기", "Permissions": "권한", "Dictation": "받아쓰기", "Let “{name}” use {server}?": "“{name}”에 {server} 사용을 허용할까요?", "It can run {tools} as you.": "내 권한으로 {tools} 툴을 실행할 수 있어요.", "Let “{name}” read the files in {folder}?": "“{name}”에 {folder} 폴더의 파일 읽기를 허용할까요?", "Files": "파일", "Let “{name}” comment as you?": "“{name}”에 내 이름으로 댓글 달기를 허용할까요?", "Install as app": "앱으로 설치", "Install “{name}”?": "“{name}” 앱을 설치할까요?", "It opens in its own window, always at its newest version.": "전용 창에서 항상 최신 버전으로 열려요.", "Install": "설치", "In Safari, choose File › Add to Dock.": "Safari에서 파일 › Dock에 추가를 선택해 주세요.", "Use the app button in the address bar.": "주소창의 앱 버튼을 사용해 주세요.", "This browser can't install apps. Open the page in Chrome, Edge or Safari.": "이 브라우저에서는 앱을 설치할 수 없어요. Chrome, Edge 또는 Safari에서 페이지를 열어 주세요.", "OK": "확인", "Versions": "버전", "Version {n}": "버전 {n}", "Latest": "최신", "Saved from the page": "페이지에서 저장함" }
   };
-  var TAGS = { en: "en", zh: "zh-CN", "zh-TW": "zh-TW", ja: "ja-JP", de: "de-DE" };
+  var TAGS = { en: "en", zh: "zh-CN", "zh-TW": "zh-TW", ja: "ja-JP", de: "de-DE", ko: "ko-KR" };
   function sysLang(s) {
     s = (s || "").toLowerCase();
     if (/^zh-(tw|hk|mo|hant)\b/.test(s)) return "zh-TW";
-    return s.indexOf("zh") === 0 ? "zh" : s.indexOf("ja") === 0 ? "ja" : s.indexOf("de") === 0 ? "de" : "en";
+    return /^(zh|ja|de|ko)/.test(s) ? s.slice(0, 2) : "en";
   }
   var lang = C.lang && C.lang !== "system" && TAGS[C.lang] ? C.lang : sysLang(navigator.language);
   document.documentElement.lang = TAGS[lang];
@@ -55,6 +56,7 @@
     reopen: '<path d="M5 12a7 7 0 1 0 2.1-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6.5 3.5v4h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
     trash: '<path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
     close: '<path d="m7 7 10 10M17 7 7 17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+    chevron: '<path d="m7 10 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     install: '<rect x="4" y="4" width="16" height="16" rx="4.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 8v7.5M8.75 12.25 12 15.5l3.25-3.25" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
   };
   function icon(name, label, cls) {
@@ -101,8 +103,9 @@
   }
 
   // -- state ------------------------------------------------------------
-  var threads = [], agent = { can: "no_session" }, me = "", latest = C.version;
-  var mode = false, tab = "open", drawer = null, pop = null, hoverBox = null;
+  var threads = [], versions = [], agent = { can: "no_session" }, me = "", latest = C.version, shown = C.version;
+  var base = C.base || (C.api || "").replace(/[^/]+\/_api$/, "");
+  var mode = false, tab = "open", drawer = null, pop = null, hoverBox = null, verBtn = null, verMenu = null, verKey = "";
   var placed = {}, pins = {}, pageFollows = false, pageThere = false;
   function byId(id) {
     for (var i = 0; i < threads.length; i++) if (threads[i].id === id) return threads[i];
@@ -114,6 +117,12 @@
   function load() {
     var p = api("list").then(function (j) {
       threads = j.threads || [];
+      versions = Array.isArray(j.versions) ? j.versions : [];
+      var top = Math.max(latest, j.version || 0, versions.length ? versions[0].n || 0 : 0);
+      if (top > latest) {
+        latest = top;
+        if (!C.pinned) shown = top;
+      }
       agent = j.agent || { can: "no_session" };
       me = j.me || "";
       render();
@@ -121,8 +130,27 @@
     loading = p;
     return p;
   }
+  // the agents a comment can go to here, the page's own first
+  function sendAgents() {
+    if (agent.can !== "available" || !agent.name) return [];
+    return agent.agents && agent.agents.length ? agent.agents : [{ id: agent.id, name: agent.name }];
+  }
+  function agentName(id) {
+    var as = agent.agents || [];
+    for (var i = 0; i < as.length; i++) if (as[i].id === id) return as[i].name;
+    return agent.id === id && agent.name ? agent.name : id;
+  }
+  // the viewer's last pick on this artifact
+  var PICK = "magpie.artifact." + C.id + ".agent";
+  // who a send goes to: prefer (a thread's agent) if it can take it,
+  // else the viewer's last pick, else the page's own
+  function sendPick(prefer) {
+    var ids = sendAgents().map(function (a) { return a.id; }), kept = null;
+    try { kept = localStorage.getItem(PICK); } catch (e) {}
+    return ids.indexOf(prefer) >= 0 ? prefer : ids.indexOf(kept) >= 0 ? kept : agent.id;
+  }
   function whoName(c) {
-    if (c.agent) return agent.id === c.agent && agent.name ? agent.name : c.agent;
+    if (c.agent) return agentName(c.agent);
     return !c.author || c.author === me ? t("You") : c.author.slice(0, 8);
   }
   function whereOf(th) {
@@ -267,7 +295,8 @@
     if (on === mode) return;
     if (!on && pop && pop.dirty && pop.dirty()) return;
     mode = on;
-    if (!on) { drawHover(null); if (pop && pop.composer) closePop(); }
+    if (on) closeVerMenu();
+    else { drawHover(null); if (pop && pop.composer) closePop(); }
     toPage({ type: "mode", on: on });
     render();
   }
@@ -354,17 +383,90 @@
     }, true);
   }
   function composerBox(opts) {
-    // opts: placeholder, submit(text, send) -> Promise, onEsc
+    // opts: placeholder, submit(text, agent: who it goes to, or false)
+    // -> Promise, onEsc, agent: who a send goes to first
     var ta = el("textarea");
     ta.placeholder = opts.placeholder;
     ta.rows = 1;
     grow(ta);
     var err = el("div", "err");
-    var go = button(opts.submitWord, "primary"), send = null;
-    var canSend = agent.can === "available" && agent.name;
-    if (canSend) send = button(t("Send to {agent}", { agent: agent.name }));
-    var row = el("div", "row", [err, send, go]);
+    var go = button(opts.submitWord, "primary"), send = null, more = null, sendBox = null, menu = null;
+    var agents = sendAgents(), to = agents.length ? sendPick(opts.agent) : "";
+    if (agents.length) sendBox = send = button(t("Send to {agent}", { agent: agentName(to) }));
+    // another agent: picked from the menu beside the button, which sends
+    // to the one picked last
+    if (agents.length > 1) {
+      more = icon("chevron", t("Choose an agent"), "btn more");
+      more.setAttribute("aria-haspopup", "menu");
+      more.setAttribute("aria-expanded", "false");
+      sendBox = el("span", "split", [send, more]);
+      more.addEventListener("click", function () { if (menu) closeMenu(true); else openMenu(); });
+    }
+    var row = el("div", "row", [err, sendBox, go]);
     var box = el("div", "compose", [ta, row]);
+    function pick(id) {
+      to = id;
+      send.textContent = t("Send to {agent}", { agent: agentName(id) });
+      try { localStorage.setItem(PICK, id); } catch (e) {}
+    }
+    function outside(e) { if (menu && !menu.contains(e.target) && !more.contains(e.target)) closeMenu(); }
+    function lost() { closeMenu(); }
+    function closeMenu(focus) {
+      if (!menu) return;
+      menu.remove();
+      menu = null;
+      more.setAttribute("aria-expanded", "false");
+      document.removeEventListener("pointerdown", outside, true);
+      removeEventListener("blur", lost);
+      if (focus) more.focus();
+    }
+    function openMenu() {
+      menu = el("div", "menu");
+      menu.setAttribute("role", "menu");
+      menu.setAttribute("aria-label", t("Choose an agent"));
+      var items = agents.map(function (a) {
+        var tick = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        tick.setAttribute("viewBox", "0 0 24 24");
+        tick.setAttribute("aria-hidden", "true");
+        tick.setAttribute("class", "tick");
+        if (a.id === to) tick.innerHTML = SVG.check;
+        var it = el("button", "mi", [tick, el("span", null, [a.name])]);
+        it.type = "button";
+        it.tabIndex = -1;
+        it.setAttribute("role", "menuitemradio");
+        it.setAttribute("aria-checked", String(a.id === to));
+        it.addEventListener("click", function () { pick(a.id); closeMenu(true); });
+        menu.appendChild(it);
+        return it;
+      });
+      menu.addEventListener("keydown", function (e) {
+        var i = items.indexOf(document.activeElement), n = items.length;
+        if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+          e.preventDefault();
+          i = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+          items[i].focus();
+        } else if (e.key === "Escape") {
+          // the menu only: the composer stays open
+          e.preventDefault();
+          closeMenu(true);
+        } else if (e.key === "Tab") {
+          closeMenu();
+        }
+      });
+      box.appendChild(menu);
+      // under the button when it fits, else over it; right edges aligned,
+      // growing from the button
+      var r = sendBox.getBoundingClientRect(), h = menu.offsetHeight, below = r.bottom + 4 + h <= innerHeight - 8 || r.top - 4 - h < 8;
+      menu.style.right = Math.max(8, innerWidth - r.right) + "px";
+      if (below) menu.style.top = r.bottom + 4 + "px";
+      else menu.style.bottom = innerHeight - r.top + 4 + "px";
+      menu.style.transformOrigin = "100% " + (below ? "0" : "100%");
+      more.setAttribute("aria-expanded", "true");
+      document.addEventListener("pointerdown", outside, true);
+      addEventListener("blur", lost);
+      requestAnimationFrame(function () { if (menu) menu.classList.add("in"); });
+      (items[agents.map(function (a) { return a.id; }).indexOf(to)] || items[0]).focus();
+    }
     // held: just opened by the page's word, nothing posts yet (a click or
     // a key the viewer meant for the page lands here otherwise)
     var busy = false, held = 0;
@@ -372,6 +474,7 @@
       var empty = !ta.value.trim();
       go.disabled = empty || busy || !!held;
       if (send) send.disabled = empty || busy || !!held;
+      if (more) more.disabled = busy || !!held;
     }
     function submit(toAgent) {
       var text = ta.value.trim();
@@ -379,7 +482,8 @@
       busy = true;
       sync();
       err.textContent = "";
-      opts.submit(text, toAgent).then(function () {
+      closeMenu();
+      opts.submit(text, toAgent && to).then(function () {
         busy = false;
         ta.value = "";
         sync();
@@ -451,7 +555,7 @@
   function startThread(o, text, toAgent, made) {
     var body = { anchor: o.anchor || null, label: o.label || "", quote: o.quote || "", text: text, version: latest };
     var go = function () {
-      return api("create", Object.assign({ send: toAgent }, body)).then(function (j) {
+      return api("create", Object.assign({ send: !!toAgent, agent: toAgent || "" }, body)).then(function (j) {
         if (o.done) o.done(j, toAgent);
         if (made) made();
         return load();
@@ -1256,10 +1360,12 @@
     node.appendChild(run);
     var c = composerBox({
       placeholder: t("Reply"), submitWord: t("Reply"), title: true,
+      // a reply goes on with the agent the thread went to
+      agent: th.run && th.run.agent,
       onEsc: function () { closePop(); },
       submit: function (text, toAgent) {
         var go = function (send) {
-          return api("reply", { thread: id, text: text, send: send }).then(function (j) {
+          return api("reply", { thread: id, text: text, send: !!send, agent: send || "" }).then(function (j) {
             // posted: the box empties now, not once the list is back, so
             // the page's next ask finds nothing unsaved
             c.set("");
@@ -1269,7 +1375,7 @@
         };
         if (!toAgent) return go(false);
         return askPage({ text: text, anchor: th.anchor ? th.anchor.path : null, label: th.label }).then(function (a) {
-          return go(!a.handled).then(function () { if (a.handled && a.reply) flash(a.reply); });
+          return go(!a.handled && toAgent).then(function () { if (a.handled && a.reply) flash(a.reply); });
         });
       }
     });
@@ -1288,7 +1394,7 @@
         msgs.appendChild(el("div", "msg", [who, el("div", "text", [cm.text])]));
       });
       run.textContent = "";
-      var r = cur.run, name = r && (r.agent === agent.id && agent.name || r.agent);
+      var r = cur.run, name = r && agentName(r.agent);
       if (r && (r.state === "working" || r.state === "waiting")) {
         var stop = button(t("Stop"));
         stop.className = "";
@@ -1460,8 +1566,129 @@
     node.classList.add("in");
   }
 
+  // -- version switcher -------------------------------------------------
+  function verOutside(e) {
+    if (verMenu && !verMenu.contains(e.target) && (!verBtn || !verBtn.contains(e.target))) closeVerMenu();
+  }
+  function verLost() { closeVerMenu(); }
+  function closeVerMenu(focus) {
+    if (!verMenu) return;
+    verMenu.remove();
+    verMenu = null;
+    document.removeEventListener("pointerdown", verOutside, true);
+    removeEventListener("blur", verLost);
+    if (verBtn) {
+      verBtn.classList.remove("on");
+      verBtn.setAttribute("aria-expanded", "false");
+      if (focus) verBtn.focus();
+    }
+  }
+  function verBy(v) {
+    return v.agent === "page" ? t("Saved from the page") : (v.agentName || v.agent || "");
+  }
+  function switchVersion(n) {
+    closeVerMenu();
+    if (!base || !C.id) return;
+    if (n === shown && (n !== latest || !C.pinned)) return;
+    location.assign(base + C.id + (n === latest ? "" : "@" + n) + "/");
+  }
+  function openVerMenu(keepFocus) {
+    if (!verBtn || !versions.length) return;
+    if (verMenu) closeVerMenu();
+    var m = el("div", "menu ver-menu");
+    m.setAttribute("role", "menu");
+    m.setAttribute("aria-label", t("Versions"));
+    var items = versions.map(function (v) {
+      var tick = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      tick.setAttribute("viewBox", "0 0 24 24");
+      tick.setAttribute("aria-hidden", "true");
+      tick.setAttribute("class", "tick");
+      var cur = v.n === shown;
+      if (cur) tick.innerHTML = SVG.check;
+      var label = t("Version {n}", { n: v.n }) + (v.label ? " · " + v.label : "");
+      var title = el("span", "mi-title", [el("span", "mi-name", [label]), v.n === latest ? el("span", "mi-tag", [t("Latest")]) : null]);
+      var meta = [verBy(v), v.at ? ago(v.at) : ""].filter(Boolean).join(" · ");
+      var body = el("span", "mi-body", [title, meta ? el("span", "mi-note", [meta]) : null]);
+      var it = el("button", "mi", [tick, body]);
+      it.type = "button";
+      it.tabIndex = -1;
+      it.setAttribute("role", "menuitemradio");
+      it.setAttribute("aria-checked", String(cur));
+      it.dataset.version = String(v.n);
+      it.addEventListener("click", function () { switchVersion(v.n); });
+      m.appendChild(it);
+      return it;
+    });
+    m.addEventListener("keydown", function (e) {
+      var i = items.indexOf(document.activeElement), n = items.length;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === "Home" || e.key === "End") {
+        e.preventDefault();
+        i = e.key === "Home" ? 0 : e.key === "End" ? n - 1 : (i + (e.key === "ArrowDown" ? 1 : n - 1)) % n;
+        items[i].focus();
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        closeVerMenu(true);
+      } else if (e.key === "Tab") {
+        closeVerMenu();
+      }
+    });
+    ui.appendChild(m);
+    var r = verBtn.getBoundingClientRect();
+    m.style.right = Math.max(8, innerWidth - r.right) + "px";
+    m.style.bottom = Math.max(8, innerHeight - r.top + 6) + "px";
+    m.style.transformOrigin = "100% 100%";
+    verMenu = m;
+    verBtn.classList.add("on");
+    verBtn.setAttribute("aria-expanded", "true");
+    document.addEventListener("pointerdown", verOutside, true);
+    addEventListener("blur", verLost);
+    requestAnimationFrame(function () { if (verMenu === m) m.classList.add("in"); });
+    if (keepFocus !== null) {
+      var target = keepFocus ? m.querySelector('[data-version="' + keepFocus + '"]') : null;
+      if (!target) {
+        for (var j = 0; j < versions.length; j++) if (versions[j].n === shown) { target = items[j]; break; }
+      }
+      (target || items[0]).focus();
+    }
+  }
+  function syncVerBtn() {
+    var show = versions.length > 1 || (C.pinned && versions.length > 0);
+    if (!show) {
+      closeVerMenu();
+      if (verBtn) { verBtn.remove(); verBtn = null; }
+      verKey = "";
+      return;
+    }
+    if (!verBtn) {
+      verBtn = el("button", "ver");
+      verBtn.type = "button";
+      verBtn.title = t("Versions");
+      verBtn.setAttribute("aria-label", t("Versions"));
+      verBtn.setAttribute("aria-haspopup", "menu");
+      verBtn.setAttribute("aria-expanded", "false");
+      verBtn.addEventListener("click", function () { verMenu ? closeVerMenu(true) : openVerMenu(); });
+      bar.insertBefore(verBtn, installBtn || null);
+    }
+    var nextKey = versions.map(function (v) { return v.n + ":" + (v.label || ""); }).join(",") + "|" + shown + "|" + latest;
+    if (nextKey !== verKey) {
+      verKey = nextKey;
+      verBtn.textContent = "";
+      verBtn.appendChild(el("span", null, ["v" + shown]));
+      var chev = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      chev.setAttribute("viewBox", "0 0 24 24");
+      chev.setAttribute("aria-hidden", "true");
+      chev.innerHTML = SVG.chevron;
+      verBtn.appendChild(chev);
+      if (verMenu) {
+        var focused = document.activeElement && verMenu.contains(document.activeElement) ? document.activeElement.dataset.version : null;
+        openVerMenu(focused);
+      }
+    }
+  }
+
   function openDrawer() {
     if (drawer) return;
+    closeVerMenu();
     drawer = el("aside", "drawer");
     drawer.setAttribute("aria-label", t("Comments"));
     ui.appendChild(drawer);
@@ -1523,6 +1750,7 @@
     modeBtn.setAttribute("aria-pressed", String(mode));
     listBtn.classList.toggle("on", !!drawer);
     listBtn.setAttribute("aria-expanded", String(!!drawer));
+    syncVerBtn();
     var open = threads.filter(function (th) { return !th.resolved; }).length;
     count.textContent = open ? String(open) : "";
     count.style.display = open ? "" : "none";
@@ -1547,6 +1775,7 @@
       else if (perms) perms.done();
       else if (listenBar) stopDict(dict, "viewer_stopped");
       else if (readingBar) toPage({ type: "tts-stop" });
+      else if (verMenu) closeVerMenu(true);
       else if (pop) closePop();
       else if (mode) setMode(false);
       else if (drawer) closeDrawer();
@@ -1561,12 +1790,17 @@
     es.onmessage = function (e) {
       var d;
       try { d = JSON.parse(e.data); } catch (x) { return; }
-      if (d.comments) load();
+      var reload = !!d.comments;
       if (d.version > latest) {
         latest = d.version;
         // a page that follows its versions reloads itself
-        if (!C.pinned && !pageFollows) frame.src = C.src;
+        if (!C.pinned) {
+          shown = d.version;
+          if (!pageFollows) frame.src = C.src;
+        }
+        reload = true;
       }
+      if (reload) load();
     };
   }
   load();

@@ -85,8 +85,9 @@ func (e loginUsageEntry) asOf(now time.Time) loginUsageEntry {
 // loginRead is an account's allowance being read: whoever asks for it
 // meanwhile waits for it rather than asking the vendor again.
 type loginRead struct {
-	done chan struct{} // closed once e is in
-	e    loginUsageEntry
+	begun chan struct{} // closed once it has its slot (takeUsageSlot)
+	done  chan struct{} // closed once e is in
+	e     loginUsageEntry
 }
 
 // LoginReadsDone waits, at most till ctx ends, for every account's usage
@@ -343,6 +344,9 @@ func loginReading(ctx context.Context, l Login) loginUsageEntry {
 	return e
 }
 
+// loginNow is the clock the cache's minute is told by; a test holds it.
+var loginNow = time.Now
+
 // cachedLoginReading is loginReading as read or kept.
 func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 	key := l.Agent + "/" + strings.ToLower(l.User)
@@ -359,13 +363,13 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 	held := holding(ctx)
 	c.Lock()
 	e, ok := c.m[key]
-	if ok && (held || time.Since(e.at) < time.Minute) {
+	if ok && (held || loginNow().Sub(e.at) < time.Minute) {
 		c.Unlock()
 		if held {
 			if e.readAt.IsZero() {
 				e.readAt = e.at // as it really was: a careful provider counts its age
 			}
-			e.at = time.Now() // as good as it gets until asked: Allowances keeps it its minute
+			e.at = loginNow() // as good as it gets until asked: Allowances keeps it its minute
 		}
 		return e
 	}
@@ -374,7 +378,7 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		if q.Error != "" && ok && q.Provider != "claude" {
 			q = e.q // a hiccup keeps what was known
 		}
-		return loginUsageEntry{at: time.Now(), q: q, read: read}
+		return loginUsageEntry{at: loginNow(), q: q, read: read}
 	}
 	r := c.pending[key]
 	if r == nil && held {
@@ -387,7 +391,7 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		if stale {
 			takeStaleRead(key)
 		}
-		r = &loginRead{done: make(chan struct{})}
+		r = &loginRead{begun: make(chan struct{}), done: make(chan struct{})}
 		if c.pending == nil {
 			c.pending = map[string]*loginRead{}
 		}
@@ -395,10 +399,18 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		ctx, _ = quotaReading(ctx)
 		asked := claudeAskGeneration.Load()
 		go func() {
+			// one of usageReadsAtOnce for the vendor's host first, waited
+			// for as long as it takes: each read holds one for its 20s at
+			// most (zaizai on Discord: 400 ChatGPT accounts read at once)
+			sctx, release, _ := takeUsageSlot(context.WithoutCancel(ctx), l)
+			close(r.begun)
 			// read for all who wait for it: no one's ctx cuts it short, but
-			// it is bounded as the Usage page's refresh is
-			rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), subscriptionTimeout)
+			// it is bounded as the Usage page's refresh is, from when it
+			// has its slot. The slot is let go at that bound even when
+			// the read itself doesn't stop.
+			rctx, cancel := context.WithTimeout(sctx, subscriptionTimeout)
 			defer cancel()
+			context.AfterFunc(rctx, release)
 			r.e = entry(keepReading(rctx, readNow(namedFor(l, loginQuota(rctx, l))), l.User))
 			c.Lock()
 			// one dropped meanwhile (StaleAllowance) read too soon, and a
@@ -418,6 +430,15 @@ func cachedLoginReading(ctx context.Context, l Login) loginUsageEntry {
 		}()
 	}
 	c.Unlock()
+	// the time a refresh gives its reads (queueDeadline) doesn't run
+	// while this one waits for its slot
+	resume := queued(ctx)
+	select {
+	case <-r.begun:
+	case <-r.done:
+	case <-ctx.Done():
+	}
+	resume()
 	select {
 	case <-r.done:
 		return r.e

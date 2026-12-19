@@ -633,7 +633,10 @@ func hubSecs(d time.Duration) string {
 	return d.String()
 }
 
-const hubBody = 4 << 20
+// hubBody matches the largest built-in server reachable through the hub
+// (artifactsMCPBody for 64 MiB inline publishes, #10471; visionMCPBody for
+// 32 MiB inline images).
+const hubBody = artifactsMCPBody
 
 const errHubOff = "magpie's MCP hub is off, so it runs no server's tools: turn it on in magpie's Library → MCP"
 
@@ -648,7 +651,7 @@ func (s *Server) hubMCP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(RouterHeader) != "" {
 		via := routerVia(r)
 		if routerLoop(via) {
-			serveMCP(w, r, "magpie's MCP hub", "magpie", hubBody, func(_ *http.Request, m mcpMessage) (any, map[string]any) {
+			serveMCP(w, r, "magpie's MCP hub", "magpie", 4<<20, func(_ *http.Request, m mcpMessage) (any, map[string]any) {
 				return hubLoopCall(m)
 			})
 			return
@@ -1214,18 +1217,36 @@ func (s *Server) hubMCPRun(r *http.Request, agent string, t hubTool, args json.R
 	if len(args) == 0 || string(args) == "null" {
 		args = json.RawMessage(`{}`)
 	}
-	// for an agent that answers a server's questions, the wait is held
-	// while one is asked of its user (hub_ask.go); for any other, it is
-	// the call's deadline, as the server is told
-	ctx, cancel := context.WithTimeout(r.Context(), hubWait(t.Wait))
+	// for an agent that answers a server's questions (hub_ask.go) or asks
+	// for progress (hub_notes.go), the wait is held while the user is asked
+	// and reset on notifications/progress up to hubProgressCap; for any
+	// other, it is the call's fixed deadline, as the server is told
+	note, progress := HubNoteOf(r.Context())
+	answers := hubAnswers(r, agent)
+	callWait := hubWait(t.Wait)
+	var ctx context.Context
+	var cancel context.CancelFunc
 	var wait *hubWaitTimer
-	if hubAnswers(r, agent) {
-		cancel()
+	if answers || progress {
 		ctx, cancel = context.WithCancel(r.Context())
-		wait = newHubWaitTimer(hubWait(t.Wait), cancel)
+		var capWait time.Duration
+		if progress {
+			capWait = max(callWait, hubProgressCap)
+		}
+		wait = newHubWaitTimer(callWait, capWait, cancel)
 		defer wait.stop()
+	} else {
+		ctx, cancel = context.WithTimeout(r.Context(), callWait)
 	}
 	defer cancel()
+	if progress {
+		ctx = WithHubNote(ctx, func(method string, params json.RawMessage) {
+			if method == "notifications/progress" {
+				wait.pulse()
+			}
+			note(method, params)
+		}, true)
+	}
 	if t.Own != "" {
 		// the gateway's own route, as a call at its own address
 		return s.hubOwnRun(r.WithContext(ctx), t, args)

@@ -1,5 +1,5 @@
 // Run with Node's test runner and Playwright on the module path; see README.md.
-// Settings → Privacy's local masking model (#1977): a row under the masking
+// Settings → Privacy & Security's local masking model (#1977): a row under the masking
 // switches, there while either is on. On downloads the model, its progress
 // shown and a Cancel beside it; once it is on, the row says where it runs.
 // Off, a downloaded model can be deleted, after asking. What it says while
@@ -277,7 +277,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     assert.deepEqual(found, [
       ["privacyModelRow", "Find with a local model" + "New", "Turn on Mask secrets or Mask personal data first", 0],
       ["maskRulesRow", "Rules", "Turn on Mask secrets or Mask personal data first", 0],
+      ["redactImagesRow", "Text in images", "Turn on Mask secrets or Mask personal data first", 0],
     ]);
+    assert.equal(await page.locator('#privacyMoreList > :is([data-part="pm"], [data-part="ocr"], [data-part="img"])').count(), 0, "no masking row under Advanced while nothing is masked");
     assert(await page.evaluate(() => document.querySelector("#findList").compareDocumentPosition(document.querySelector("#redactList")) & Node.DOCUMENT_POSITION_FOLLOWING), "How it's found comes before What to mask");
     assert.equal(await page.locator("#privacyModelRow.pm-wait").count(), 1);
     await browser.close();

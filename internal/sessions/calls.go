@@ -271,20 +271,49 @@ func callsFor(since time.Time, session, agent string) []Call {
 	})
 	seen := msgCalls{}
 	capacity := 0
-	callsMu.Lock()
-	for _, f := range files {
-		if since.IsZero() || !f.mod.Before(modOf(since)) {
+	var keep []bool
+	if !since.IsZero() {
+		keep = make([]bool, len(files))
+		sinceNano := since.UnixNano()
+		mu.Lock()
+		for i, f := range files {
+			if st := cache[f.path]; st != nil && st.Size == f.size && st.Mod == f.mod.UnixNano() && !st.Last.IsZero() && !st.Last.Before(since) {
+				keep[i] = true
+			}
+		}
+		mu.Unlock()
+		callsMu.Lock()
+		for i, f := range files {
+			mayHave := false
+			if m, ok := callMeta[f.path]; ok {
+				if m.size == f.size && m.mod == f.mod.UnixNano() {
+					mayHave = m.latest != 0 && m.latest >= sinceNano
+				} else {
+					mayHave = true // file changed since last call read
+				}
+			} else {
+				mayHave = keep[i] || !f.changedTime().Before(since)
+			}
+			keep[i] = mayHave
+			if mayHave {
+				capacity += callCounts[f.path]
+			}
+		}
+		callsMu.Unlock()
+	} else {
+		callsMu.Lock()
+		for _, f := range files {
 			capacity += callCounts[f.path]
 		}
+		callsMu.Unlock()
 	}
-	callsMu.Unlock()
 	if session != "" {
 		capacity = 0
 	}
 	out := make([]Call, 0, capacity)
 	cindy := cindyRoots()
-	for _, f := range files {
-		if !since.IsZero() && f.mod.Before(modOf(since)) {
+	for i, f := range files {
+		if !since.IsZero() && !keep[i] {
 			continue
 		}
 		st := readCalls(f)
@@ -503,6 +532,7 @@ func (st *callFile) cloneState() *callFile {
 	}
 	if st.Pi != nil {
 		p := *st.Pi
+		p.gateway = nil // read again for the next read (piCarry)
 		c.Pi = &p
 	}
 	if st.Dsh != nil {
@@ -640,27 +670,23 @@ func cxMarksOf(b []byte) (m cxMarks) {
 }
 
 // sessionOfPath is the session a Claude Code file belongs to by its name:
-// <id>.jsonl, <id>/subagents/<agent>.jsonl, or a workflow's
-// <id>/subagents/workflows/<run>/<agent>.jsonl.
+// <id>.jsonl, or a subagent's file at any depth in <id>/subagents/, as a
+// workflow's <id>/subagents/workflows/<run>/<agent>.jsonl.
 func sessionOfPath(p string) string {
-	d := filepath.Dir(p)
-	if w := filepath.Dir(d); filepath.Base(w) == "workflows" && filepath.Base(filepath.Dir(w)) == "subagents" {
-		return filepath.Base(filepath.Dir(filepath.Dir(w)))
-	}
-	if filepath.Base(d) == "subagents" {
-		return filepath.Base(filepath.Dir(d))
+	if sid, ok := ccSubagentSession(p); ok {
+		return sid
 	}
 	return strings.TrimSuffix(filepath.Base(p), ".jsonl")
 }
 
 // SubagentOf is the subagent a Claude Code file is the conversation of, by
-// its name: <agent> of <id>/subagents/agent-<agent>.jsonl or a workflow's
-// <id>/subagents/workflows/<run>/agent-<agent>.jsonl — the agentId its
-// lines carry, and the x-claude-code-agent-id Claude Code sends the
-// gateway for it. "" for a session's own file, and any other agent's.
+// its name: <agent> of <id>/subagents/agent-<agent>.jsonl, at any depth in
+// subagents/ (a workflow's <id>/subagents/workflows/<run>/agent-<agent>.jsonl)
+// — the agentId its lines carry, and the x-claude-code-agent-id Claude Code
+// sends the gateway for it. "" for a session's own file, and any other
+// agent's.
 func SubagentOf(p string) string {
-	d := filepath.Dir(p)
-	if filepath.Base(d) != "subagents" && (filepath.Base(filepath.Dir(d)) != "workflows" || filepath.Base(filepath.Dir(filepath.Dir(d))) != "subagents") {
+	if _, ok := ccSubagentSession(p); !ok {
 		return ""
 	}
 	name := strings.TrimSuffix(filepath.Base(p), ".jsonl")
@@ -1610,6 +1636,12 @@ type CallSource struct {
 	Path, Key, Agent string
 	Size             int64
 	Modified         time.Time
+	// Changed is NTFS ChangeTime when Windows left Modified behind it,
+	// else zero (meaning Modified stands).
+	Changed time.Time
+	// Latest is the latest timestamp already parsed from this file at
+	// (Size, Modified) in sessions' cache, or zero if unknown.
+	Latest time.Time
 	// WSL is the distro the file is in, "" for this computer's
 	WSL string
 }
@@ -1622,12 +1654,15 @@ func CallSources() []CallSource { return callSourcesOf(callSources()) }
 // ~150ms of each rebuild.
 func CallSourcesAndCodexIdentities() ([]CallSource, map[string]CodexIdentity) {
 	codex := codexFiles()
+	// Refresh Codex summary parses before building CallSources so Latest is
+	// populated for changed rollouts whose NTFS ModTime stayed frozen.
+	identities := codexIdentitiesOf(codex)
 	// the listing is let go once its sources are taken: made new on each
 	// Requests and effort ask, it was ~100 MB of a minute of polls (#2278)
 	fs := callSourcesInto(listingBuf(), codex)
 	sources := callSourcesOf(fs)
 	putListingBuf(fs)
-	return sources, codexIdentitiesOf(codex)
+	return sources, identities
 }
 
 // listingBufs are listings a read takes and lets go of before it ends,
@@ -1653,8 +1688,39 @@ func callSourcesOf(fs []file) []CallSource {
 	kept := keptSources() // the calls of files no longer there (kept_calls.go)
 	out := make([]CallSource, 0, len(fs)+len(kept))
 	for _, f := range fs {
-		out = append(out, CallSource{f.path, f.key, f.agent, f.size, f.mod.Time(), f.m().wsl})
+		var changed time.Time
+		if f.changedDelta != 0 {
+			changed = f.changedTime()
+		}
+		out = append(out, CallSource{
+			Path:     f.path,
+			Key:      f.key,
+			Agent:    f.agent,
+			Size:     f.size,
+			Modified: f.mod.Time(),
+			Changed:  changed,
+			WSL:      f.m().wsl,
+		})
 	}
+	// Populate Latest from in-memory parses matching (Size, Modified) so
+	// callers pruning by since never skip a file whose ModTime lagged behind
+	// its parsed events. Locks are taken separately, never nested.
+	mu.Lock()
+	for i, f := range fs {
+		if st := cache[f.path]; st != nil && st.Size == f.size && st.Mod == f.mod.UnixNano() && !st.Last.IsZero() {
+			out[i].Latest = st.Last
+		}
+	}
+	mu.Unlock()
+	callsMu.Lock()
+	for i, f := range fs {
+		if m, ok := callMeta[f.path]; ok && m.size == f.size && m.mod == f.mod.UnixNano() && m.latest != 0 {
+			if t := time.Unix(0, m.latest); t.After(out[i].Latest) {
+				out[i].Latest = t
+			}
+		}
+	}
+	callsMu.Unlock()
 	return append(out, kept...)
 }
 

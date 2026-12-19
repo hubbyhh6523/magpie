@@ -26,6 +26,7 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/filememo"
 	"github.com/yetone/magpie/internal/lazyre"
+	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
 	"github.com/yetone/magpie/internal/sessions"
@@ -110,7 +111,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		agents := map[string]agent.Look{}
 		// what a row is named and drawn as, beside the list, for listTag
 		var drawn strings.Builder
-		for _, a := range agent.Looks() {
+		for _, a := range looksAll() {
 			agents[a.ID] = a
 			drawn.WriteString(a.ID + "\x00" + a.Shared + "\x00" + a.Icon + "\x00")
 		}
@@ -125,7 +126,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		// told so without the rows being made, encoded and hashed again,
 		// ~60% of an unchanged poll's ~22 MB over ~17k real sessions
 		logV, logKnown := usage.LogVersion()
-		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp()}
+		now := listTag{log: logV, drawn: drawn.String(), names: provider.UsageNamesKey() + sessions.HiddenStamp(), effort: codexEffortHas(usage.All)}
 		made := -1
 		listTags.Lock()
 		if t, ok := listTags.m[n]; ok && logKnown && t.same(now) && r.Header.Get("X-Magpie-Had") == t.tag {
@@ -165,7 +166,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		})
 		var modelEffort map[string][]sessions.ModelEffort
 		if codex {
-			modelEffort = usage.CodexModelEffort(usage.All)
+			modelEffort = codexEffortNow(usage.All)
 		}
 		since := time.Now()
 		for i := range out.Sessions {
@@ -182,6 +183,8 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			// drawn as the agent it ran in: Claude Desktop's Code tab's
 			// sessions are in Claude Code's folder (Session.App)
 			j.Name, j.Icon, j.Via = s.Agent, "generic", viaOf(vias, s)
+			// plain claude's or claude-magpie's, by where its last turn went
+			sessions.ClaudeSide(&j.Session, usage.LastVia(j.Via))
 			if a, ok := agents[cmp.Or(s.App, s.Agent)]; ok {
 				j.Name, j.Icon = a.Shared, a.Icon
 			}
@@ -211,7 +214,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		n, _ := strconv.Atoi(r.URL.Query().Get("days"))
 		st, gen := statsForGen(n)
 		names := map[string]string{}
-		for _, a := range agent.Looks() {
+		for _, a := range looksAll() {
 			names[a.ID] = a.Shared
 		}
 		agents := map[string]string{}
@@ -278,10 +281,10 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		if s.Agent == "codex" {
-			addCodexModelEffort(&s, usage.CodexModelEffort(usage.All))
+			addCodexModelEffort(&s, codexEffortNow(usage.All))
 		}
 		j := sessionJSON{Session: s, Name: s.Agent, Icon: "generic"}
-		for _, a := range agent.Looks() {
+		for _, a := range looksAll() {
 			if a.ID == cmp.Or(s.App, s.Agent) {
 				j.Name, j.Icon = a.Shared, a.Icon
 			}
@@ -292,6 +295,7 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			since = s.Last
 		}
 		j.Via = viaOf(usage.Vias(since.Add(-time.Minute)), s)
+		sessions.ClaudeSide(&j.Session, usage.LastVia(j.Via))
 		j.Path = tilde(j.Path)
 		writeJSON(rw, j)
 	})
@@ -303,10 +307,23 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 		s, ok := sessions.Find(q.Get("agent"), q.Get("id"))
 		if !ok {
 			if _, found := usage.GatewaySessionByID(q.Get("agent"), q.Get("id"), nil); found {
-				t, err := sessions.GatewayTranscript(q.Get("agent"), q.Get("id"))
+				a, id := q.Get("agent"), q.Get("id")
+				after, _ := strconv.Atoi(q.Get("after"))
+				var (
+					t   sessions.Transcript
+					err error
+				)
+				if find := sessions.NeedleOf(q.Get("find")); find != "" && after <= 0 {
+					t, err = sessions.GatewayTranscriptAt(a, id, find)
+				} else {
+					t, err = sessions.GatewayTranscriptAfter(a, id, after)
+				}
 				if err != nil {
 					fail(rw, err)
 					return
+				}
+				if after <= 0 {
+					t, _ = sessions.GatewayCounted(a, id, t)
 				}
 				writeJSON(rw, t)
 				return
@@ -392,6 +409,10 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		s, ok := sessions.Find(in.Agent, in.ID)
+		// the side the page listed it on: plain claude's or claude-magpie's
+		one := []sessions.Session{s}
+		usage.ClaudeSides(one)
+		s = one[0]
 		run := s.Resume
 		if ok && in.In == "" {
 			run = sessions.ResumeNow(s)
@@ -520,6 +541,19 @@ func sessionRoutes(mux *http.ServeMux, w Windows) {
 			return
 		}
 		c, err := sessions.CarryOver(s, in.To)
+		if errors.Is(err, sessions.ErrCarryFolder) && !isWeb(w) {
+			// Only the native picker supplies a replacement folder. Keep
+			// Crew's own project unchanged and check consent again.
+			var folder string
+			folder, err = w.ChooseFolder("Choose a project")
+			if err == nil && folder == "" {
+				writeJSON(rw, map[string]bool{"canceled": true})
+				return
+			}
+			if err == nil {
+				c, err = sessions.CarryOverInFolder(s, in.To, folder)
+			}
+		}
 		if err != nil {
 			fail(rw, err)
 			return
@@ -554,19 +588,15 @@ func keptOf(only string) sessions.Kept {
 
 func sessionMarkdown(agentID, id string, keep sessions.Kept) (stem string, md []byte, err error) {
 	s, ok := sessions.Find(agentID, id)
-	var t sessions.Transcript
 	if !ok {
 		g, found := usage.GatewaySessionByID(agentID, id, nil)
 		if !found {
 			return "", nil, errors.New("no such session")
 		}
-		if t, err = sessions.GatewayTranscript(agentID, id); err != nil {
-			return "", nil, err
-		}
 		s = gatewaySession(g)
 	}
 	name := s.Agent
-	for _, a := range agent.Looks() {
+	for _, a := range looksAll() {
 		if a.ID == s.Agent {
 			name = a.Shared
 		}
@@ -575,7 +605,7 @@ func sessionMarkdown(agentID, id string, keep sessions.Kept) (stem string, md []
 	if ok {
 		err = sessions.WriteMarkdownKept(&b, s, wslName(name, s), keep)
 	} else {
-		err = sessions.WriteGatewayMarkdownKept(&b, s, name, t, keep)
+		err = sessions.WriteGatewaySessionMarkdownKept(&b, s, name, keep)
 	}
 	if err != nil {
 		return "", nil, err
@@ -690,11 +720,14 @@ type listTag struct {
 	log   uint64 // usage.LogVersion
 	drawn string // the agents' names and icons, and the folders
 	names string // usage aliases and found groups' public ids
-	tag   string
+	// Codex's effort was kept: an answer made while its first was built
+	// went without it (codexEffortNow), and the next has it
+	effort bool
+	tag    string
 }
 
 func (t listTag) same(u listTag) bool {
-	return t.log == u.log && t.drawn == u.drawn && t.names == u.names
+	return t.log == u.log && t.drawn == u.drawn && t.names == u.names && t.effort == u.effort
 }
 
 // sameStats is whether a and b would be sent the same: a read again
@@ -749,6 +782,8 @@ func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd string)
 	overviews.Unlock()
 	if k == nil {
 		overviewsMade.Add(1)
+		// Keep both token rankings in one response: the cache switch
+		// changes the top eight without requesting another overview.
 		k = &overviewKept{out: st.Overview(agentID, model, cwd, 8)}
 		for _, top := range k.out.Top {
 			for i := range top {
@@ -764,7 +799,7 @@ func writeOverview(rw http.ResponseWriter, days int, agentID, model, cwd string)
 				period = p
 			}
 		}
-		effort = usage.CodexModelEffort(period)
+		effort = codexEffortNow(period)
 	}
 	body := k.body
 	if body == nil || reflect.ValueOf(effort).UnsafePointer() != reflect.ValueOf(k.effort).UnsafePointer() {
@@ -1100,16 +1135,39 @@ func warmStart() {
 // The last is Codex's per-thread effort, when there are Codex sessions: a
 // first Codex page after a start read it from the whole ledger while it
 // waited (#2776), and every later ask is answered from what it kept.
+//
+// Each is for a page the window shows: the stats and Codex's effort for
+// Sessions and Usage › Sessions, the requests for Usage. With both
+// built-ins off there is nothing to warm (royce on Discord: every
+// built-in off, ~500 MB). With a 250k-row ledger the warm-up for pages
+// nobody could open took magpie to a 374 MB peak footprint and held
+// 145 MB two minutes after the start; without it, 121 MB and 79 MB.
+// Turned on later, a page's first ask reads what it needs.
 func warmSteps() []func() {
-	return []func(){
-		func() { warmStats(0, 30) },
-		func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) },
-		func() {
+	sess, use := pageShown("sessions"), pageShown("usage")
+	var steps []func()
+	if sess || use {
+		steps = append(steps, func() { warmStats(0, 30) })
+	}
+	if use {
+		steps = append(steps, func() { underTightGC(func() { usage.QueryPage(usage.All, usage.Filter{}, 0, 50) }) })
+	}
+	if sess || use {
+		steps = append(steps, func() {
 			if slices.ContainsFunc(statsFor(0).Keys, func(k string) bool { return strings.HasPrefix(k, "codex:") }) {
 				underTightGC(warmCodexEffort)
 			}
-		},
+		})
 	}
+	return steps
+}
+
+// pageShown is whether the built-in plugin id is on, so the window shows
+// its page: before the runtime's first Refresh, every one is. A var for
+// tests.
+var pageShown = func(id string) bool {
+	rt := pluginrt.Running()
+	return rt == nil || rt.Active(id)
 }
 
 // warmCodexEffort reads what the Sessions page's Codex rows ask for.
@@ -1181,6 +1239,12 @@ func coldTurn(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			t.Stop()
+		}
+		// a range picked while this one waited stops its reads (the page's
+		// rangeSignal): a turn that came as the reader went, the two ready
+		// at once, isn't spent reading for nobody
+		if r.Context().Err() != nil {
+			return
 		}
 		h(rw, r)
 	}
@@ -1436,43 +1500,12 @@ func agentLine(a *agent.Agent, launch, goos string) string {
 }
 
 // claudeFolderLine starts claude, bin, on the Claude Code config folder
-// dir, as the user would type it in goos's terminal: the folder under
-// the home folder by ~ (POSIX) or $HOME (PowerShell), any other quoted,
-// and bin as it is when it is a plain name.
+// dir, as the user would type it in goos's terminal
+// (sessions.ClaudeFolderLine, which resuming a session of such a folder
+// shares).
 func claudeFolderLine(dir, bin, home, goos string) string {
-	if goos == "windows" {
-		at := "'" + strings.ReplaceAll(dir, "'", "''") + "'"
-		if rel, ok := underHome(dir, home, `\`); ok {
-			at = `"$HOME\` + rel + `"`
-		}
-		run := bin
-		if !plainBin.MatchString(bin) {
-			run = "& '" + strings.ReplaceAll(bin, "'", "''") + "'"
-		}
-		return "$env:CLAUDE_CONFIG_DIR=" + at + "; " + run
-	}
-	at := shellQuote(dir)
-	if rel, ok := underHome(dir, home, "/"); ok {
-		at = "~/" + rel
-	}
-	if !plainBin.MatchString(bin) {
-		bin = shellQuote(bin)
-	}
-	return "CLAUDE_CONFIG_DIR=" + at + " " + bin
+	return sessions.ClaudeFolderLine(dir, bin, home, goos)
 }
-
-// underHome is dir's name in home when dir is a folder right in it whose
-// name needs no quoting, sep the system's separator.
-func underHome(dir, home, sep string) (string, bool) {
-	if home == "" || !strings.HasPrefix(dir, strings.TrimSuffix(home, sep)+sep) {
-		return "", false
-	}
-	rel := dir[len(strings.TrimSuffix(home, sep)+sep):]
-	return rel, plainName.MatchString(rel)
-}
-
-// plainName is a file name every shell takes unquoted, after ~/ too.
-var plainName = lazyre.New(`^[A-Za-z0-9._-]+$`)
 
 // plainBin is a program name a distro's shell takes as it is.
 var plainBin = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
@@ -1546,12 +1579,7 @@ func openMacTerminal(command, label, choice string) error {
 // viaOf is what the gateway sent a session's calls to, under any key its
 // gateway record can carry (sessions.GatewayKeys: Raft's Pi says it is Pi).
 func viaOf(x usage.ViaIndex, s sessions.Session) []usage.Via {
-	for _, k := range sessions.GatewayKeys(s) {
-		if v := x.Of(k); v != nil {
-			return v
-		}
-	}
-	return nil
+	return x.OfSession(s)
 }
 
 // statsAnswer writes the stats answer to w as an Encoder of

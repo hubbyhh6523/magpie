@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -67,8 +68,13 @@ func openCodeVersionAt(at place) string {
 }
 
 // openCodeVersionParts is v's major, minor and patch; ok false for a v
-// that doesn't start with them.
+// that doesn't start with them. A build off one of OpenCode 2's channels
+// (OpenCodeChannelBuild), 0.0.0 by its numbers, is newer than every 2.x
+// release, so it reads as the newest 2.x.
 func openCodeVersionParts(v string) (n [3]int, ok bool) {
+	if OpenCodeChannelBuild(v) {
+		return [3]int{2, math.MaxInt32, 0}, true
+	}
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	parts := strings.SplitN(v, ".", 3)
 	if len(parts) < 2 {
@@ -244,8 +250,8 @@ func (f ocFile) pluginSynced() error {
 	case !bytes.HasPrefix(edit.TrimBOM(cur), []byte(openCodePluginMark)):
 		return nil // the user's own
 	}
-	_, legacy := edit.GetJSON(f.path, "provider."+magpieID)
-	_, native := edit.GetJSON(f.path, openCodeNativeKey)
+	legacy := edit.HasJSON(f.path, "provider."+magpieID)
+	native := edit.HasJSON(f.path, openCodeNativeKey)
 	if !f.discover || !legacy && !native {
 		if cur == nil {
 			return nil

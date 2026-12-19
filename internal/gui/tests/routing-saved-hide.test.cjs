@@ -15,13 +15,17 @@
 // where it comes back, and On in Settings brings it back too. Only while
 // the panel is open: it goes and comes back as the periods and Share do
 // when the panel folds (chen, 12-06). Each group's own saving line goes
-// with the panel, by its Hide or by Off in Settings, and isn't asked for
-// while away (chen, 12-06: "没必要"). Every language, Chromium and WebKit.
+// with Off in Settings, and isn't asked for while away (chen, 12-06:
+// "没必要"); Savings on group cards, its own row, leaves while Off. The
+// panel's Hide keeps the lines: they have their own switch since 12-07,
+// and a hidden panel left them hidden under a switch that said On (chen,
+// 12-16). Every language, Chromium and WebKit.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { test } = require("node:test");
 const { chromium, webkit } = require("playwright");
+const { holdWrite } = require("./held-write.cjs");
 
 const assets = path.resolve(process.env.MAGPIE_ROUTING_ASSETS || path.join(__dirname, "../assets"));
 const models = [
@@ -46,6 +50,7 @@ const words = {
   "zh-TW": { label: "智慧路由已省", note: "已隱藏這張卡片，在 設定 › 常規 › 智慧路由已省 選 開啟 即可恢復", hide: "隱藏", panel: "已隱藏這個面板，在 設定 › 常規 › 智慧路由已省 選 開啟 即可恢復" },
   ja: { label: "ルーティングで節約", note: "カードを隠しました。設定 › 一般 › ルーティングで節約 を オン にすると戻ります", hide: "非表示", panel: "パネルを隠しました。設定 › 一般 › ルーティングで節約 を オン にすると戻ります" },
   de: { label: "Durch Routing gespart", note: "Karte ausgeblendet; „An“ bei Einstellungen › Allgemein › Durch Routing gespart holt sie zurück", hide: "Ausblenden", panel: "Bereich ausgeblendet; „An“ bei Einstellungen › Allgemein › Durch Routing gespart holt ihn zurück" },
+  ko: { label: "라우팅 절감액", note: "카드를 숨겼어요. 설정 › 일반 › 라우팅 절감액에서 다시 표시할 수 있어요", hide: "숨기기", panel: "패널을 숨겼어요. 설정 › 일반 › 라우팅 절감액에서 다시 표시할 수 있어요" },
 };
 
 // st: the saved settings, as the server keeps them (api.go's
@@ -252,7 +257,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       assert.equal(await page.locator("#status").textContent(), w.panel);
       assert.equal(await shown(page, ".modal"), false, "no sheet asks");
       assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone");
-      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "each group's saving line gone with it");
+      assert.equal(await shown(page, gsave), true, "each group's saving line kept: Savings on group cards is its own");
       // the small cards and Routing savings are kept
       assert.equal(await page.evaluate(() => [document.documentElement.dataset.savings, document.documentElement.dataset.savingsCard].join()), ",");
       assert.equal(await shown(page, "#side .sv-sidebox .sv-side"), true, "the sidebar card kept");
@@ -268,13 +273,12 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await page.reload();
       await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
       await page.locator('#view-groups .rt-group[data-id="mix"]').waitFor({ timeout: boot });
-      const asked = gasked(log);
       await page.waitForTimeout(3000); // the first read's moment (saved.js waits 800ms), and the settings'
       log.slow = 0;
       assert.equal(await page.evaluate(() => document.documentElement.dataset.savingsPanel), "off");
       assert.equal(await page.evaluate(() => window.__heroSeen), false, "the panel never drawn after a reload");
-      assert.equal(await shown(page, "#view-groups .rt-gsave"), false, "no group's saving line after a reload");
-      assert.equal(gasked(log), asked, "a group's week not asked for while away");
+      // the reloaded page asks for the week and draws each line, the panel hidden
+      await page.locator(gsave).waitFor({ timeout: boot });
 
       // Settings › General's On brings it back
       await page.evaluate(() => window.show("settings"));
@@ -407,7 +411,11 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     const row = page.locator("#savingsRow");
     await row.locator(".segs").waitFor({ timeout: boot });
     assert.match(await row.locator(".opt").nth(0).getAttribute("class"), /\bon\b/, "Off");
+    // Savings on group cards doesn't say On over lines Off hides
+    await page.locator("#groupSavingsSegs .segs").waitFor({ state: "attached", timeout: boot });
+    assert.equal(await shown(page, "#groupSavingsRow"), false, "Savings on group cards away while Off");
     await row.locator(".opt").nth(1).click();
+    await page.waitForFunction(() => !document.querySelector("#groupSavingsRow").hidden);
     await page.locator("#side .sv-sidebox .sv-v").waitFor({ timeout: boot });
     await page.evaluate(() => window.show("groups"));
     await page.locator("#view-groups .sv-hero .sv-fold").waitFor({ timeout: boot });
@@ -534,3 +542,79 @@ test("chromium: on a touch screen the × shows, apart from the chevron", async (
   assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
   assert.deepEqual(errors, []);
 });
+
+// The panel's Hide and the card's × say where it comes back at the press,
+// the write still held (chen on Discord, 12-18: the panel went at once,
+// the line 3s and more later, once the server's answer was in); a write
+// that fails brings the panel or the card back and says why instead.
+const said = (page, s) => page.waitForFunction((s) => document.querySelector("#status")?.textContent === s, s);
+for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium", "webkit"])) {
+  for (const lang of ["en", "zh"]) {
+    const w = words[lang];
+    for (const fails of [false, true]) {
+      test(`${engine} ${lang}: the panel's Hide says so before its write answers${fails ? ", and a failed write brings it back" : ""}`, async (t) => {
+        const st = {};
+        const { page, errors, log } = await open(t, engine, { lang, st });
+        const hero = page.locator("#view-groups .sv-hero");
+        await hero.locator(".sv-big").waitFor({ timeout: boot });
+        const write = await holdWrite(page, "/api/settings/savings");
+        await hero.locator(".sv-top > .sv-hide").click();
+        await write.asked();
+        await said(page, w.panel);
+        assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel gone at the press");
+        // a state read's sync() while the write is out leaves it gone
+        await page.evaluate(() => window.routingSavedShown());
+        assert.equal(await shown(page, "#view-groups .sv-hero"), false, "the panel still gone after a sync while the write is out");
+        assert.equal(write.count(), 1);
+        assert.equal(log.filter(([k]) => k === "savings").length, 0, "the write still held");
+        if (fails) {
+          write.fail("disk full");
+          await said(page, "disk full");
+          assert.equal(await page.locator("#status").evaluate((s) => s.classList.contains("err")), true);
+          await hero.locator(".sv-big").waitFor();
+          assert.equal(await shown(page, "#view-groups .sv-hero"), true, "the panel back");
+          assert.equal(st.noSavingsPanel, undefined, "nothing saved");
+        } else {
+          write.go();
+          await page.waitForFunction(() => document.documentElement.dataset.savingsPanel === "off");
+          assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ panel: false }]);
+          assert.equal(await page.locator("#status").textContent(), w.panel, "still said once written");
+          assert.equal(await shown(page, "#view-groups .sv-hero"), false);
+        }
+        assert.deepEqual(errors, []);
+      });
+
+      test(`${engine} ${lang}: the card's × says so before its write answers${fails ? ", and a failed write brings it back" : ""}`, async (t) => {
+        const st = {};
+        const { page, errors, log } = await open(t, engine, { lang, st });
+        const box = page.locator("#side .side-foot > .sv-sidebox"), card = box.locator(".sv-side");
+        await card.locator(".sv-v").waitFor({ timeout: boot });
+        const write = await holdWrite(page, "/api/settings/savings");
+        await card.hover();
+        await page.waitForFunction(() => +getComputedStyle(document.querySelector("#side .sv-x")).opacity === 1);
+        await box.locator(".sv-x").click();
+        await write.asked();
+        await said(page, w.note);
+        assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card gone at the press");
+        // a state read's sync() while the write is out leaves it gone
+        await page.evaluate(() => window.routingSavedShown());
+        assert.equal(await shown(page, "#side .sv-sidebox"), false, "the card still gone after a sync while the write is out");
+        assert.equal(log.filter(([k]) => k === "savings").length, 0, "the write still held");
+        if (fails) {
+          write.fail("disk full");
+          await said(page, "disk full");
+          assert.equal(await page.locator("#status").evaluate((s) => s.classList.contains("err")), true);
+          await card.locator(".sv-v").waitFor();
+          assert.equal(await shown(page, "#side .sv-sidebox"), true, "the card back");
+          assert.equal(st.noSavingsCard, undefined, "nothing saved");
+        } else {
+          write.go();
+          await page.waitForFunction(() => document.documentElement.dataset.savingsCard === "off");
+          assert.deepEqual(log.filter(([k]) => k === "savings").map(([, b]) => b), [{ card: false }]);
+          assert.equal(await page.locator("#status").textContent(), w.note, "still said once written");
+        }
+        assert.deepEqual(errors, []);
+      });
+    }
+  }
+}

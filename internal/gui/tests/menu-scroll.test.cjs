@@ -45,6 +45,8 @@ async function serve(route) {
   if (url.pathname === "/api/gateway/trace") return json({ mine: false, now: date, totals: { requests: 0, rerouted: 0, errors: 0 } });
   if (url.pathname === "/api/plugins/updates") return json({ waiting: [] });
   if (url.pathname === "/api/agents/install") return json({ agents: [], packageManager: "npm" });
+  // the Agents page's other computers (remoteagents.js): none
+  if (url.pathname === "/api/agents/remote") return json({ agents: [], devices: [] });
   if (url.pathname === "/api/usage/quotas" || url.pathname === "/api/usage/quotas/history" || url.pathname === "/api/plugins/agents") return json([]);
   if (url.pathname === "/api/whatsnew" || url.pathname === "/api/model-speeds" || url.pathname === "/api/model-loads") return json({});
   if (url.pathname === "/api/upstream") return json({ vendors: [], providers: {} });
@@ -143,6 +145,9 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
       await t.test(filter + ": keyboard scroll and selection", async () => {
         await reset();
         await page.locator("#" + filter).click();
+        // the menu is opened after sesscombo.js is imported: a key pressed
+        // before it is there goes to the button
+        await page.locator(".sess-menu").waitFor();
         await page.keyboard.press("ArrowUp");
         await scrolled(page, ".sess-menu");
         assert(await page.locator(".sess-menu .pm-item").last().evaluate(e => e === document.activeElement));
@@ -172,7 +177,7 @@ for (const engine of (process.env.BROWSER ? [process.env.BROWSER] : ["chromium",
     });
     await t.test("main model picker keeps scrolling", async () => {
       await reset();
-      await page.locator('#nav [data-view="agents"]').click();
+      await page.locator('#nav button[data-view="agents"]').click();
       for (const gesture of ["wheel", "track", "drag"]) {
         await page.locator('#agents [data-key="model"]').click();
         await scrollMenu(page, "#list", gesture);

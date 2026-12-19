@@ -49,15 +49,22 @@ var specAgents = map[string]bool{
 // a skill by a name the spec doesn't take: what that folder is given is
 // one thing for both, or each sync would undo the other's.
 func specNamed(t *Target, sharers []string) bool {
-	if specAgents[t.Agent.ID] {
+	if specAgents[kindOf(t.Agent.ID)] {
 		return true
 	}
 	for _, id := range sharers {
-		if specAgents[id] {
+		if specAgents[kindOf(id)] {
 			return true
 		}
 	}
 	return false
+}
+
+// kindOf is the agent an id is, in a WSL distro too: a twin there takes
+// the names its kind does.
+func kindOf(id string) string {
+	k, _, _ := strings.Cut(id, "@wsl:")
+	return k
 }
 
 // specOK is whether the spec takes n as a skill's name.
@@ -170,10 +177,9 @@ func (l *Library) nameIn(t *Target, sharers []string, name string) string {
 // Gemini, Kimi Code, Qwen, Goose and Alma require a name but accept its
 // spelling, so a missing one takes the library's folder name (#9119).
 // Goose's shared folder is also read by Crush, which requires that match.
+// Each one's twin in a WSL distro does as it does.
 func (l *Library) nameFor(id, name string) string {
-	if strings.HasPrefix(id, "crush@") {
-		id = "crush"
-	}
+	id = kindOf(id)
 	if specAgents[id] {
 		return l.agentNames()[name]
 	}
@@ -183,6 +189,14 @@ func (l *Library) nameFor(id, name string) string {
 		if ok && m.FrontmatterError == "" && hasFront(filepath.Join(skillDir(name), "SKILL.md")) &&
 			(!crushNameOK(m.Name) || !strings.EqualFold(m.Name, crushFolder(name))) {
 			return crushFolder(name)
+		}
+	case "juggler":
+		// a name line that isn't its folder's is a skill Juggler lists with
+		// an error and won't load (jugglerFolder): it names the folder
+		m, ok := readMeta(skillDir(name))
+		if ok && m.FrontmatterError == "" && m.Name != "" && m.Name != jugglerFolder(name) &&
+			hasFront(filepath.Join(skillDir(name), "SKILL.md")) {
+			return jugglerFolder(name)
 		}
 	case "gemini", "kimi", "qwen", "goose", "alma":
 		m, ok := readMeta(skillDir(name))
@@ -209,13 +223,29 @@ func crushFolder(name string) string {
 	return taggedName(specName(name), name)
 }
 
-// skillPath is the agent's entry for the library name, including Crush's
-// matching folder. Applied keeps the library name for edits and removal.
-func skillPath(t *Target, name string) string {
-	if baseID(t) == "crush" {
-		name = crushFolder(name)
+// Juggler lists a skill whose folder's name isn't the spec's, or whose
+// SKILL.md names it otherwise, with an error and won't load it
+// (discoverSkills and ValidSkillName in cmd/juggler/core/skills.go,
+// juggler-ai/juggler v0.8.5): a library name the spec doesn't take gets a
+// folder that it does, tagged as Crush's is.
+func jugglerFolder(name string) string {
+	if specOK(name) {
+		return name
 	}
-	return filepath.Join(t.Skills, name)
+	return taggedName(specName(name), name)
+}
+
+// skillPath is the agent's entry for the library name, including Crush's
+// and Juggler's matching folder, and Hermes's in a category folder
+// (skill_nested.go). Applied keeps the library name for edits and removal.
+func skillPath(t *Target, name string) string {
+	switch baseID(t) {
+	case "crush":
+		name = crushFolder(name)
+	case "juggler":
+		name = jugglerFolder(name)
+	}
+	return skillEntry(t, name)
 }
 
 // hasFront is whether the SKILL.md at p opens with front matter.
@@ -347,13 +377,16 @@ func copyHolds(p, lib, as string, untouched bool) (bool, error) {
 	return copyIsFresh(p, h, untouched)
 }
 
-// sameAsLibrary is whether magpie's copy at p has the library's skill at
-// lib's files: one renamed (copyInAs) has them while it is as it was
-// made, its name aside.
+// sameAsLibrary reports whether the copy matches what magpie put there
+// or the current library. Creating desktop.ini changes the directory time
+// even though the copy's files still match its mark. A renamed copy can
+// only be compared with its mark, as its name differs from the library's.
 func sameAsLibrary(p, lib string) bool {
+	if h, ok := markedHash(p); ok && hashDir(p) == h {
+		return true
+	}
 	if named, _, _ := renamed(p); named != "" {
-		h, ok := markedHash(p)
-		return ok && hashDir(p) == h
+		return false
 	}
 	return sameTree(p, lib)
 }

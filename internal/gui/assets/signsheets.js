@@ -111,6 +111,13 @@ window.chooseSheet = function (sub) {
     tt.append(el("span", "s", riskNoteOf(sub.agent)));
   } else tt.append(el("span", "n", t("Sign in to {name}", { name: sub.name })));
   window.signProxyRow(sub, tt);
+  // Download Claude Code automatically (claudeapart.js), loaded for Claude's
+  // sign-in only, so no other sheet waits on it
+  if (sub.agent === "claude" && !sub.plugin) {
+    const at = el("span");
+    tt.append(at);
+    import("./claudeapart.js").then(() => at.isConnected && at.replaceWith(window.claudeDlRow()), () => {});
+  }
   box.append(tt);
   const go = el("button", "text primary", t(risk ? "Sign in anyway" : "Sign in on this computer"));
   const o = { user: signing.forUser, proxy: signing.picked };
@@ -189,7 +196,8 @@ function signInThrough(sub, v) {
     signing = { ...f, picked: v, proxy: v, askProxy: false };
     return renderProviders();
   }
-  const o = { user: f?.forUser, proxy: v };
+  // one for another computer stays one (YaCo on Discord)
+  const o = { user: f?.forUser, proxy: v, linkOnly: f?.linkAsked };
   if (!sub.plugin) return startSignIn(sub.agent, true, f?.site, o); // which ends this one
   if (f?.id && signingOpen()) api("signin/" + f.id + "/cancel", {}).catch(() => {});
   startPluginSignIn(sub, f?.method, f?.inputs || {}, o);

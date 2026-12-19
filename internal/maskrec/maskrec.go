@@ -1,5 +1,5 @@
 // Package maskrec keeps the record of what masking swapped for
-// placeholders before a request went to a vendor, for Settings → Privacy
+// placeholders before a request went to a vendor, for Settings → Privacy & Security
 // to show: which kinds, found by which finder, going to whom.
 //
 // A value itself is never written down. A record holds each value's
@@ -60,6 +60,10 @@ const (
 	dayForm   = "2006-01-02"
 )
 
+// Unread is a Value's Action for an image sent as written because its
+// text couldn't be read (gwmw.Unread).
+const Unread = "unread"
+
 // SentMax is the longest request a record keeps as sent; a longer one is
 // kept as nothing, so a caller need not copy it.
 const SentMax = sentMax
@@ -73,8 +77,15 @@ type Value struct {
 	Len         int    `json:"l"`           // its length in characters
 	N           int    `json:"n"`           // the places the request had it
 	// Action: "" masked, "warn" sent as written (the user asked to be
-	// told only), "block" masked and the request held back
+	// told only), "block" masked and the request held back, "unread" an
+	// image sent as written, its text not read (Kind IMAGE, no
+	// placeholder, N the images)
 	Action string `json:"a,omitempty"`
+	// Image: found in the text of an image the request carried, and
+	// covered there, with its placeholder drawn in the box, which the
+	// answer's restore puts back as it does a text one's (an older
+	// magpie's record: a plain box, which nothing put back)
+	Image bool `json:"img,omitempty"`
 }
 
 // Record is one request's masking.
@@ -377,6 +388,19 @@ func Clear() error {
 	return errors.Join(errs...)
 }
 
+// ForgetText lets go of what memory keeps of the requests' text: each
+// record's snips and the requests as sent. The records stay, with their
+// values' kinds, places and counts (Show request content off,
+// gateway.HidesRequestText).
+func ForgetText() {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for i := range store.snips {
+		store.snips[i].Snips = nil
+	}
+	store.sent, store.chunks, store.sentBytes = nil, nil, 0
+}
+
 // merged is vs with one Value for each placeholder, its N the sum, in the
 // order they first came. A value found by a finder and later only known
 // (masked before) keeps the finder that found it.
@@ -395,6 +419,7 @@ func merged(vs []Value) []Value {
 			if v.Action == "block" {
 				out[i].Action = v.Action
 			}
+			out[i].Image = out[i].Image || v.Image
 			continue
 		}
 		at[v.Placeholder] = len(out)
@@ -645,6 +670,31 @@ func Get(key int64) (Record, bool) {
 	})
 	return got, ok
 }
+
+// Held says memory has the record of key: made since magpie last
+// started, and among the latest it keeps. What its answer put back
+// (Back) is known only for such a one.
+func Held(key int64) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return at(key) >= 0
+}
+
+// started is when this magpie began keeping records.
+var started = time.Now()
+
+// Started is when this magpie began keeping records. Memory has the text
+// and the values of a record made since only while it is among the latest
+// kept (keepSnips, keepSent, and the masker's own bound), so one made
+// since can lose them with magpie still running; one made before lost
+// them with the magpie that made it.
+func Started() time.Time { return started }
+
+// Before says r was made before this magpie started: what memory had of
+// it, its text and what its values stood for, went with the magpie that
+// made it, a restart's, an update's handover included. A record made
+// since that memory lacks was let go for newer ones instead.
+func Before(r Record) bool { return !r.Time.IsZero() && r.Time.Before(started) }
 
 // OfRoute is the record of the trace's route id, while memory has it.
 func OfRoute(id int64) (Record, bool) {
