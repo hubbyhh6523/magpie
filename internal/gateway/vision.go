@@ -487,7 +487,11 @@ func (s *Server) describeKeyed(ctx context.Context, model, src, key string) (tex
 			s.sightOrder = append(append(s.sightOrder[:i:i], s.sightOrder[i+1:]...), key)
 		}
 	} else {
-		work, stop := context.WithCancel(context.WithoutCancel(ctx))
+		// fork: a description is the work of no one request (above), so it
+		// carries its own upstream send budget (send_budget.go), not the
+		// asking request's: 300 images are 300 descriptions, not one send
+		// tried 300 times.
+		work, stop := context.WithCancel(withSendBudget(context.WithoutCancel(ctx)))
 		_, persistent := dataURLBytes(src)
 		e = &sight{done: make(chan struct{}), stop: stop, persistent: persistent}
 		s.keepSightLocked(key, e)

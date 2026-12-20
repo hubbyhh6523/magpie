@@ -28,6 +28,10 @@ import (
 const standInsEnv = "MAGPIE_GATEWAY_TEST_STAND_INS"
 
 func TestMain(m *testing.M) {
+	// fork: retry pauses are spread ±25% (waitJitter); the tests count
+	// magpie's own pauses exactly, so they run unspread. A test of the
+	// spread itself sets waitJitter and puts this back.
+	waitJitter = func() float64 { return 1 }
 	if coderun.Helping() {
 		// a run_code script: the test binary is the helper (hubCodeRun)
 		os.Exit(coderun.Main())
