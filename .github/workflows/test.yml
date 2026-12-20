@@ -209,12 +209,8 @@ jobs:
         if: runner.os == 'Windows'
         run: go test -v -count=1 ./internal/usage -run '^(TestWindows|TestLogChange|TestLogFileInfoPreservesIdentity$|TestUsageSameSizeAndMtimeRewrite$|TestLogGrowingRewriteThenAppend$|TestUsagePageCacheAfterUncachedQuery$)'
 
-      # Install tests keep their files in t.TempDir; exercise real Windows
-      # executable and held-handle rename/rollback behavior, and the trial
-      # start before the install (#2272).
-      - name: Windows update install
-        if: runner.os == 'Windows'
-        run: go test -v -count=1 -timeout 2m ./internal/update -run '^(TestInstallBinary|TestMoveAside|TestTrialStart)'
+      # Fork: the Windows update install step is gone with internal/update
+      # itself (this fork has no self-update).
 
       # These tests use temporary paths, without the Unix HOME assumptions
       # of the full suite. Run the native link-kind and sharing-error checks,
@@ -281,6 +277,12 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # Fork: release-cli builds the redact sidecar for the target being
+      # built; linux/amd64's is a musl Rust binary (android has none).
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.goos == 'linux'
+        with:
+          targets: x86_64-unknown-linux-musl
       - name: Build the terminal-only release
         env:
           CGO_ENABLED: '0'

@@ -31,6 +31,13 @@ func TestNoCommandBypassesProc(t *testing.T) {
 		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return nil
 		}
+		// Fork: internal/redact's sidecar cannot import proc (proc reaches
+		// settings, which reaches redact); it sets CREATE_NO_WINDOW itself
+		// (hideServeWindow in sidecar_windows.go), which is what this rule
+		// exists to guarantee.
+		if path == filepath.Join(root, "internal", "redact", "sidecar.go") {
+			return nil
+		}
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return err

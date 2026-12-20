@@ -207,7 +207,13 @@ release: clean build-release
 	@cp magpie dist/magpie-$(shell go env GOOS)-$(shell go env GOARCH)
 	@$(MAKE) --no-print-directory release-cli
 
-release-cli: assets-pack conpty-pair redact-serve
+# Only the sidecars the targets being built embed: a CI job building one
+# platform has neither the Rust targets nor zig for the rest (android has
+# no sidecar binary at all). The placeholder keeps the other embeds
+# present-but-empty. A full release (TARGETS unset) still builds them all.
+SERVE_FOR = $(foreach t,$(TARGETS),$(if $(filter android/%,$t),,$(SERVE_DIR)/redact-serve-$(subst /,-,$t)$(if $(filter windows/%,$t),.exe)))
+
+release-cli: assets-pack conpty-pair redact-serve-placeholder $(SERVE_FOR)
 	@mkdir -p dist
 	@$(OVERLAY) for t in $(TARGETS); do \
 		os=$${t%/*}; arch=$${t#*/}; ext=""; [ $$os = windows ] && ext=.exe; \
