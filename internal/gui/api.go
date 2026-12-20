@@ -33,6 +33,7 @@ import (
 	"github.com/yetone/magpie/internal/agent"
 	"github.com/yetone/magpie/internal/agentplug"
 	"github.com/yetone/magpie/internal/applog"
+	"github.com/yetone/magpie/internal/bark"
 	"github.com/yetone/magpie/internal/catalog"
 	"github.com/yetone/magpie/internal/claudecode"
 	"github.com/yetone/magpie/internal/codexcat"
@@ -3872,16 +3873,148 @@ func Handler(w Windows, gw *gateway.Server) http.Handler {
 			fail(rw, err)
 			return
 		}
+		summaryNeedsChannel(&s)
 		if err := settings.Save(s); err != nil {
 			fail(rw, err)
 			return
 		}
 		writeJSON(rw, settingsState())
 	})
-	// a Telegram bot's token and chat, and a Discord webhook, that every
-	// alert and the daily summary also go to (gandli on X). A field left
-	// out stays; "" takes it away. The token and the webhook are written
-	// and never read back by the page.
+	// a push to the saved Bark target, to see that it arrives
+	mux.HandleFunc("POST /api/bark/test", func(rw http.ResponseWriter, r *http.Request) {
+		s := settings.Load()
+		t := barkTarget(s)
+		if !t.On() {
+			fail(rw, fmt.Errorf("no Bark device key is set"))
+			return
+		}
+		title, body := barkTestText(trayLang(s.Lang, systemLang), "Bark")
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		if err := bark.Push(ctx, t, title, body); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]bool{"ok": true})
+	})
+	// a Telegram bot's token and chat, a Discord webhook (gandli on X),
+	// Pushover's token and user key (VersunPan on X), a DingTalk robot's
+	// webhook and signing secret and a ServerChan SendKey (yingxianyu on
+	// X), that every alert and the daily summary also go to. A field left
+	// out stays; "" takes it away, and DingTalk's webhook taken away takes
+	// its secret too. The tokens, the webhooks, the user key, the secret
+	// and the SendKey are written and never read back by the page.
+	// telegramAPI is the Bot API server Telegram's go to, "" Telegram's own
+	// (Hexguu on X); it is no secret, and Save checks it and keeps it with
+	// no slash at its end.
+	mux.HandleFunc("POST /api/settings/alert-channels", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			TelegramToken  *string `json:"telegramToken"`
+			TelegramChat   *string `json:"telegramChat"`
+			TelegramAPI    *string `json:"telegramAPI"`
+			DiscordWebhook *string `json:"discordWebhook"`
+			PushoverToken  *string `json:"pushoverToken"`
+			PushoverUser   *string `json:"pushoverUser"`
+			DingTalkHook   *string `json:"dingtalkWebhook"`
+			DingTalkSecret *string `json:"dingtalkSecret"`
+			ServerChanKey  *string `json:"serverChanKey"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		if in.TelegramToken != nil {
+			s.TelegramToken = *in.TelegramToken
+		}
+		if in.TelegramChat != nil {
+			s.TelegramChat = *in.TelegramChat
+		}
+		if in.TelegramAPI != nil {
+			s.TelegramAPI = *in.TelegramAPI
+		}
+		if in.DiscordWebhook != nil {
+			s.DiscordWebhook = *in.DiscordWebhook
+		}
+		if in.PushoverToken != nil {
+			s.PushoverToken = *in.PushoverToken
+		}
+		if in.PushoverUser != nil {
+			s.PushoverUser = *in.PushoverUser
+		}
+		if in.DingTalkSecret != nil {
+			s.DingTalkSecret = *in.DingTalkSecret
+		}
+		if in.DingTalkHook != nil {
+			if s.DingTalkWebhook = *in.DingTalkHook; strings.TrimSpace(s.DingTalkWebhook) == "" {
+				s.DingTalkSecret = ""
+			}
+		}
+		if in.ServerChanKey != nil {
+			s.ServerChanKey = *in.ServerChanKey
+		}
+		if err := settings.CheckTelegram(s.TelegramToken, s.TelegramChat); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckDiscord(s.DiscordWebhook); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckPushover(s.PushoverToken, s.PushoverUser); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckDingTalk(s.DingTalkWebhook, s.DingTalkSecret); err != nil {
+			fail(rw, err)
+			return
+		}
+		if err := settings.CheckServerChan(s.ServerChanKey); err != nil {
+			fail(rw, err)
+			return
+		}
+		summaryNeedsChannel(&s)
+		if err := settings.Save(s); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, settingsState())
+	})
+	// a message to the saved Telegram chat, Discord webhook, Pushover user,
+	// DingTalk robot or ServerChan SendKey, to see that it arrives
+	mux.HandleFunc("POST /api/alert-channels/test", func(rw http.ResponseWriter, r *http.Request) {
+		var in struct {
+			To string `json:"to"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			fail(rw, err)
+			return
+		}
+		s := settings.Load()
+		var c *channel
+		for _, x := range channels(s) {
+			if x.name == in.To && x.name != "bark" {
+				c = &x
+			}
+		}
+		name := channelName(in.To, "en")
+		if name == "" {
+			fail(rw, fmt.Errorf("no such alert channel: %q", in.To))
+			return
+		}
+		if c == nil {
+			fail(rw, fmt.Errorf("%s isn't set", name))
+			return
+		}
+		title, body := barkTestText(trayLang(s.Lang, systemLang), channelName(in.To, trayLang(s.Lang, systemLang)))
+		ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+		defer cancel()
+		if err := c.send(ctx, title, body); err != nil {
+			fail(rw, err)
+			return
+		}
+		writeJSON(rw, map[string]bool{"ok": true})
+	})
 	// a web search API added, given a new key or address, switched on or
 	// off, or taken away; or the APIs put in a new order (#2286); or those
 	// asked together named (Mix: two or more, or none for one at a time,
