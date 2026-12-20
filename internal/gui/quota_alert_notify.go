@@ -103,6 +103,10 @@ const (
 func (n *notifier) send(title, body string) { n.sendAs("magpie-alert-", title, body) }
 
 func (n *notifier) sendAs(kind, title, body string) {
+	// every alert goes to Bark, Telegram, Discord, Pushover, DingTalk and
+	// ServerChan too, each that is set, whether or not the system lets this
+	// computer notify (EV_John_Liu, gandli, VersunPan, yingxianyu on X)
+	alertPush(title, body)
 	if !n.allowed() {
 		return
 	}
@@ -196,6 +200,7 @@ func (h *host) watchAlerts() {
 		// an account in use signed out, or a Claude sign-in about to end
 		// (steven_4422 on Discord): always on, as the account's Sign in
 		// again is
+		go watchBarkDaily(backendCtx)
 		keepReaching(func(ctx context.Context) {
 			provider.WatchSignIns(ctx, func(a provider.SignInAlert) {
 				title, body := signInText(trayLang(settings.Shared().Lang, systemLang), a, time.Now())
