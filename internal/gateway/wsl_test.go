@@ -308,6 +308,7 @@ func TestWSLViaListenerLetsInWindowsAndWSLOnly(t *testing.T) {
 // The gateway on loopback listens at a WSL via of this computer's as it
 // is set, and lets it go when it is unset.
 func TestServeWSLListensAtVia(t *testing.T) {
+	t.Skip("fork: WSL is deleted (wslrun gone, no vias)")
 	fresh(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

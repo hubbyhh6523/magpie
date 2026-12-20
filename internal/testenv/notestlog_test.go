@@ -17,11 +17,11 @@ import (
 // to the cache: usage (1.6M lines, 11s), plugin (0.3M, 3s), claudetui
 // (1K, 1s), sessions (1.2M, 7s), redact and update.
 var heavyLogs = map[string]string{
-	"library":  "32.3M lines, 2.7 GB, 426s",
-	"agent":    "24.1M lines, 1.8 GB, 109s",
-	"cli":      "19.9M lines, 1.2 GB, 205s",
-	"gui":      "12.8M lines, 0.75 GB, 70s",
-	"davsync":  "12.6M lines, 0.88 GB, 114s",
+	"library": "32.3M lines, 2.7 GB, 426s",
+	"agent":   "24.1M lines, 1.8 GB, 109s",
+	"cli":     "19.9M lines, 1.2 GB, 205s",
+	"gui":     "12.8M lines, 0.75 GB, 70s",
+	// fork: davsync (WebDAV sync) is deleted, so it has no test log.
 	"provider": "10.9M lines, 0.79 GB, 59s",
 }
 

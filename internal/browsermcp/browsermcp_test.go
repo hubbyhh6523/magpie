@@ -233,6 +233,7 @@ func TestVisionBridgePassesLines(t *testing.T) {
 }
 
 func TestVisionBridgeReadsWSLPaths(t *testing.T) {
+	t.Skip("fork: WSL interop is deleted (no --wsl path mapping)")
 	wd := t.TempDir()
 	t.Chdir(wd)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -574,6 +575,7 @@ func TestBridgeKeepsTheSharingKeyFromAnotherComputer(t *testing.T) {
 }
 
 func TestArtifactsBridgeReadsWSLPathsFromAWindowsFolder(t *testing.T) {
+	t.Skip("fork: WSL interop is deleted (no --wsl path mapping)")
 	t.Chdir(t.TempDir())
 	type publishArgs struct {
 		FilePath string                     `json:"file_path"`
