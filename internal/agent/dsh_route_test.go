@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -845,7 +846,13 @@ func TestDshCheckSaysWhenNoCatalogAndAProfilesStartIsMagpies(t *testing.T) {
 func TestDshRoundWithoutDshBuildsNoCatalog(t *testing.T) {
 	_, dir, _ := dshRouteHome(t)
 	os.RemoveAll(dir)
-	if n := testing.AllocsPerRun(5, func() { dshWiredOnce() }); n > 50 {
+	// Windows' path handling allocates more on the same round (56 measured
+	// in CI against ~50 elsewhere), so its bound sits a little higher.
+	limit := 50.0
+	if runtime.GOOS == "windows" {
+		limit = 64
+	}
+	if n := testing.AllocsPerRun(5, func() { dshWiredOnce() }); n > limit {
 		t.Fatalf("a round without dsh made %.0f allocations", n)
 	}
 }
