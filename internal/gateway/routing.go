@@ -2793,8 +2793,11 @@ func (s *Server) restAfterMarked(c candidate, status int, header http.Header, bo
 		}
 	}
 	// an account is kept by the agent its usage is asked of: a plugin's
-	// by the plugin's provider ("plugin:grok"), not by "plugin"
-	if a := c.p.Account; a != nil && why != failOther && why != failVerify && why != failRestricted {
+	// by the plugin's provider ("plugin:grok"), not by "plugin". Not for
+	// a sign-in refused (failAuth): what it has left says nothing while
+	// it can't sign in, and a reading that goes through anyway would
+	// clear the mark its refusal just made (newlySignedOut)
+	if a := c.p.Account; a != nil && why != failOther && why != failVerify && why != failRestricted && why != failAuth {
 		staleAllowance(a.UsageAgent(), a.User) // ask again what it has left
 		if why == failQuota && a.UsageAgent() == "codex" {
 			// the account Codex is signed in to may be out: the Codex app
