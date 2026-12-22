@@ -696,6 +696,19 @@ var presets = []PresetDef{
 		Note:    "Nous Research · Hermes and other models",
 		Website: "https://portal.nousresearch.com", KeysURL: "https://portal.nousresearch.com"},
 
+	// Perplexity's Orchestrator API (burp on Discord): its own models and
+	// other makers' (anthropic/…, openai/…, google/…, perplexity/…) on one
+	// Perplexity API key, at api.perplexity.ai/orchestrator: chat
+	// completions under /v1, Anthropic's Messages at the root (its SDK
+	// base URL has no /v1), the list at /v1/models
+	// (docs.perplexity.ai/docs/orchestrator/quickstart, read 12-20). Its
+	// Responses endpoint is stateless and answers 400 to fields that need
+	// server state, so Codex's Responses go through chat completions.
+	{ID: "perplexity", Name: "Perplexity", Icon: "perplexity-color", Kind: KindVendor, Hosts: true,
+		Chat: "https://api.perplexity.ai/orchestrator/v1", Anthropic: "https://api.perplexity.ai/orchestrator",
+		Note:    "Orchestrator API · Perplexity and other models",
+		Website: "https://docs.perplexity.ai/docs/orchestrator/quickstart", KeysURL: "https://console.perplexity.ai/project/keys"},
+
 	{ID: "openrouter", Name: "OpenRouter", Icon: "openrouter", Kind: KindRelay, Catalog: "openrouter",
 		Chat: "https://openrouter.ai/api/v1", Anthropic: "https://openrouter.ai/api",
 		// its decision models (liquid/d1, cloudflare/clef, Jev …), listed
@@ -994,6 +1007,35 @@ var presets = []PresetDef{
 		Chat: "http://localhost:9931/v1", Anthropic: "http://localhost:9931",
 		Decide: "http://localhost:9931/v1",
 		Note:   "local server, port 9931 by default", Website: "https://github.com/ggml-org/llama.cpp"},
+	// Strata (github.com/Niko1221/Strata, MIT): one local server that
+	// speaks Chat at /v1/chat/completions, Responses at /v1/responses
+	// (built for Codex, custom and namespace tools kept: serve/responses.py)
+	// and Anthropic Messages at /v1/messages (serve/server.py's header and
+	// its "dialects"), so the Anthropic base is the root. `strata launch`
+	// listens on 127.0.0.1:8080 (strata_cli/launch/settings.py DEFAULT_PORT;
+	// the bare serve.server's own default is 8095, an address the user
+	// gives) and asks no key unless one is set for access beyond this
+	// computer (--api-key / STRATA_API_KEY). Its /v1/models rows say
+	// owned_by "strata" and the window as context_length.
+	{ID: StrataPreset, Name: "Strata", Icon: "strata", Kind: KindLocal, NoKey: true,
+		Chat: "http://localhost:8080/v1", Responses: "http://localhost:8080/v1", Anthropic: "http://localhost:8080",
+		Note: "local server, port 8080 by default", Website: "https://github.com/Niko1221/Strata"},
+	// Magnitude (github.com/magnitudedev/magnitude, Apache-2.0), a local
+	// engine that tunes itself to the machine: the desktop app or
+	// `magnitude serve` listens on port 10100 (docs/api/overview.mdx),
+	// Chat at /inference/v1 and Anthropic Messages under
+	// /inference/anthropic (/v1/messages and its count_tokens), no key on
+	// this computer and the network key from another
+	// (docs/api/network-access.mdx). Its /inference/v1/responses is left
+	// out: a tool that isn't a function (Codex's custom apply_patch) is
+	// kept for the reply's shape only and never offered to the model
+	// (inference/engine/serving/src/responses.rs, ResponseTool::Other), so
+	// Codex goes through magpie's Chat translation, as with llama.cpp.
+	// /inference/v1/models gives each model's window as context_length
+	// (inference/service/api/src/lib.rs, OpenAiModel).
+	{ID: MagnitudePreset, Name: "Magnitude", Icon: "magnitude", Kind: KindLocal, NoKey: true,
+		Chat: "http://localhost:10100/inference/v1", Anthropic: "http://localhost:10100/inference/anthropic",
+		Note: "local server, port 10100 by default", Website: "https://github.com/magnitudedev/magnitude"},
 
 	// another computer's magpie, shared on its network (remote_magpie.go):
 	// its providers, routing groups and usage stay there, each request

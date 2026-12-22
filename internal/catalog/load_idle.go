@@ -30,7 +30,10 @@ func loadUsed() {
 	if loadKept.off {
 		return
 	}
-	loadKept.last.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	if prev := loadKept.last.Load(); prev <= 0 || now-prev >= int64(time.Second) {
+		loadKept.last.Store(now)
+	}
 	if loadKept.armed.CompareAndSwap(false, true) {
 		time.AfterFunc(loadIdle, loadIdleCheck)
 	}

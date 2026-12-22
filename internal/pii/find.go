@@ -122,9 +122,13 @@ func isFull(ctx context.Context) bool { v, _ := ctx.Value(fullKey{}).(bool); ret
 const backlogCap = guardChunk
 
 // sentSet is a set of hashes, the newest sentMax or more of those added.
+// It is kept on disk beside the cache file (saveSent), so a restart
+// doesn't take a history sent unread before it for text a request adds.
 type sentSet struct {
 	mu        sync.Mutex
 	cur, prev map[[32]byte]bool
+	// added says a hash was added since the set was last written
+	added bool
 }
 
 const sentMax = 50000
@@ -140,12 +144,65 @@ func (s *sentSet) mark(ks [][32]byte) map[[32]byte]bool {
 		}
 	}
 	for _, k := range ks {
-		if s.cur == nil || len(s.cur) >= sentMax {
-			s.prev, s.cur = s.cur, map[[32]byte]bool{}
+		if !was[k] {
+			s.added = true
 		}
-		s.cur[k] = true
+		s.add(k)
 	}
 	return was
+}
+
+// add puts k in the newest generation; s.mu is held.
+func (s *sentSet) add(k [32]byte) {
+	if s.cur == nil || len(s.cur) >= sentMax {
+		s.prev, s.cur = s.cur, map[[32]byte]bool{}
+	}
+	s.cur[k] = true
+}
+
+// keep adds ks, read from the file, as sent before.
+func (s *sentSet) keep(ks [][32]byte) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range ks {
+		s.add(k)
+	}
+}
+
+// take is the set's hashes but those drop says to leave out, the newest
+// generation first and max at most, when any were added since the last
+// take or all is set (ok). The caller holds what drop reads.
+func (s *sentSet) take(drop func([32]byte) bool, max int, all bool) (ks [][32]byte, ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.added && !all {
+		return nil, false
+	}
+	s.added = false
+	for k := range s.cur {
+		if len(ks) >= max {
+			return ks, true
+		}
+		if !drop(k) {
+			ks = append(ks, k)
+		}
+	}
+	for k := range s.prev {
+		if len(ks) >= max {
+			return ks, true
+		}
+		if !s.cur[k] && !drop(k) {
+			ks = append(ks, k)
+		}
+	}
+	return ks, true
+}
+
+// again says the set wasn't written after all: the next take writes it.
+func (s *sentSet) again() {
+	s.mu.Lock()
+	s.added = true
+	s.mu.Unlock()
 }
 
 // pf is Privacy Filter's, run by pf-serve.
@@ -171,6 +228,9 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 		ks = append(ks, textSum(u))
 	}
 	backlog := b.sent.mark(ks)
+	if len(backlog) < len(ks) {
+		b.saveSentSoon() // what is new in the set is kept for after a restart
+	}
 	// A request with a bound (masking's waits) or a Bounded one is
 	// answered once all that is left is the backlog, or text of its own
 	// the model hasn't time for before the bound (skip), and the rest is
@@ -256,9 +316,13 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				return
 			}
 			units := pick()
+			// latest is when the turn must come by for the model to read
+			// what the request waits for before its bound (zero: no such
+			// time, it waits for its turn as long as rctx lives)
+			var latest time.Time
 			if early && !answered {
 				if bounded {
-					b.wontFit(texts, miss, got, backlog, time.Until(until), skip)
+					latest = b.wontFit(texts, miss, got, backlog, until, skip, held)
 					units = pick()
 				}
 				if len(units) == 0 {
@@ -297,9 +361,22 @@ func (b *backend) findWith(ctx context.Context, texts []string, classify func([]
 				give = func() { b.give(was) }
 				held = false
 			}
+			tctx, stop := rctx, context.CancelFunc(func() {})
+			if !latest.IsZero() {
+				tctx, stop = context.WithDeadline(rctx, latest)
+			}
 			queued.Store(true)
-			took := b.takeTurn(rctx, n, answered, give)
+			took := b.takeTurn(tctx, n, answered, give)
 			queued.Store(false)
+			stop()
+			if !took && rctx.Err() == nil && !latest.IsZero() {
+				// the turn came too late for what the request waits
+				// for: it goes now, and that is read after it
+				for _, u := range units {
+					skip[textSum(u)] = true
+				}
+				continue
+			}
 			if !took {
 				answer(result{nil, errWaitEnded})
 				return
@@ -461,15 +538,21 @@ func (b *backend) claim(units []string) (chunks []string, parts [][]part, wait <
 }
 
 // learn takes in that the model read a chunk of n bytes in d: speed
-// follows the chunks of late. A short chunk says more about the model's
-// start than its speed, and is left out.
+// follows the chunks of late, a slower one at once and a faster one a
+// little at a time, so what wontFit judges by is the speed a request
+// gets while others read beside it too. A short chunk says more about
+// the model's start than its speed, and is left out.
 func (b *backend) learn(n int, d time.Duration) {
 	if n < learnMin || d <= 0 {
 		return
 	}
 	v := float64(n) / d.Seconds()
 	if old := math.Float64frombits(b.speed.Load()); old > 0 {
-		v = old*0.7 + v*0.3
+		w := 0.2
+		if v < old {
+			w = 0.5
+		}
+		v = old*(1-w) + v*w
 	}
 	b.speed.Store(math.Float64bits(v))
 }
@@ -477,36 +560,46 @@ func (b *backend) learn(n int, d time.Duration) {
 // learnMin is the shortest chunk learn takes in.
 const learnMin = 1 << 10
 
-// fitRoom is how much faster than of late wontFit allows the model to
-// read: a text it would read by its bound at that speed is waited for.
-const fitRoom = 1.5
+// fitShare is how much of a request's time left the model's reading of
+// what the request adds may take, at its speed of late: the rest is room
+// for chunks read slower than that, beside another request's. A CPU
+// model's chunks read at once took 0.7 to 1.4 times what its speed of
+// late said (TestWaitsBench).
+const fitShare = 0.7
 
-// wontFit adds to skip what texts' miss add (not the backlog) that the
-// model won't read in time left, at its speed of late (speed): newest
-// text first, as the model reads them, each text whole or not at all,
-// since a text is only known once each of its pieces is. A long text's
-// first pieces read by the bound changed nothing in the request, which
-// went with the rules' masking of the text all the same; it waited out
-// its bound for them. Before nothing was known of speed, nothing is
-// skipped.
-func (b *backend) wontFit(texts []string, miss []int, got map[[32]byte][]redact.Found, backlog map[[32]byte]bool, left time.Duration, skip map[[32]byte]bool) {
+// wontFit says whether the model reads what texts' miss add (not the
+// backlog, not got) before until, at its speed of late (speed), in
+// fitShare of the time to it, with the request holding a turn (held) or
+// not. It does: wontFit gives the latest time the
+// request's next turn may come for that. It doesn't: all of it goes in
+// skip, and wontFit gives no time. Before anything is known of speed,
+// it does, with no latest time. A request with all it adds in skip is
+// answered at once (find), with the rules' and the word lists' masking
+// of that text, and the model reads it after.
+//
+// Until 12-19 the newest texts that fit were waited for and the rest
+// skipped, at 1.5 times that speed: the plan for a request the model
+// couldn't finish was as long as its bound, or longer, and it waited
+// out its whole bound every time. MoChou on Discord (AstrLink Guard on
+// a 4-core Xeon, two of its cores the model's, requests of 92 to 742
+// texts) had a median of 2019 ms with masking's 2s wait, and a P90 of
+// 14.4s with the 15s one; TestWaitsBench, at about their speed, 1.95s,
+// with 23 of 50 requests cut by the bound in a chunk's read.
+func (b *backend) wontFit(texts []string, miss []int, got map[[32]byte][]redact.Found, backlog map[[32]byte]bool, until time.Time, skip map[[32]byte]bool, held bool) time.Time {
 	v := math.Float64frombits(b.speed.Load())
 	if v <= 0 {
-		return
+		return time.Time{}
 	}
-	room := v * fitRoom * max(left, 0).Seconds()
 	seen := map[[32]byte]bool{}
-	used := 0.0
+	var own [][32]byte
+	n := 0
 	b.cache.mu.Lock()
-	defer b.cache.mu.Unlock()
-	for j := len(miss) - 1; j >= 0; j-- {
-		t := texts[miss[j]]
-		var own [][32]byte
-		n := 0
+	for _, i := range miss {
+		t := texts[i]
 		for _, p := range cut(t, b.size()) {
 			s := t[p.at:p.end]
 			k := textSum(s)
-			if seen[k] || backlog[k] {
+			if seen[k] || backlog[k] || skip[k] {
 				continue
 			}
 			seen[k] = true
@@ -519,14 +612,28 @@ func (b *backend) wontFit(texts []string, miss []int, got map[[32]byte][]redact.
 			own = append(own, k)
 			n += len(s)
 		}
-		if slices.ContainsFunc(own, func(k [32]byte) bool { return skip[k] }) || used+float64(n) > room {
-			for _, k := range own {
-				skip[k] = true
-			}
-			continue
-		}
-		used += float64(n)
 	}
+	b.cache.mu.Unlock()
+	if len(own) == 0 {
+		return time.Time{}
+	}
+	read := time.Duration(float64(n) / v * float64(time.Second))
+	need := read
+	// every turn taken by others: one waits for a chunk at least
+	others := len(b.turn)
+	if held {
+		others--
+	}
+	if others >= cap(b.turn) {
+		need += time.Duration(float64(min(n, b.size())) / v * float64(time.Second))
+	}
+	if float64(need) <= float64(time.Until(until))*fitShare {
+		return until.Add(-time.Duration(float64(read) / fitShare))
+	}
+	for _, k := range own {
+		skip[k] = true
+	}
+	return time.Time{}
 }
 
 // errWontFit is a Partial's Err for a request answered before its bound

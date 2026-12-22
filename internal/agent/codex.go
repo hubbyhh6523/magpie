@@ -104,6 +104,7 @@ func codex(home string) *Agent {
 	a.otherCopy = func() bool { return codexOnlyCindys(a, home) }
 	a.shared = a.Name
 	a.sharedApp = cindyCodexHere
+	a.sharedApps = []string{"cindy"}
 	return a
 }
 
@@ -767,10 +768,24 @@ func codexIn(at place) *Agent {
 		// a table of the user's own under magpie's id is kept as written,
 		// for dropOwnTable to put back as Codex leaves magpie: Codex keys
 		// its threads on the id, so magpie's has to be there meanwhile
-		if t, err := edit.GetTOMLTable(path, "model_providers."+magpieID); err == nil && t != nil && !ownTable(t) && stashShared()[at.key(codexTableWasKey)] == "" {
-			if was, ok := edit.GetTOMLText(path, "model_providers."+magpieID); ok {
-				b, _ := json.Marshal(was)
-				stash(map[string]string{at.key(codexTableWasKey): string(b)})
+		table := "model_providers." + magpieID
+		if key := at.key(codexTableWasKey); stashShared()[key] == "" {
+			t, err := edit.GetTOMLTable(path, table)
+			if err != nil {
+				return err
+			}
+			// A child header alone implicitly defines the provider.
+			if t == nil || !ownTable(t) {
+				was, err := edit.TOMLTree(path, table)
+				if err != nil {
+					return err
+				}
+				if was != "" {
+					b, _ := json.Marshal(was)
+					if err := stashSave(map[string]string{key: string(b)}); err != nil {
+						return fmt.Errorf("codex: save provider snapshot: %w", err)
+					}
+				}
 			}
 		}
 		kvs := codexProviderTable(at.v1(), keptBearerToken("model_providers."+magpieID), codexProviderName(at, path, "model_providers."+magpieID))
@@ -1698,25 +1713,27 @@ func codexIn(at place) *Agent {
 		} else {
 			stash(map[string]string{at.key(codexNameKey): t["name"]})
 		}
-		// its own tables under it too ([model_providers.magpie.http_headers])
-		names, _ := edit.TOMLTables(path)
-		for _, n := range names {
-			if strings.HasPrefix(n, table+".") {
-				if err := edit.DelTOMLTable(path, n); err != nil {
+		// Restore the entire provider in one write, so a failed restore
+		// leaves both the owned table and its snapshot available for retry.
+		raw := stashShared()[at.key(codexTableWasKey)]
+		var tree string
+		if raw != "" {
+			if err := json.Unmarshal([]byte(raw), &tree); err != nil {
+				// Earlier versions saved only the body of the parent table.
+				var was edit.TOMLText
+				if err := json.Unmarshal([]byte(raw), &was); err != nil {
 					return err
 				}
+				if !was.Table {
+					return fmt.Errorf("codex: invalid provider snapshot")
+				}
+				tree = "[" + table + "]\n" + was.Text
 			}
 		}
-		if err := edit.DelTOML(path, table); err != nil {
+		if err := edit.ReplaceTOMLTree(path, table, tree); err != nil {
 			return err
 		}
-		if raw := stashShared()[at.key(codexTableWasKey)]; raw != "" {
-			var was edit.TOMLText
-			if json.Unmarshal([]byte(raw), &was) == nil && was.Text != "" {
-				if err := edit.SetTOML(path, edit.KV{Path: table, Value: was}); err != nil {
-					return err
-				}
-			}
+		if raw != "" {
 			forget(at.key(codexTableWasKey))
 		}
 		log.Printf("codex: took magpie's [%s] out of %s, Codex disconnected and no thread on it", table, path)
@@ -2766,28 +2783,7 @@ func codexIn(at place) *Agent {
 					}
 					return dropSubEffort()
 				},
-				Options: func(map[string]string) []Option {
-					var out, groups []Option
-					for _, e := range provider.CodexSubagentPicks() {
-						if e.Group != "" {
-							groups = append(groups, Option{Value: e.ID, Label: e.Name, Note: "routing group · via magpie",
-								Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID})
-							continue
-						}
-						note := e.Provider.Name + " · via magpie"
-						if a := e.Provider.Account; a != nil && a.User != "" {
-							note = e.Provider.AccountShown(a.User) + " · via magpie"
-						}
-						o := Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context),
-							Opens: provider.CodexAccountEntry(e)}
-						if codexOwnSub(e) {
-							o.Icon, o.GroupIcon = ownSubIcons(e.Provider, e.Model)
-						}
-						out = append(out, o)
-					}
-					return append(out, groups...)
-				},
+				Options: func(map[string]string) []Option { return codexSubOptions(true) },
 			},
 			{
 				// the model magpie puts Codex's compaction on, whatever the
@@ -2797,29 +2793,9 @@ func codexIn(at place) *Agent {
 				// a ChatGPT account's own, whose summary only that account
 				// reads, stays where it is (0neB1aze on X)
 				Key: "compact_model", Label: "compaction model", Quiet: true, Live: true,
-				Get: provider.CodexCompactModel,
-				Set: provider.SetCodexCompactModel,
-				Options: func(map[string]string) []Option {
-					var out, groups []Option
-					for _, e := range provider.CodexSubagentPicks() {
-						if e.Group != "" {
-							groups = append(groups, Option{Value: e.ID, Label: e.Name, Note: "routing group · via magpie",
-								Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID})
-							continue
-						}
-						note := e.Provider.Name + " · via magpie"
-						if a := e.Provider.Account; a != nil && a.User != "" {
-							note = e.Provider.AccountShown(a.User) + " · via magpie"
-						}
-						o := Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
-							Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context)}
-						if codexOwnSub(e) {
-							o.Icon, o.GroupIcon = ownSubIcons(e.Provider, e.Model)
-						}
-						out = append(out, o)
-					}
-					return append(out, groups...)
-				},
+				Get:     provider.CodexCompactModel,
+				Set:     provider.SetCodexCompactModel,
+				Options: func(map[string]string) []Option { return codexSubOptions(false) },
 			},
 			{
 				// [agents] default_subagent_reasoning_effort: unset, a
@@ -3193,6 +3169,42 @@ func codexServedModels() []string {
 // codexOwnSub: e is a model of a ChatGPT account of the user's, the
 // subscription Codex itself is signed in to, which Codex's pickers draw
 // with OpenAI's mark as its own list does (ownSubIcons)
+// codexSubOptions is what Codex's subagent model (opens, each ChatGPT
+// account's model opening its account) and compaction model fields offer:
+// the list kept while the catalog's stamp stays (builtOptions), shared and
+// read only, as viaMagpieShared's. Made anew for each read of each field,
+// they were ~11% of what a Providers page poll allocated.
+func codexSubOptions(opens bool) []Option {
+	key := "codex\x00compact"
+	if opens {
+		key = "codex\x00subagent"
+	}
+	return builtOptions.shared(key, func() []Option {
+		picks := provider.CodexSubagentPicks()
+		out := make([]Option, 0, len(picks))
+		var groups []Option
+		for _, e := range picks {
+			if e.Group != "" {
+				groups = append(groups, Option{Value: e.ID, Label: e.Name, Note: "routing group · via magpie",
+					Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID, described: e.Note})
+				continue
+			}
+			note := e.Provider.Name + " · via magpie"
+			if a := e.Provider.Account; a != nil && a.User != "" {
+				note = e.Provider.AccountShown(a.User) + " · via magpie"
+			}
+			o := Option{Value: e.ID, Label: e.Name, Note: note, Icon: e.Provider.Icon,
+				Group: e.Provider.Name, Ref: e.ID, Context: e.Context, Whole: wholeOf(e.ID, e.Context),
+				Opens: opens && provider.CodexAccountEntry(e)}
+			if codexOwnSub(e) {
+				o.Icon, o.GroupIcon = ownSubIcons(e.Provider, e.Model)
+			}
+			out = append(out, o)
+		}
+		return append(out, groups...)
+	})
+}
+
 func codexOwnSub(e provider.Entry) bool {
 	a := e.Provider.Account
 	return e.Group == "" && a != nil && !a.StandIn() && a.Agent == "codex"

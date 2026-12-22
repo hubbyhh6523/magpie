@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +48,9 @@ const (
 	// turn's items, shared, not copied, and bytes several turns share are
 	// counted once, for as long as any of them is kept (prevChunk)
 	prevCap = 256 << 20
+	// prevCapMin is the smallest cap prevCapForLimit sets under a tight
+	// Go memory limit.
+	prevCapMin = 1 << 20
 	// prevReplyMax is the most of one reply read for its output
 	prevReplyMax = 64 << 20
 )
@@ -69,6 +74,8 @@ type prevTurn struct {
 	// the provider and key whose reply the output is, as relayed
 	// (prevRoute), kept or not; empty for a translated reply
 	made string
+	// the id was given to two conversations (put): it names neither
+	twice bool
 }
 
 // prevChunk is one buffer kept turns' items lie in, counted in the
@@ -85,10 +92,44 @@ type prevStore struct {
 	now   func() time.Time
 }
 
-var prevResponses = newPrevStore(prevCap, prevTTL)
+var prevResponses = newPrevStore(prevCapForLimit(debug.SetMemoryLimit(-1)), prevTTL)
 
 func newPrevStore(cap int, ttl time.Duration) *prevStore {
 	return &prevStore{m: map[prevKey]*list.Element{}, cap: cap, ttl: ttl, now: time.Now}
+}
+
+// prevCapForLimit bounds prevResponses to at most a quarter of the effective
+// Go memory limit (clamped to [prevCapMin, prevCap]) so the cache plus Go
+// object/slice overhead cannot permanently exceed softMemoryLimit() (e.g.
+// 256 MiB in a 1 GiB container -> 64 MiB cache) and pin GC at 100% CPU (#10952).
+func prevCapForLimit(limit int64) int {
+	if limit <= 0 || limit == math.MaxInt64 {
+		return prevCap
+	}
+	c := int(min(limit/4, int64(prevCap)))
+	if c < prevCapMin {
+		return prevCapMin
+	}
+	return c
+}
+
+// setCap updates the byte budget of s and evicts oldest entries down to cap.
+func (s *prevStore) setCap(cap int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cap = cap
+	for s.size > s.cap && s.order.Back() != nil {
+		s.drop(s.order.Back())
+	}
+}
+
+// SyncPrevResponseCap updates prevResponses' byte budget to match the active
+// Go memory limit (debug.SetMemoryLimit(-1)) and returns the cap applied.
+// Called by softMemoryLimit() after establishing the daemon's soft limit.
+func SyncPrevResponseCap() int {
+	cap := prevCapForLimit(debug.SetMemoryLimit(-1))
+	prevResponses.setCap(cap)
+	return cap
 }
 
 func (s *prevStore) get(k prevKey) (*prevTurn, bool) {
@@ -103,18 +144,47 @@ func (s *prevStore) get(k prevKey) (*prevTurn, bool) {
 		s.drop(e)
 		return nil, false
 	}
+	if t.twice {
+		return nil, false
+	}
 	s.order.MoveToFront(e)
 	return t, true
 }
 
-func (s *prevStore) put(t *prevTurn) {
-	if t.own > s.cap/2 {
-		return // one turn would push out nearly everything
+// continues is whether t is the conversation old is, taken on: old's
+// items are the first of t's. A turn kept again under its id (the same
+// reply read twice), or the next turn of its conversation under the
+// same id (an upstream whose ids repeat), is; another conversation's
+// turn under the id is not.
+func (t *prevTurn) continues(old *prevTurn) bool {
+	if old.twice || len(old.items) > len(t.items) {
+		return false
 	}
+	for i, it := range old.items {
+		if !bytes.Equal(it, t.items[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *prevStore) put(t *prevTurn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if e, ok := s.m[t.key]; ok {
+		old := e.Value.(*prevTurn)
 		s.drop(e)
+		if s.now().Sub(old.at) <= s.ttl && !t.continues(old) {
+			// the id an upstream gave another conversation's turn too
+			// (one whose ids repeat, as a relay's chatcmpl-7): kept as
+			// naming neither, so a client that names it is told it
+			// isn't held rather than given the other's conversation
+			// (hnss on X)
+			t = &prevTurn{key: t.key, twice: true}
+		}
+	}
+	if !t.twice && t.own > s.cap/2 {
+		return // one turn would push out nearly everything
 	}
 	t.at = s.now()
 	s.m[t.key] = s.order.PushFront(t)
@@ -563,20 +633,39 @@ func clientWholeHistory(fresh []json.RawMessage) bool {
 		return false
 	}
 	for _, raw := range fresh[:len(fresh)-1] {
-		var it map[string]json.RawMessage
-		if json.Unmarshal(raw, &it) != nil {
-			continue
-		}
-		if _, has := it["id"]; !has {
-			continue
-		}
-		var typ string
-		json.Unmarshal(it["type"], &typ)
-		if typ == "reasoning" || idOptional[typ] {
+		if typ, id := itemIDType(raw); id && (typ == "reasoning" || idOptional[typ]) {
 			return true
 		}
 	}
 	return false
+}
+
+// itemIDType is whether an input item, valid JSON (an element of a
+// request's decoded input, or one magpie made), names an id at its top,
+// and its type: what json.Unmarshal into a map read, a key as it
+// unquotes and the last of a key given twice, a type that isn't a string
+// "". Read off its keys in place: the map copied every item, and every
+// Codex turn (store off) went through its whole history so, ~10 ms and
+// the body's size again on a 2 MB request.
+func itemIDType(raw []byte) (typ string, id bool) {
+	raw = trimJSON(raw)
+	if len(raw) == 0 || raw[0] != '{' {
+		return "", false
+	}
+	var tv []byte
+	eachMember(raw, func(key, val []byte) bool {
+		switch name, _ := keyName(key); string(name) {
+		case "id":
+			id = true
+		case "type":
+			tv = val
+		}
+		return true
+	})
+	if id && len(tv) > 0 && tv[0] == '"' {
+		typ, _ = unquoteJSON(tv)
+	}
+	return typ, id
 }
 
 // readFailure reads r, keeping the first error but EOF it gave.

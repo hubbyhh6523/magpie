@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/yetone/magpie/internal/catalog"
+	"github.com/yetone/magpie/internal/settings"
 )
 
 // A routing group shared as text (laincatx on X): one group's routing,
@@ -343,7 +344,7 @@ func nearHere(entries []Entry, m string) string {
 		if e.Group != "" || catalog.DrawsID(e.Model) {
 			continue
 		}
-		got := modelWordsOf(mergeKey(e.Provider.ID, e.Model, nil))
+		got := modelWordsOf(entryKey(e, nil))
 		if got.family != want.family {
 			continue
 		}
@@ -471,10 +472,10 @@ func sameHere(entries []Entry, m string) []string {
 	if !ok || pid+"/" == GroupPrefix {
 		return nil
 	}
-	same := AutoGroupOf(pid, id)
+	same, sameAs := AutoGroupOf(pid, id), settings.Shared().ModelSameAs
 	var out []string
 	for _, e := range entries {
-		if e.Group == "" && AutoGroupOf(e.Provider.ID, e.Model) == same {
+		if e.Group == "" && entryGroupOf(e, sameAs) == same {
 			if to := WithMemberEffort(e.ID, effort); !slices.Contains(out, to) {
 				out = append(out, to)
 			}
@@ -562,6 +563,7 @@ func planShared(s SharedGroup, use map[string]string, over bool) (Group, Importe
 	g.Weights = renamedWeights(g.Weights, func(m string) string { return here[strings.TrimSpace(m)] })
 	g.Caps = renamedWeights(g.Caps, func(m string) string { return here[strings.TrimSpace(m)] })
 	g.EffortMaps = renamedEffortMaps(g.EffortMaps, func(m string) string { return here[strings.TrimSpace(m)] })
+	g.GroupEfforts = renamedGroupEfforts(g.GroupEfforts, func(m string) string { return here[strings.TrimSpace(m)] })
 	if g.Routing != Manual && len(g.Off) == len(g.Members) {
 		g.Off = nil // the ones it sent to are gone: those left are on
 	}
@@ -700,7 +702,9 @@ func memberHere(entries []Entry, all []Group, m string) string {
 	m, _ = MemberAccount(m) // another magpie's account, never this one's
 	model, effort := memberEffortIn(entries, m)
 	if gid, ok := strings.CutPrefix(model, GroupPrefix); ok {
-		if slices.ContainsFunc(all, func(g Group) bool { return g.ID == gid && !g.Hidden }) {
+		// one magpie found here under another id since is the same
+		// model's still (linkedSub)
+		if _, ok := linkedSub(entries, all, gid); ok {
 			return m
 		}
 		return ""
@@ -712,9 +716,9 @@ func memberHere(entries []Entry, all []Group, m string) string {
 	if _, err := Find(pid); err == nil || isModel(entries, model) {
 		return m
 	}
-	same := AutoGroupOf(pid, id)
+	same, sameAs := AutoGroupOf(pid, id), settings.Shared().ModelSameAs
 	for _, e := range entries {
-		if e.Group == "" && AutoGroupOf(e.Provider.ID, e.Model) == same {
+		if e.Group == "" && entryGroupOf(e, sameAs) == same {
 			return WithMemberEffort(e.ID, effort)
 		}
 	}

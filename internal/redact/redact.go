@@ -513,10 +513,12 @@ func keyValue(v string) bool {
 // time.
 func keyAt(s string, a, b int) bool {
 	v := s[a:b]
-	if pathValue(v) || versionValue(v) || timestampValue(v) {
+	if pathValue(v) || versionValue(v) || timestampValue(v) || mathValue(v) || charClassValue(v) {
 		// where a key is kept: 私钥 ~/.ssh/id_ed25519, a release's
-		// version: token 是 0.15.0-rc1, or a moment: 令牌是
-		// 2026-08-30T11:44:31 (fieldvalue.go)
+		// version: token 是 0.15.0-rc1, a moment: 令牌是
+		// 2026-08-30T11:44:31, or a math expression: token 是 1.03773e-07
+		// (fieldvalue.go), or a regexp's character class: 令牌是
+		// A-Za-z0-9_-
 		return false
 	}
 	if keyValue(v) {
@@ -1161,9 +1163,59 @@ func Value(p string) (string, bool) {
 
 func valueGo(p string) (string, bool) {
 	mu.RLock()
-	defer mu.RUnlock()
 	v, ok := values[p]
-	return v, ok
+	mu.RUnlock()
+	if ok {
+		return v, true
+	}
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	w, ok := warned[p]
+	return w.v, ok
+}
+
+// warned is what each value sent as written (Warn) was, by the placeholder
+// its record names it by, for Value alone: the Masking page marks such a
+// value where it stands in the request, as it marks one masked (Mahiro on
+// Discord: under Warn the page couldn't show where in the text a value
+// was found). Kept apart from values, so nothing that masks, puts back or
+// tells placeholders apart reads it; in memory only, as values are, and
+// never for a preview (#1977). Past maxWarned the half kept longest ago
+// is let go.
+var (
+	warnedMu    sync.Mutex
+	warned      = map[string]warnedValue{}
+	warnedClock uint64
+)
+
+type warnedValue struct {
+	v  string
+	at uint64
+}
+
+const maxWarned = 20_000
+
+func rememberWarned(p, v string) {
+	warnedMu.Lock()
+	defer warnedMu.Unlock()
+	warnedClock++
+	if w, ok := warned[p]; ok {
+		w.at = warnedClock
+		warned[p] = w
+		return
+	}
+	if len(warned) >= maxWarned {
+		ps := make([]string, 0, len(warned))
+		for q := range warned {
+			ps = append(ps, q)
+		}
+		sort.Slice(ps, func(i, j int) bool { return warned[ps[i]].at < warned[ps[j]].at })
+		for _, q := range ps[:len(ps)/2] {
+			delete(warned, q)
+		}
+	}
+	// a clone, as placeholder keeps: v is a cut of the request's text (#9996)
+	warned[p] = warnedValue{v: strings.Clone(v), at: warnedClock}
 }
 
 // Hint is as much of v as may be kept where v itself may not: its first
@@ -1539,7 +1591,7 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool) 
 	// a document's or a collaboration page's link is an address, not a
 	// secret (doclink.go), after the other finders so that a value known
 	// from elsewhere is no placeholder in a link of it either
-	found = noDocLinks(s, noNumbers(s, noIDs(s, found)))
+	found = noCharClasses(s, noDocLinks(s, noNumbers(s, noIDs(s, found))))
 	if o.sent {
 		noteScores(raw, found) // what is masked for a vendor, not a preview
 	}
@@ -1990,6 +2042,17 @@ func bareValue(s string, a, b int) bool {
 	return i >= 0 && strings.IndexByte(":[,", s[i]) >= 0 && (k == len(s) || strings.IndexByte(",}]", s[k]) >= 0)
 }
 
+// noCharClasses are found without a regexp's character class
+// (charClassValue), whichever finder took it: the rules after a secret's
+// name, the local model, or a value known from another text. What the
+// user chose (their words, their rules) and a rule pack's finds stay
+// theirs.
+func noCharClasses(s string, found []span) []span {
+	return slices.DeleteFunc(found, func(f span) bool {
+		return f.by != ByWord && !f.yours() && !f.plugin() && charClassValue(s[f.start:f.end])
+	})
+}
+
 // noNumbers is found without what is a piece of a decimal number of s:
 // digits right after the point of 5.13800138000, or right before the
 // point of 13800138000.5. A number is judged whole, and the fraction of
@@ -2283,6 +2346,10 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
 				h.Placeholder = tag(f.kind, v)
 			}
 			if o.Seen != nil {
+				if o.sent {
+					// a request's, not a preview's (Mask, MaskJSON)
+					rememberWarned(h.Placeholder, v)
+				}
 				o.Seen(h)
 			}
 			if o.at != nil {
@@ -2338,6 +2405,20 @@ func pastUsers(s string, f span, next int, winner string) (int, bool) {
 		a++
 	}
 	return a, f.end-a >= minCustomLen
+}
+
+// Allows says Never mask (Options.Allow) lets v, found as kind by by, go as
+// written from the next message on: never one of the user's own Masked words
+// (ByWord), and a value from one of the user's own rules (ByYours) only when
+// written out in full.
+func (o Options) Allows(kind, by, v string) bool {
+	if by == ByWord {
+		return false
+	}
+	if by == ByYours {
+		kind = ""
+	}
+	return o.allows(kind, v)
 }
 
 // allows says the user lets v, found as kind, go as written
@@ -2474,19 +2555,53 @@ func restoreGo(s string, escaped bool) string { return restore(s, escaped, nil, 
 
 // restore is Restore, counting in put, when it isn't nil, each
 // placeholder it put a value back for, and in unresolved each placeholder
-// it no longer has a value for.
+// it no longer has a value for. Where it put each value back is
+// remembered (putback.go): a turn the vendor signs goes back with its
+// placeholder there, and nowhere else.
 func restore(s string, escaped bool, put map[string]int, unresolved *int) string {
+	out, backs := restoreNoting(s, escaped, put, unresolved, true)
+	if len(backs) > 0 {
+		t := trail{json: escaped, whole: true}
+		rememberPutBack(t.contexts(out, backs, nil))
+	}
+	return out
+}
+
+// restoreNoting is restore, with where in what it gives back each value
+// was put back when note is set.
+func restoreNoting(s string, escaped bool, put map[string]int, unresolved *int, note bool) (string, []putBack) {
 	mu.RLock()
 	defer mu.RUnlock()
 	if unresolved != nil {
 		*unresolved += unresolvedIn(s)
 	}
 	if len(values) == 0 {
-		return s
+		return s, nil
 	}
-	s = restoreShapes(s, put)
+	var shaped []putBack
+	if note && len(shapes) > 0 {
+		got := map[string]int{}
+		s = restoreShapes(s, got)
+		for f, n := range got {
+			if put != nil {
+				put[f] += n
+			}
+		}
+		shaped = shapeBacks(s, got)
+	} else {
+		s = restoreShapes(s, put)
+	}
 	if !strings.Contains(s, "_") {
-		return s
+		return s, shaped
+	}
+	var backs []putBack
+	// the made-up keys put back, where they are once the placeholders
+	// after them are
+	moved := func(upTo, shift int) {
+		for len(shaped) > 0 && shaped[0].at < upTo {
+			backs = append(backs, putBack{v: shaped[0].v, at: shaped[0].at + shift})
+			shaped = shaped[1:]
+		}
 	}
 	var b strings.Builder
 	last := 0
@@ -2513,7 +2628,14 @@ func restore(s string, escaped bool, put map[string]int, unresolved *int) string
 		if put != nil {
 			put[p]++
 		}
+		if note {
+			moved(a, b.Len()-last)
+		}
 		b.WriteString(s[last:a])
+		if note && enc == 0 {
+			// encoded, it isn't the value a signed turn has
+			backs = append(backs, putBack{v: v, at: b.Len()})
+		}
 		switch enc {
 		case '%':
 			v = url.PathEscape(v)
@@ -2527,10 +2649,13 @@ func restore(s string, escaped bool, put map[string]int, unresolved *int) string
 		last = z
 	}
 	if last == 0 {
-		return s
+		return s, shaped
+	}
+	if note {
+		moved(len(s)+1, b.Len()-last)
 	}
 	b.WriteString(s[last:])
-	return b.String()
+	return b.String(), backs
 }
 
 // unresolvedIn counts placeholders in s that values has no value for.

@@ -262,8 +262,8 @@ func TestRulePackWriteFailureRetriesOnce(t *testing.T) {
 		t.Run(variant, func(t *testing.T) {
 			resetRulePacks(t)
 			dir := t.TempDir()
-			copySelf(t, dir, "rules")
-			writeRulePackage(t, dir, "rules-write", "rules", "USCC")
+			copySelf(t, dir, rulesExe)
+			writeRulePackage(t, dir, "rules-write", rulesExe, "USCC")
 			writeRulePlugins(t, plugin.Entry{Spec: dir})
 			t.Setenv(fakeVar, "rules")
 			t.Setenv(fakeLabel, "USCC")
@@ -294,12 +294,12 @@ func TestRulePackInvalidLauncherFailsClosed(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			resetRulePacks(t)
 			dir := t.TempDir()
-			outside := filepath.Join(t.TempDir(), "outside-rules")
+			outside := filepath.Join(t.TempDir(), launcherName("outside-rules"))
 			writeSelfRuleLauncher(t, filepath.Dir(outside), filepath.Base(outside))
-			command := "rules"
+			command := rulesExe
 			switch kind {
 			case "escaping":
-				command = "../outside-rules"
+				command = "../" + filepath.Base(outside)
 				writeSelfRuleLauncher(t, dir, "keep")
 			case "absolute":
 				command = outside
@@ -307,7 +307,7 @@ func TestRulePackInvalidLauncherFailsClosed(t *testing.T) {
 			case "missing":
 				writeSelfRuleLauncher(t, dir, "keep")
 			case "symlink":
-				if err := os.Symlink(outside, filepath.Join(dir, "rules")); err != nil {
+				if err := os.Symlink(outside, filepath.Join(dir, rulesExe)); err != nil {
 					t.Skipf("symlink not available: %v", err)
 				}
 			}
@@ -329,8 +329,8 @@ func TestRulePackInvalidLauncherFailsClosed(t *testing.T) {
 func TestRulePackRejectsUndeclaredLabel(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-exact-labels", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-exact-labels", rulesExe, "USCC")
 	t.Setenv(fakeVar, "rules")
 	t.Setenv(fakeLabel, "PERSON")
 	writeRulePlugins(t, plugin.Entry{Spec: dir})
@@ -346,8 +346,8 @@ func TestRulePackRejectsUndeclaredLabel(t *testing.T) {
 func TestRulePackRetiresAndStopsOnRemove(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-remove", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-remove", rulesExe, "USCC")
 	t.Setenv(fakeVar, "rules")
 	t.Setenv(fakeLabel, "USCC")
 	writeRulePlugins(t, plugin.Entry{Spec: dir})
@@ -376,10 +376,10 @@ func TestRulePackRetiresAndStopsOnRemove(t *testing.T) {
 func TestRulePackConflictStopsRunningLauncher(t *testing.T) {
 	resetRulePacks(t)
 	one, two := t.TempDir(), t.TempDir()
-	writeSelfRuleLauncher(t, one, "rules")
-	writeSelfRuleLauncher(t, two, "rules")
-	writeRulePackage(t, one, "rules-conflict", "rules", "USCC")
-	writeRulePackage(t, two, "rules-conflict", "rules", "USCC")
+	writeSelfRuleLauncher(t, one, rulesExe)
+	writeSelfRuleLauncher(t, two, rulesExe)
+	writeRulePackage(t, one, "rules-conflict", rulesExe, "USCC")
+	writeRulePackage(t, two, "rules-conflict", rulesExe, "USCC")
 	t.Setenv(fakeVar, "rules")
 	t.Setenv(fakeLabel, "USCC")
 	writeRulePlugins(t, plugin.Entry{Spec: one})
@@ -430,13 +430,14 @@ func TestRulePackSymlinkRecheckedBeforeStart(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
 	outsideDir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "real-rules")
-	writeSelfRuleLauncher(t, outsideDir, "outside-rules")
-	link := filepath.Join(dir, "rules")
-	if err := os.Symlink("real-rules", link); err != nil {
+	inside, outside := launcherName("real-rules"), launcherName("outside-rules")
+	writeSelfRuleLauncher(t, dir, inside)
+	writeSelfRuleLauncher(t, outsideDir, outside)
+	link := filepath.Join(dir, rulesExe)
+	if err := os.Symlink(inside, link); err != nil {
 		t.Skipf("symlink not available: %v", err)
 	}
-	writeRulePackage(t, dir, "rules-symlink", "rules", "USCC")
+	writeRulePackage(t, dir, "rules-symlink", rulesExe, "USCC")
 	logPath := filepath.Join(t.TempDir(), "log")
 	t.Setenv(fakeVar, "rules")
 	t.Setenv(fakeLabel, "USCC")
@@ -450,7 +451,7 @@ func TestRulePackSymlinkRecheckedBeforeStart(t *testing.T) {
 	if err := os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(outsideDir, "outside-rules"), link); err != nil {
+	if err := os.Symlink(filepath.Join(outsideDir, outside), link); err != nil {
 		t.Skipf("symlink not available: %v", err)
 	}
 	if _, err := m.Find(context.Background(), []string{"second Alice"}); err == nil {
@@ -466,8 +467,8 @@ func TestRulePackSymlinkRecheckedBeforeStart(t *testing.T) {
 // results from the old rules.
 func TestRulePackGenerationCoversRuleData(t *testing.T) {
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-generation", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-generation", rulesExe, "USCC")
 	if err := os.WriteFile(filepath.Join(dir, "rules.json"), []byte(`["first"]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -517,8 +518,8 @@ func TestRulePackGenerationCoversRuleData(t *testing.T) {
 func TestRulePackWatchCoversHiddenAndSymlinkedData(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-watch", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-watch", rulesExe, "USCC")
 	hidden := filepath.Join(dir, ".rules")
 	store := filepath.Join(dir, "store")
 	if err := os.MkdirAll(hidden, 0o755); err != nil {
@@ -574,8 +575,8 @@ func TestRulePackDataSymlinkOutsideFailsClosed(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
 	outside := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-data-escape", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-data-escape", rulesExe, "USCC")
 	if err := os.WriteFile(filepath.Join(outside, "rules.json"), []byte(`["outside"]`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -597,8 +598,8 @@ func TestRulePackDataSymlinkOutsideFailsClosed(t *testing.T) {
 func TestRulePackUnreadableListFailsClosedAndStopsLauncher(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-unreadable-list", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-unreadable-list", rulesExe, "USCC")
 	t.Setenv(fakeVar, "rules")
 	t.Setenv(fakeLabel, "USCC")
 	writeRulePlugins(t, plugin.Entry{Spec: dir})
@@ -636,8 +637,8 @@ func TestRulePackUnreadableListFailsClosedAndStopsLauncher(t *testing.T) {
 func TestHelperRunnerDoesNotReuseExitedHelper(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-once", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-once", rulesExe, "USCC")
 	logPath := filepath.Join(t.TempDir(), "log")
 	t.Setenv(fakeVar, "rulesonce")
 	t.Setenv(fakeLabel, "USCC")
@@ -675,8 +676,8 @@ func TestHelperRunnerDoesNotReuseExitedHelper(t *testing.T) {
 func TestHelperRunnerRetriesHelperExitingBetweenRequests(t *testing.T) {
 	resetRulePacks(t)
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-once-wait", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-once-wait", rulesExe, "USCC")
 	logPath := filepath.Join(t.TempDir(), "log")
 	t.Setenv(fakeVar, "rulesoncewait")
 	t.Setenv(fakeLabel, "USCC")
@@ -721,8 +722,8 @@ func TestHelperRunnerStopKillsIdleDetachedHelper(t *testing.T) {
 	t.Cleanup(func() { idleAfter = wasIdle })
 
 	dir := t.TempDir()
-	writeSelfRuleLauncher(t, dir, "rules")
-	writeRulePackage(t, dir, "rules-stubborn", "rules", "USCC")
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-stubborn", rulesExe, "USCC")
 	t.Setenv(fakeVar, "rulesstubborn")
 	t.Setenv(fakeLabel, "USCC")
 	writeRulePlugins(t, plugin.Entry{Spec: dir})
@@ -846,5 +847,77 @@ func TestFullFindDoesNotReturnBacklogEarly(t *testing.T) {
 		if res.err != nil || len(res.got) != 1 || len(res.got[0]) != 1 {
 			t.Fatalf("full request result: %v, %v", res.got, res.err)
 		}
+	}
+}
+
+// Crossing ruleStampSettle between before and after snapshots inside a single
+// refreshRulePacks attempt must not look like a concurrent file edit (#10941),
+// while a real write between before and after still triggers a retry.
+func TestRulePackRefreshSurvivesSettleBoundary(t *testing.T) {
+	resetRulePacks(t)
+	dir := t.TempDir()
+	writeSelfRuleLauncher(t, dir, rulesExe)
+	writeRulePackage(t, dir, "rules-settle", rulesExe, "USCC")
+	dataFile := filepath.Join(dir, "table.json")
+	if err := os.WriteFile(dataFile, []byte(`["one"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeRulePlugins(t, plugin.Entry{Spec: dir})
+
+	base := time.Now()
+	var clockMu sync.Mutex
+	curNow := base
+	oldNow, oldAfter := ruleNow, afterRulePackBuild
+	t.Cleanup(func() {
+		ruleNow = oldNow
+		afterRulePackBuild = oldAfter
+	})
+	ruleNow = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+
+	// 1) Clock crosses ruleStampSettle mid-build with no file edits: must
+	// succeed on the very first attempt without false errRuleChanged.
+	builds := 0
+	afterRulePackBuild = func() {
+		builds++
+		clockMu.Lock()
+		curNow = base.Add(2 * ruleStampSettle)
+		clockMu.Unlock()
+	}
+	p := findRulePack(t, "plugin:rules-settle")
+	if p.Err() != nil {
+		t.Fatalf("pack failed across settle boundary: %v", p.Err())
+	}
+	if builds != 1 {
+		t.Fatalf("builds = %d across settle boundary with no edits, want 1", builds)
+	}
+
+	// 2) Real file edit mid-build must still be detected and retried cleanly.
+	clockMu.Lock()
+	curNow = time.Now().Add(2 * ruleStampSettle)
+	clockMu.Unlock()
+	expireRuleWatch()
+	if err := os.WriteFile(dataFile, []byte(`["two"]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	builds = 0
+	afterRulePackBuild = func() {
+		builds++
+		if builds == 1 {
+			_ = os.WriteFile(dataFile, []byte(`["three"]`), 0o644)
+		}
+	}
+	p2 := findRulePack(t, "plugin:rules-settle")
+	if p2.Err() != nil {
+		t.Fatalf("pack failed after real mid-build edit: %v", p2.Err())
+	}
+	if builds != 2 {
+		t.Fatalf("builds = %d after real mid-build edit, want 2", builds)
+	}
+	if p2.Generation() == p.Generation() {
+		t.Fatalf("pack did not rebuild after edit: %q", p2.Generation())
 	}
 }

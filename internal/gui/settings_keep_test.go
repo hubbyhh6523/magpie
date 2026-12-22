@@ -176,6 +176,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		ModelKinds:              map[string]string{"p/m": "video"},
 		ModelHeaders:            map[string]map[string]string{"p/m": {"X-Endpoint": "ep-1"}},
 		ModelSystemPrompts:      map[string]string{"p/m": "Answer in Chinese."},
+		ModelNotes:              map[string]string{"p/m": "For long refactors"},
 		ModelTiers:              map[string]string{"p/m": "ultrafast"},
 		ModelUpstreams:          map[string]string{"p/m": "deepinfra/fp4"},
 		ModelProxies:            map[string]string{"p/m": "direct"},
@@ -220,6 +221,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		IDNames:                 true,
 		ProviderFirst:           true,
 		AgentSuffix:             map[string]string{"pi": "off"},
+		AgentRedact:             map[string]string{"pi": "on"},
 		BareModelIDs:            true,
 		CodexAgentsV1:           true,
 		CodexTitles:             "off",
@@ -231,6 +233,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexSubagentModel:      "codex/gpt-6-astra",
 		CodexServiceTier:        "priority",
 		CodexClient:             "desktop",
+		CodexDaybreak:           "on",
 		CodexOpen:               "terminal",
 		DesktopSubagentModel:    "fake/m2",
 		AgySubagentModel:        "fake/m2",
@@ -248,6 +251,7 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 		CodexNoCredits:          []string{"me@example.com"},
 		CodexCreditsLast:        []string{"two@example.com"},
 		CodexCreditsFirst:       []string{"three@example.com"},
+		PluginSpendsWallet:      []string{"opendesign:me@example.com"},
 		CodexWarmAtOf:           map[string]string{"me@example.com": "09:00"},
 		ClaudeWarmAtOf:          map[string]string{"me@example.com": "11:00"},
 		TextSize:                125,
@@ -309,6 +313,9 @@ func TestSettingsSaveKeepsWhatItDoesNotSend(t *testing.T) {
 	was.MTLS = true                                   // Network and sharing's settings/mtls
 	was.Wallpaper = 1700000000000                     // Settings > General's Background image, appearance/wallpaper
 	was.WallpaperShow = 28                            // and how much of it shows, the same route
+	was.WallpaperDir = "/tmp/wallpapers"              // local folder for random wallpaper, the same route
+	was.WallpaperFile = "pic.png"                     // last picked file in that folder, the same route
+	was.WallpaperOff = true                           // muted wallpaper toggle, the same route
 	was.Contrast = settings.ContrastMore              // Settings > General's Increase contrast, sent by its own row alone
 	was.HTTPS = true                                  // Network and sharing's settings/https
 	was.OnTop = true                                  // the title bar's pin, window/ontop

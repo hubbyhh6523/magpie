@@ -39,6 +39,8 @@ For a moved subscription, its built-in upstream implementation does not run. Plu
 
 A plugin names its vendor's site for the provider card in `config.provider[id].website` (#9057). The host passes on only an absolute https URL (`websiteOf` in [`host.js`](../../internal/plugin/host.js)), as `plugin.Provider.Website`; anything else, a javascript:, file: or plain http one included, leaves the card without a link, since the card hands it to `/api/open` (`TestPluginProviderWebsite`). A moved or retired built-in keeps its own card's site (`movedCards`). `magpie provider set <id> website=` still doesn't keep a site for a plugin provider.
 
+A plugin names the page its provider's API keys are made on as `auth.keysUrl`, else `config.provider[id].keysUrl` (magpie's own field). The host passes on only an absolute http or https URL with a host and no user name or password (`keysUrlOf` in [`host.js`](../../internal/plugin/host.js)): `https://vendor.com@elsewhere.net` reads as the vendor's page and is elsewhere's. It reaches `plugin.Provider.KeysURL`, the Add sheet's plugin (`pluginSubJSON.KeysURL`) and the provider's row (`provider.Provider.KeysURL`), and the Add sheet's key field links it as "Get a key ↗" (`renderPluginAsk`). No keys page opens on a plugin's or a preset's word: every "Get a key" (presets', custom providers', plugins', a search API's `keysURL` and Command Code's pasted-key page) goes through `openKeysPage` in app.js (`keyLink` draws the button), magpie's own dialog in `keyspage.js`, imported on the first click, naming the host the address itself parses to (an IDN as its punycode), the whole address, and a line that the page isn't magpie's, so what it says is the user's to check; only its Open posts `/api/open`, and Cancel opens nothing (`TestPluginOwnIconAndKeyHint`, `TestPluginKeysURL`, `plugin-keys-url.test.cjs`). `/api/open` itself still opens any http(s) URL it is posted: the dialog is the page's, not the server's.
+
 A plugin declares that its vendor may ban an account used through magpie in its package.json, as `magpie.providers.<id>.risk` (#9171, TeleAgent and Floatboat): `true`, or a short note. [`plugin.ProviderRisk`](../../internal/plugin/risk.go) reads it (cached until the file changes). A note is one line of plain text, cut to `RiskNoteMax` (300) characters; one with control or format characters (a bidi override) keeps the risk with magpie's words, and anything else (false, "", a number, an unreadable package.json) declares nothing. The GUI's `/api/providers` plugins carry it as `risk` and `riskNote` (`pluginSubJSON`), so the provider gets the same "Ban risk" mark and first-sign-in risk step as a built-in (`riskNoteOf` in [`riskmark.js`](../../internal/gui/assets/riskmark.js), drawn as text). `true` says `PLUGIN_RISK`, translated; the CLI's `askRisk` says the note or `provider.PluginRiskNote`. A plugin can only add a warning: a subscription magpie warns about itself (its notes, agy-cli, agy-tui, SUBS' risk) keeps magpie's words, and a moved built-in's risk is the built-in's or the plugin's (`TestProviderRiskFromPackage`, `TestPluginDeclaredRiskAskedFirst`, `TestPluginSubsCarryDeclaredRisk`, `plugin-risk.test.cjs`).
 
 Before the GUI or CLI offers to take a pasted callback address for a plugin's browser sign-in, `PluginPastesCallback` looks for the loopback ports the sign-in page sends the browser back to (`loopbackPorts` in [`pluginsignin_paste.go`](../../internal/provider/pluginsignin_paste.go)). It reads the page's query, and the query of a hash-routed page's fragment (`#/login?redirect_uri=…`, LobsterAI, #7385, `TestLoopbackPorts`). Command Code stays on its pasted key, since its page posts the key itself.
@@ -48,6 +50,8 @@ Quota aggregation in [`quotas.go`](../../internal/provider/quotas.go) suppresses
 ## Idle provider plugins (30-day batch disable / remove)
 
 `pluginsState` (`internal/gui/plugins.go`) marks provider-only plugins (`pluginIdleOf`) with `idle` (`reason`: `"unsigned"` or `"unused"`, `days`, optional `lastUsed`) when none of their providers have received a non-rejected gateway call (`usage.ProviderLastUsed`, cached per log snapshot version, and walked on from the log's full blocks walked before, so the page's 15 s poll after a new call walks only the last block) in the last 30 days (`pluginIdleAfter`) and, when never called, the plugin was installed (`Entry.AddedAt`, else `plugin.InstalledAt`) at least 30 days ago. Non-provider plugins (middleware, gateway, agent, page, panel, action, privacy, MCP tools), errored plugins, and plugins whose providers are unknown are never flagged, and none is while the usage log is there but can't be read whole (`ProviderLastUsed`'s false): an unread log is unknown, never "no calls" (`TestProviderLastUsedUnreadLogIsUnknown`). In the checklist, a built-in moved onto a plugin says what switching it off or removing it does, in the row's own words (its accounts are kept). `POST /api/plugins/batch-off` and `POST /api/plugins/batch-remove` accept `{specs}` to disable or remove selected plugins in one action; the Plugins › Installed tab (`pmIdle` in `plugininstalled.js`, gandli on X) shows a banner with a per-plugin checklist confirmation above the list.
+
+The Installed list holds the plugins switched on, and those switched off fold below them under *Turned off* and how many, as the Providers page's do (swang20201 on X; `pmOffHead` in `plugininstalled.js`): folded at first, kept open or folded in this browser (`magpie.offPluginsOpen`), and opened or folded in place, so nothing above the head moves. A plugin switched on or off moves between the two at once. When every plugin shown is off (all of them, or a kind picked whose plugins all are), they are the list itself, with no fold over nothing. The head's word has a key of its own, `plugins: Turned off`, since Providers' *Turned off* says providers in Chinese (已关闭的供应商). `plugin-off-fold.test.cjs`.
 
 ## Usage a plugin collects late
 
@@ -74,6 +78,8 @@ The same window says so everywhere else it is read. `magpie quota --json` and `G
 A prepaid wallet (SuperMagic's points, [#3950](https://github.com/yetone/magpie/issues/3950)) has a balance and nothing it is a share of. A usage window may send `balance` (a number, in `unit`) and leave out `used`, `limit` and `aside`: `{name: "积分", balance: 6291, unit: "积分"}`. The host passes a finite number on, at least 0, and anything else as `null` (`usageOf` in [`host.js`](../../internal/plugin/host.js)); `plugin.UsageWindow.Balance` and `provider.QuotaWindow.Balance` are `*float64`. [`quotaOfPlugin`](../../internal/provider/plugin_usage.go) keeps the figure and does not make the window `Text` or `Aside`, so the account is known to routing with no `Used` invented. `allowanceOf` copies it into `Limit.Balance`, and an empty wallet (0) counts as used up. `Allowance.Left(model)` is the least balance of the windows that count the model, with its unit. `weighRouted` sets `routes.Seat.Left` to it and `Seat.LeftIn` to the account's provider and unit; Smart, `pace` and `usage` put the seat with more left first where they would otherwise tie (`byLeft` in [`strategies.go`](../../internal/routes/strategies.go)), and only among seats that share one `LeftIn`, so balances in two units or two providers are never weighed against each other: each kind is put in the places its own seats take (the pool's order, or what magpie sent each lately for `pace` and `usage`), and the other kinds keep theirs. Before, a pool with two kinds was weighed by no balance, so a group of SuperMagic's and WorkBuddy's accounts spent SuperMagic's smallest balances first (#4095). The card, the Routing page (`Weighed.Balance`), the CLI and the TUI (`quotaCell` in [`pages.go`](../../internal/tui/pages.go), #9605) show the figure ("6,291 积分 left", `provider.BalanceText`) and no meter. A wallet window may also send `balanceText` (#9532): the figure in the plugin's own words, for a vendor whose window name already says it is what is left ("积分" with "10,996", where magpie would say "剩余 10,996"). The host passes a string on; `quotaOfPlugin` keeps it only beside a `balance` (`QuotaWindow.BalanceText`, `QuotaSpan.BalanceText`), so it changes no routing: the account still sorts by its balance and one at 0 is still used up. The Usage card and panel (`quotaText`), the menu bar's tooltip, the CLI cell, the TUI cell and the status line (`provider.WalletText`) say the words in place of "{n} left"; a total of several accounts' balances (`mergeQuotas`) and the Routing page's reasons, whose own templates say "left", keep magpie's wording. A plugin that sends `display` beside a `balance` (Qoder's "N credits") is unchanged: `display` is not shown for a wallet. A wallet window's `runsOutAt`/`runsOut` (its soonest batch to lapse) and the rows set aside after it (`aside` text: SuperMagic's day's, timed and permanent points) are display only: the card says them, and the Routing page reads them from the same card (`cardOf` in the routing plugin's `client.js`, live requests only), its row saying the lapse after the figure ("6,291 积分 left · 185 积分 expire 23:59", `runsOutText`, #3964) and its tooltip, and the account list's figure on hover, each window (`winsOf`). Routing goes by the balance alone. Tests: `TestPluginWalletBalanceIsAReading`, `TestPluginHostPassesABalanceOn`, `TestPluginWalletInItsOwnWords`, `TestPluginHostPassesBalanceTextOn`, `TestTrayTipSaysWalletInItsOwnWords`, `TestQuotaCell`, `TestWalletQuotaCell`, `usage-wallet-words.test.cjs`, `TestWalletsGoByWhatTheyHaveLeft`, `TestWalletsOfSeveralProvidersEachGoByWhatTheyHaveLeft`, `TestWalletWithMoreLeftGoesFirst`, `TestGroupWalletsGoByWhatTheyHaveLeft`, `usage-wallet-balance.test.cjs`, `routing-wallet-balance.test.cjs`, `routing-wallet-lapse.test.cjs`.
 
 A usage window may also send `marker` ([#9314](https://github.com/yetone/magpie/issues/9314)): a share used, 0 to 100, where its meter draws a line, a point the vendor names on the allowance (the credits a plan grants before overage, 1,016 of 3,600 as 28.2). The host passes a finite number on, clamped to 0–100, and anything else as `null` (`usageOf`); `quotaOfPlugin` clamps it again into `QuotaWindow.Marker`, and `cardsReport` copies it into `QuotaSpan.Marker` (`omitempty`). It is display only: `allowanceOf` and routing never read it, and a window keeps its `Text` and `Aside`. The GUI draws it as `span.q-marker` on the meter (`markerMark` in app.js, beside `elapsedMark`), at the share or 100 less it when the meters read Left: the Usage card and table, an account's rows, the panel's rings and its Minimal rows. A window with no share that sends one (`quotaGauge`: its `display` alone) gets an empty meter with the line on the Usage card and an account's rows, where it had no meter; elsewhere such a window stays its words. Tests: `TestPluginWindowMarker`, `TestPluginHostPassesAMarkerOn`, `quota-marker.test.cjs`.
+
+`auth.usage` may also declare `kind: "subscription" | "plan" | "balance"` ([#10794](https://github.com/yetone/magpie/issues/10794)), so a prepaid-wallet plugin account is reported as `"balance"` in `magpie quota --json`, `GET /v1/magpie/quotas` and remote cards rather than defaulting to `"subscription"`. The host (`usageOf` in [`host.js`](../../internal/plugin/host.js)) passes only those three strings through into `plugin.Usage.Kind`, [`quotaOfPlugin`](../../internal/provider/plugin_usage.go) sets `SubscriptionQuota.Kind`, and [`cardsReport`](../../internal/provider/quotas.go) and [`CachedCards`](../../internal/provider/remote_quotas.go) honor it over the bucket's default. Unset or unrecognized values default to `"subscription"`. Tests: `TestPluginUsageKind`, `TestPluginHostPassesUsageKindOn`.
 
 ## Credits given for nothing
 
@@ -238,6 +244,14 @@ Gemini's model-in-URL route doesn't carry it. A provider in another API than the
 
 `TestPluginPassthroughSendsTheAgentsRequest` (whole and streamed, red on the old code with Jin's exact differences), `TestPluginWithoutPassthroughSentAsMagpieBuildsIt` and `TestPluginPassthroughStillMasked`.
 
+## Codex subagent tasks on a plugin model
+
+A provider plugin can set `multiAgentVersion: "v1"` on a model in its config or its `provider.models` result. Use it when the provider needs Codex to send subagent tasks as plain text (#10456). [The host](../../internal/plugin/host.js) accepts the exact string `"v1"` on the final model entry. Missing or unrecognized values leave the choice to magpie. Accounts sharing a model ID use the first definition in the provider's list.
+
+A provider whose upstream seals a Codex V2 lead's subagent tasks as the ChatGPT backend does, and opens them again (an OpenAI Responses API behind a ChatGPT sign-in), says so in its config hook with `config.provider[id].seals = true` (#10456). A sealed task then goes back to it as to a relay of that backend: `provider.CodexMaySeal` counts it (`PluginSeals`), so `sealedReader` lets the subagent's request through to the provider that answered its lead, `canSeal` names it as one that could have sealed it, and Codex's catalog says V2 for its models where "Codex subagents on any model" would say V1 (`CodexSeals`). As for a relay, it is judged per provider, not per account: a plugin declares it only when any of its accounts opens what another sealed. It needs a Responses API, and it is independent of `passthrough`. A plugin that doesn't say so is turned away before it is asked, as before. Tests: `TestSealedTaskGoesBackToAPluginThatSeals`, `TestSealedTaskRefusedByAPluginThatDoesNotSeal`, `TestPluginSealsCapability`.
+
+[`pluginCatalog`](../../internal/provider/plugins.go) carries the choice on that model through both the [agent's file](../../internal/agent/route.go) and the [gateway catalog](../../internal/provider/codex_models.go). [`codexcat`](../../internal/codexcat/codexcat.go) writes `multi_agent_version: "v1"` ahead of automatic V2 selection. Routing groups make their own choice. Codex uses the catalog when starting a thread and its explicit `features.multi_agent_v2 = true` takes precedence. The gateway still checks the destination of every sealed task. See [`TestCodexPluginAgentsV1`](../../internal/agent/codex_plugin_agents_test.go).
+
 ## A plugin's service tiers
 
 A plugin says which service tiers its vendor serves a model at with `serviceTiers` on the model (#2514): ids such as `"priority"` and `"ultrafast"`, or objects with an `id`. The host keeps the ids (`tiersOf` in `host.js`, into `plugin.Model.ServiceTiers`), `pluginCatalog` puts them on the catalog model's `Tiers`, and [`CodexTiers`](../../internal/provider/codex_models.go) offers them to Codex, as `codexcat` names them (`priority` is Fast). In [`forwardTranslated`](../../internal/gateway/gateway.go) a request translated to the plugin's Chat or Responses keeps its `service_tier` (`Request.OwnTier`) only when it is among the model's tiers (`provider.PluginTiers`); a request relayed in its own protocol was sent as the client wrote it before, and still is. A model served at `priority` on its Chat or Responses API has fast mode ([`CanFast`](../../internal/provider/groupfast.go), via `pluginTierOn`), whichever plugin it is: it can be a group's fast member or an agent's fast pick, and it can be picked Ultrafast when it is served at `ultrafast` too (`UltraOn`). Fast mode in Claude's words (speed `"fast"`, or a fast pick from an agent on Claude's API) reaches the plugin as tier `priority`, or as `ultrafast` for an Ultrafast pick, when the model is served at that tier (Lovest on Discord). Cursor's `fast` flag and `-fast` siblings still give Cursor's plugin fast mode as before.
@@ -364,7 +378,7 @@ A renewal the vendor answered but whose save failed (plugin-auth.json refused to
 
 After the host writes plugin-auth.json, a read refused then (a file a scanner holds on Windows) gives what it wrote (`authSeen` set in `changeAuth` in [`host.js`](../../internal/plugin/host.js)). It gave the sign-ins from before the host's own write: a plugin that had just renewed a sign-in itself was handed the spent refresh token and spent it again, and a vendor that spends one once revoked the sign-in. `TestRefusedReadAfterOwnWriteIsNotTheSpentToken` in [`plugin_inband_renew_test.go`](../../internal/plugin/plugin_inband_renew_test.go) renews through the in-band fixture (`testdata/inbandrace`), refuses reads of plugin-auth.json, and sends again; on the code before, r1 is exchanged twice and the sign-in revoked.
 
-A plugin that renews a sign-in itself, inside a request rather than through its `refresh` hook (WorkBuddy's renewal before a request once its token is a day old and after a 401), renewed outside the lock every magpie process renews under, and wasn't counted as renewing. Two hosts of one magpie run side by side (a host restarted or recycled finishes its calls while the next takes new ones, `retire`), so both could spend the same refresh token, and a vendor that spends one once revoked the whole sign-in, the token it had just given included (WorkBuddy's 12153 "refresh token revoked": [plugins#332](https://github.com/magpie-community/plugins/issues/332), #8763, [plugins#2156](https://github.com/magpie-community/plugins/issues/2156)). A host stopped after the request was given up on was killed two seconds in, the old token spent and the new one never saved. So the host offers `client.auth.lock({path: {id}}, fn)` (`underRenewLock` in [`host.js`](../../internal/plugin/host.js)): `fn(stored)` runs holding the account's renewal lock, `stored` being the sign-in as plugin-auth.json holds it now, so a token another host renewed and saved meanwhile is taken rather than spent again; what `fn` saves with `auth.set` is saved before the lock is let go. While it runs it counts as a renewal (`renewLocking`, `tellRenewing`): the host doesn't exit and `stop` lets it finish, as for the host's own. Called within `fn` for the same account, or from the `refresh` hook (which holds the lock already, `renewHeld`), it runs `fn` at once. An older magpie answers an unknown client method with a stub that never calls `fn`, so a plugin knows the lock is there by `fn` having run, and renews as before when it isn't. `TestInBandRenewOnceAcrossHosts` (a second host in another process) and `TestStopLetsAnInBandRenewalEnd` in [`plugin_inband_renew_test.go`](../../internal/plugin/plugin_inband_renew_test.go) run the in-band fixture (`testdata/inbandrace`) against a vendor that revokes the sign-in on a token's reuse; both are red on the code before. A refused read of the stored sign-in under the lock gives the host's last good read.
+A plugin that renews a sign-in itself, inside a request rather than through its `refresh` hook (WorkBuddy's renewal before a request once its token is a day old and after a 401), renewed outside the lock every magpie process renews under, and wasn't counted as renewing. Two hosts of one magpie run side by side (a host restarted or recycled finishes its calls while the next takes new ones, `retire`), so both could spend the same refresh token, and a vendor that spends one once revoked the whole sign-in, the token it had just given included (WorkBuddy's 12153 "refresh token revoked": [plugins#332](https://github.com/magpie-community/plugins/issues/332), #8763, [plugins#2156](https://github.com/magpie-community/plugins/issues/2156)). A host stopped after the request was given up on was killed two seconds in, the old token spent and the new one never saved. So the host offers `client.auth.lock({path: {id}}, fn)` (`underRenewLock` in [`host.js`](../../internal/plugin/host.js)): `fn(stored)` runs holding the account's renewal lock, `stored` being the sign-in as plugin-auth.json holds it now, so a token another host renewed and saved meanwhile is taken rather than spent again; what `fn` saves with `auth.set` is saved before the lock is let go. While it runs it counts as a renewal (`renewLocking`, `tellRenewing`): the host doesn't exit and `stop` lets it finish, as for the host's own. Called within `fn` for the same account, or from the `refresh` hook (which holds the lock already, `renewHeld`), it runs `fn` at once. An older magpie answers an unknown client method with a stub that never calls `fn`, so a plugin knows the lock is there by `fn` having run, and renews as before when it isn't. `TestInBandRenewOnceAcrossHosts` (a second host in another process) and `TestStopLetsAnInBandRenewalEnd` in [`plugin_inband_renew_test.go`](../../internal/plugin/plugin_inband_renew_test.go) run the in-band fixture (`testdata/inbandrace`) against a vendor that revokes the sign-in on a token's reuse; both are red on the code before. `stored` is read from the file itself (`authNow`), never from the host's last good read or plugin-auth.json.bak: either can be the sign-in from before another host's renewal, its refresh token spent already. When the file can't be read or doesn't parse (another host's write half done, a read refused for longer than half a second), `fn` isn't run and the lock throws, and the host's own renewal (`renewLocked`) is put off the same way; the plugins (WorkBuddy's 0.2.81 and the others with `inLock`) then renew nothing, keep the access token and try again later, instead of renewing outside the lock as they did for a lock that failed ([plugins#2156](https://github.com/magpie-community/plugins/issues/2156), LingYingNX's analysis: five WorkBuddy accounts revoked at once at start). `TestInBandRenewNeverFromAnOlderCopy` is red on the code before (r1 sent again from the .bak and the sign-in revoked).
 
 An account signed out while one of its hooks runs stays signed out. A hook that saves a sign-in through `client.auth.set` (a models list spending a rotating refresh token, as the fake plugin's `rot-` sign-ins do) saves nothing once the account it was called for is gone from plugin-auth.json: `inScope` in [`host.js`](../../internal/plugin/host.js) notes whether the account was signed in when the call began (`had`), and `auth.set` checks it under the file's lock, as `renewLocked` already did for a renewal. A sign-in's own steps (`signingIn`) are not held to it, since their account is new. Before this, a listing that started before a sign-out, or before a failed move took its accounts back out of the plugin (`putBack`), wrote the account in again, and the plugin kept an account of a move that failed (#5126, #5119). `TestSignOutOutlastsRunningHook` in [`signout_hook_test.go`](../../internal/plugin/signout_hook_test.go) holds the hook (`FAKE_MODELS_HOLD`) across the sign-out in a real host.
 
@@ -474,6 +488,28 @@ phone (`showSource` in [`plugins.js`](../../internal/gui/assets/plugins.js),
 which hands it to the week's pick in
 [`pluginweek.js`](../../internal/gui/assets/pluginweek.js);
 `plugin-own-words.test.cjs`, #10175).
+
+## Discover's Trending
+
+This week's ranks beside the day's pick were Most used and Most liked, led
+by the same few plugins week after week (the owner, 12-22: 「每次打开这个页面
+都会看到相同的内容」). Trending ranks what is catching on: usemagpie.ai keeps
+the day each install id first reported a plugin (`installs.first` in
+[`site/pluginstats.js`](../../site/pluginstats.js); a row from before the
+column has none and is never new), and `/api/plugins/stats` gives each
+plugin's `new`, its users this week whose first report was this week
+(`stats.Counts.New`, passed on by `/api/plugins/counts`). `picks` in
+[`pluginweek.js`](../../internal/gui/assets/pluginweek.js) ranks by new
+users for the users a plugin had before, plus five, so a small plugin can
+lead; a plugin needs three new users and a fifth of its users new, and the
+day's pick and the other two ranks' plugins are left out. Fewer than three
+leave Trending out. With four cards the day's pick is a band over the three
+ranks (`.pm-rec.four`), since the page is too narrow for four in a row.
+Tests: `site/pluginstats.test.mjs`, `plugin-week-trending.test.cjs`.
+
+## A tagged plugin in a folder
+
+A repository whose plugin isn't at its root (an extension beside a larger project) names the folder in a root `magpie-plugin.json`, `{"path": "extensions/magpie"}` (`PluginFile`, `pluginDir` in [`github.go`](../../internal/plugin/github.go); [magpie-community/plugins#2727](https://github.com/magpie-community/plugins/issues/2727): dora-dotcom, vshulcz, yufeng201). `readTagged` reads it before anything else: a 404 reads the root as before, any other failed read is unknown, and a file that doesn't parse or names a path outside the repository (a leading `/`, `..`, a character outside `[A-Za-z0-9._@+-/]`, over 200 bytes) makes the repository no plugin, known. The path may name the folder's `package.json`, and `.` is the root. The folder's `package.json` and entry file are then read in place of the root's, the card's link goes to `<repo>/tree/<branch>/<folder>` and `Tagged.Dir` says the folder. A folder plugin is kept only when npm has it from that repository, since Bun installs a whole repository from GitHub, never a folder of it. The community repo's `tagged.mjs` reads the same file (`dirOf` in `scripts/tagged-kind.mjs`) and keeps the folder's README before the root's. Tests: `TestTaggedPluginInAFolder`, `TestPluginDir`; in the plugins repo `tagged-kind.test.mjs` and `tagged-search.test.mjs`.
 
 ## A GitHub listing's licence
 
@@ -734,6 +770,24 @@ Tests: `TestPluginAccountPlanFromAuthMetadataAndModelsBackfill`,
 `TestPluginAuthMetadataPlanSyncsWithoutClobberingUsage`,
 `tests/signin-loading-and-plan.test.cjs`.
 
+### Independent OAuth codes
+
+A plugin's OAuth method can set `parallel: true` when each authorization
+has its own state and returns its credentials from a `method: "code"`
+callback. Several such logins can wait for codes for the same provider.
+Each `POST /api/plugin-signin` returns its own ID for status, callback and
+cancel. Each keeps the proxy picked at the start. If either method shares
+state, uses automatic callbacks or belongs to an `auth.single` provider,
+starting another login still replaces the previous one.
+
+[`StartPluginSignInWith`](../../internal/provider/pluginsignin.go) keeps
+independent results for ten minutes after completion. Canceling or timing
+out before code submission releases the matching authorization and calls
+its optional `cancel()` hook. A callback in progress gets an abort signal.
+[`host.js`](../../internal/plugin/host.js) allocates the account key and
+checks for an existing account under the auth file lock when saving, so
+two first logins can finish in either order. See `TestParallelPluginSignIns`.
+
 ### Accounts from a file
 
 A plugin may declare magpie-only `auth.import(texts, { signal })`, which
@@ -745,9 +799,15 @@ host lists such a provider as `importable` with those words (`importOf` in
 `host.js`, `plugin.Provider.Importable`), and its `importFiles` op checks
 nothing itself: it keeps each success as a sign-in is (`save`, then
 `settle`, so an account already signed in is updated, not added twice),
-under the provider's proxy, cancellable like a sign-in, at most 100 a call.
+cancellable like a sign-in, at most 100 a call.
 `POST /api/signin/import` sends a plugin subscription's files there
-(`provider.ImportPluginFiles`), and the GUI's "Import accounts from a
+through the provider's proxy by default. Its optional `proxy` applies to
+verification of the whole batch, including programs the plugin starts.
+Use `@id` for a saved proxy, a proxy URL, `direct` for no proxy or an empty
+string for the global setting. The choice is never saved to the provider or
+account. A plugin import rejects `target`.
+See [`ImportPluginFilesWithProxy`](../../internal/provider/pluginsignin.go)
+and `TestPluginFileImportProxy`. The GUI's "Import accounts from a
 file…" shows for every importable plugin subscription, moved built-ins
 included (`pluginSubs`, `subOf`, `importSay` in app.js). The vendor check
 (refresh, account lookup) is the plugin's, as its sign-in is. Tests:
@@ -775,6 +835,19 @@ is missing, as before. Where the CLI goes and how it is kept current is
 the plugin's. Tests: `TestPluginInstallsItsCLI`,
 `TestPluginSignInInstallsItsCLI`.
 
+`install` is also given `progress(done, total)`, the bytes downloaded so
+far and the download's size (0 when unknown). OpenCode is over 100 MB,
+and "Installing OpenCode…" over a spinner alone read as stuck (tmr11235
+on X). The host (`cliProgressTo`) sends it as a `cliProgress` event at
+most four times a second, its newest count always and before the
+install's answer, and drops a count that isn't a number. Go hands it to
+`plugin.InstallCLIProgress`'s listener for that provider; the sign-in
+keeps it in `installDone` and `installTotal` while it is `installing`
+(`provider.WithInstallProgress`), the window shows it as "50 MB of 113
+MB downloaded" under the spinner, and `magpie plugin login` prints it
+each tenth. Tests: `TestPluginLoginInstallsItsCLIFirst`,
+`tests/plugin-cli-progress.test.cjs`.
+
 ### Host crash isolation and stderr diagnostics
 
 All enabled plugins share one Bun host (`host.js`), so an unawaited rejected
@@ -789,3 +862,31 @@ recent stderr (`stderrTail`, waited on for at most 200 ms after exit so a
 grandchild holding stderr cannot stall reaping) and includes it in `quitErr`.
 Tests: `TestHostSurvivesPluginUnhandledRejectionAndUncaughtException`,
 `TestHostQuitIncludesStderrTail`.
+
+## Native Responses compaction
+
+A provider config may declare `compaction: true` when its Responses API accepts
+`compaction_trigger` and returns sealed `compaction` items. This capability is
+independent of `passthrough` and does not enable the user setting. The provider
+editor exposes its existing Advanced > Compaction checkbox; `NativeCompaction`
+controls whether Codex's trigger reaches the plugin or magpie writes a summary.
+The existing compaction watcher records the final streamed item even when
+`response.completed.output` is empty, and subsequent requests stay with its writer.
+Plugins remain ineligible for the separate `/responses/compact` endpoint.
+`TestPluginNativeCompactionRoundTrip`, `TestPluginCompactionOffSummarises` and
+`TestPluginCompactionCapability` exercise this contract.
+
+The declaration belongs in the plugin's existing `config` hook as
+`config.provider[id].compaction = true`; it adds no manifest or `settings.yaml`
+field. Users can also use the existing CLI:
+
+```sh
+magpie provider set <id> compaction=native
+magpie provider set <id> compaction=magpie
+```
+
+Both the GUI and CLI use `nativeCompaction` in `providers.json`. If the upstream
+rejects `compaction_trigger`, the existing native-compaction error handling applies:
+magpie does not silently replace it with a local summary. Turning the setting off
+does not discard an existing sealed item or remove its writer binding.
+`TestPluginNativeCompactionRefusalGoesBack` covers the plugin refusal path.

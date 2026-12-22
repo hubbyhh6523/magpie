@@ -30,7 +30,7 @@ var Keys = []string{
 	// Appearance
 	"theme", "contrast", "accent", "colorblind", "reduceMotion", "noBird", "noSavings", "lang", "uiFont", "codeFont", "fallbackFont",
 	// the tray, the Dock and this computer
-	"tray", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
+	"tray", "trayNoActivity", "dock", "dockWindow", "dockNever", "lightweight", "gpuRendering", "keepAwake", "keepAwakeDisplay",
 	"noWSLAgents", "sessionTerminal", "signInLinkOnly", "quitNoAsk", "restoreOnQuit", "name",
 	// the menu bar's allowance cards
 	"trayUsages", "trayUsage", "trayUsageEvery", "trayNoLogos", "trayAnthropicMark", "trayNoBird", "trayNoNumber", "trayPace", "trayNoCost", "trayWindows",
@@ -451,6 +451,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CheckinAllOff, in.CheckinAllOffBy = cur.CheckinAllOff, cur.CheckinAllOffBy
 	settings.CarryPerModel(&in, &cur)
 	in.Wallpaper, in.WallpaperShow = cur.Wallpaper, cur.WallpaperShow // set on their own (appearance/wallpaper)
+	in.WallpaperDir, in.WallpaperFile, in.WallpaperOff = cur.WallpaperDir, cur.WallpaperFile, cur.WallpaperOff
 	in.LAN, in.LANKey = cur.LAN, cur.LANKey
 	in.LANKeyID = cur.LANKeyID
 	// Bark has its own route (bark); the page never sees its key
@@ -543,6 +544,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// how agents' lists name models, set on its own for the agents to be told
 	in.PlainNames, in.PlainOwnNames, in.IDNames, in.ProviderFirst = cur.PlainNames, cur.PlainOwnNames, cur.IDNames, cur.ProviderFirst
 	in.AgentSuffix = cur.AgentSuffix   // and each agent's own (agent-suffix)
+	in.AgentRedact = cur.AgentRedact   // each agent's own masking (agent-redact)
 	in.BareModelIDs = cur.BareModelIDs // set on its own (bare-ids)
 	in.BareModelIDsOnly = cur.BareModelIDsOnly
 	in.BusyLoad = cur.BusyLoad // and so is this (busy-load)
@@ -588,6 +590,7 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.DesktopGateway = cur.DesktopGateway     // Desktop's address, set in its row
 	in.CodexServiceTier = cur.CodexServiceTier // codex-service-tier
 	in.CodexClient = cur.CodexClient           // codex-client
+	in.CodexDaybreak = cur.CodexDaybreak       // codex-daybreak, the codex provider's editor
 	in.OrcaCodexAsTUI = cur.OrcaCodexAsTUI     // set in Orca's row
 	// and the model DeepSeek Harness compacts on, set in its row
 	in.DshCompactModel = cur.DshCompactModel
@@ -609,6 +612,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.CodexNoCredits = cur.CodexNoCredits
 	in.CodexCreditsLast = cur.CodexCreditsLast   // and which only after everything else
 	in.CodexCreditsFirst = cur.CodexCreditsFirst // and which before another account
+	// and which plugin accounts spend their wallet past the plan, set there too
+	in.PluginSpendsWallet = cur.PluginSpendsWallet
 	// and each Codex and Claude account's own daily warm-up (codex-warm-at,
 	// claude-warm-at)
 	in.CodexWarmAtOf, in.ClaudeWarmAtOf = cur.CodexWarmAtOf, cur.ClaudeWarmAtOf

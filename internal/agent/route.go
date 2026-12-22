@@ -93,8 +93,8 @@ func sameOption(a, b Option) bool {
 		a.Ref == b.Ref && a.Free == b.Free && a.Zero == b.Zero && a.Rate == b.Rate && a.RateWas == b.RateWas && a.Tag == b.Tag &&
 		a.Context == b.Context && a.Whole == b.Whole && a.Takes == b.Takes && a.Direct == b.Direct && a.Via == b.Via &&
 		a.Same == b.Same && a.Served == b.Served && a.Alias == b.Alias && a.FastFor == b.FastFor &&
-		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra && a.Opens == b.Opens &&
-		a.own == b.own && a.sub == b.sub
+		a.Fast == b.Fast && a.OwnFast == b.OwnFast && a.FastExtra == b.FastExtra && a.UltraOK == b.UltraOK && a.Ultra == b.Ultra && a.Opens == b.Opens &&
+		a.own == b.own && a.sub == b.sub && a.described == b.described
 }
 
 // builtOptions is what viaMagpie built last, per agent and prefix. Each
@@ -159,7 +159,7 @@ func buildVia(agent, prefix string) []Option {
 	for _, e := range shown {
 		if e.Group != "" {
 			groups = append(groups, Option{Value: prefix + e.ID, Label: e.Name, Note: "routing group · via magpie",
-				Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID})
+				Icon: e.Provider.Icon, Icons: e.Icons, Group: RoutingGroups, Ref: e.ID, described: e.Note})
 			continue
 		}
 		note := e.Provider.Name + " · via magpie"
@@ -180,6 +180,7 @@ func buildVia(agent, prefix string) []Option {
 		if provider.CanFast(*e.Provider, e.Model) {
 			o.FastFor, o.Fast = agent, slices.Contains(fast, e.ID)
 			o.OwnFast = provider.OwnFast(*e.Provider, e.Model)
+			o.FastExtra = provider.FastExtra(*e.Provider, e.Model)
 			if tiered == nil {
 				tiered = provider.UltraModels()
 			}
@@ -193,10 +194,10 @@ func buildVia(agent, prefix string) []Option {
 }
 
 // pickerNote is the description an agent's model list gives o, one of
-// magpie's, beside label (#8645, imty42): its provider (or "routing
-// group") unless the label says it, then "via magpie". A subscription's
-// account goes after the provider only when another row has the same
-// label: it tells two subscriptions of one vendor apart (#1136,
+// magpie's, beside label (#8645, imty42): its provider (or a routing
+// group's note on it, else "routing group") unless the label says it,
+// then "via magpie". A subscription's account goes after the provider
+// only when another row has the same label: it tells two subscriptions of one vendor apart (#1136,
 // cjyrainbow), and otherwise every row of the subscription said the
 // user's email again, in a file of the agent's, while what it says (the
 // account tried first) changes as magpie rotates. magpie's own picker
@@ -207,7 +208,8 @@ func pickerNote(o Option, label string, alike bool) string {
 		return o.Note
 	}
 	if o.Group == "" || o.Group == RoutingGroups {
-		return provider.ViaNoteOf(label, "", by)
+		// a routing group's note, where the user wrote one
+		return provider.ViaNoteOf(label, "", cmp.Or(o.described, by))
 	}
 	id, _, _ := strings.Cut(o.Ref, "/")
 	acct := ""
@@ -409,13 +411,20 @@ func buildModels(agent string) []catalog.Model {
 	// the same apart there too: a group magpie found and one of the
 	// user's own, named alike (#10092)
 	var apart []string
-	if agent == "codex" || agent == "t3code" {
+	codexCatalog := agent == "codex" || agent == "t3code"
+	if codexCatalog {
 		apart = provider.CodexApart(shown, labels)
 	}
 	// a model magpie describes images to takes them (provider.Described)
 	seen := describedNow()
-	// the agent's own Long conversations, if it has one (ForAgent)
-	st, find := settings.Load().ForAgent(agent), provider.FoundOnce(provider.GroupFinder())
+	// the agent's own Long conversations, if it has one (ForAgent); T3 Code's
+	// magpie-codex-models.json runs Codex, so it follows Codex's Long
+	// conversations as codexcat.entriesAt does (#10904)
+	compactAgent := agent
+	if codexCatalog {
+		compactAgent = "codex"
+	}
+	st, find := settings.Load().ForAgent(compactAgent), provider.FoundOnce(provider.GroupFinder())
 	priceOf := provider.AgentPricer(st, find)
 	members := func(id string) []provider.Member {
 		_, ms, _ := find(id)
@@ -427,7 +436,7 @@ func buildModels(agent string) []catalog.Model {
 	ultra := sync.OnceValue(provider.UltraModels)
 	// dsh's picker heads its models by route, so with Provider before
 	// model names it gets a route per provider (dshRouteOf)
-	headed := (agent == "dsh" || agent == dsbotID) && provider.SuffixModeFor(agent) == provider.SuffixFirst
+	headed := isDshList(agent) && provider.SuffixModeFor(agent) == provider.SuffixFirst
 	// one heading per name the prefix says: a vendor added twice, by its
 	// OpenAI-compatible URL and by its Anthropic one, under one name, is
 	// one heading, keyed by the first of them (Kanade_01022 on X)
@@ -439,8 +448,9 @@ func buildModels(agent string) []catalog.Model {
 		inputs, outputs := e.Modalities()
 		m := catalog.Model{ID: e.ID, Name: labels[i], Provider: firstOf(e.Provider.Catalogs()), Efforts: efforts, Images: e.Images || seen, ImageInput: e.ImageInput, InputModalities: inputs, OutputModalities: outputs, Context: e.Context, Output: e.Output, OutputSet: e.OutputSet, AgentsV2: e.AgentsV2, Reasoning: e.Thinks(),
 			AlwaysThinks: e.AlwaysThinks, DynamicTools: e.DynamicTools, DefaultEffort: e.DefaultEffort}
-		if apart != nil {
+		if codexCatalog {
 			m.Apart = apart[i]
+			m.AgentsV1 = e.AgentsV1
 		}
 		if headed {
 			m.Heading = dshGroupsHeading
@@ -479,7 +489,8 @@ func buildModels(agent string) []catalog.Model {
 		// APIs is the preferred client protocol, preserving the vendor's
 		// own content where possible (entryAPIs)
 		m.APIs, m.AsksAdaptively = entryAPIs(agent, e, members)
-		if agent == "dsh" || agent == dsbotID {
+		m.Interactions = entryInteractions(e)
+		if isDshList(agent) {
 			// what moves a model off the route dsh has it on (dshStays)
 			m.APIsSet = apisSet(e, find, modelAPIsSet())
 		}
@@ -541,6 +552,17 @@ func entryEfforts(agent string, e provider.Entry) []string {
 // it as it is too (provider.GroupAPI; #1594, ObsidianArch02): Pi, omp,
 // droid and dsh then ask it there, and a GPT group's tool-call arguments
 // stream as the member sends them instead of being held for a Chat answer.
+// entryInteractions says the gateway asks e on Copilot's own Interactions
+// API (provider.Provider.ServesInteractions); never a routing group, whose
+// member is picked per request.
+func entryInteractions(e provider.Entry) bool {
+	return e.Group == "" && e.Provider != nil && e.Provider.ServesInteractions(e.Model)
+}
+
+func isDshList(agent string) bool {
+	return agent == "dsh" || agent == dsbotID || agent == dshDesktopID
+}
+
 func entryAPIs(agent string, e provider.Entry, members func(string) []provider.Member) ([]string, bool) {
 	if e.Group == "" {
 		return modelAPIs(e.Provider, e.Model), false
@@ -548,7 +570,7 @@ func entryAPIs(agent string, e provider.Entry, members func(string) []provider.M
 	if api := provider.GroupAPI(members(e.ID)); api != "" {
 		return []string{string(api)}, false
 	}
-	if agent == "dsh" || agent == dsbotID {
+	if isDshList(agent) {
 		// dsh has a route per API, so a group every member of which is
 		// best on Messages or Gemini's goes on that route, as each member
 		// alone would (01huadalang on Discord)

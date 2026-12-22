@@ -260,6 +260,9 @@ func (p Provider) Sign(ctx context.Context, req *http.Request, proto Protocol, b
 	// OpenCode's gateway routes nothing that names no session; the user's
 	// own header, below, still has the last word
 	OpenCodeSession(req.Header, req.URL.String())
+	// Command Code's Provider API requires a session id on every call
+	// (#10934); a conversation's is set before Sign, user headers after
+	CommandCodeSession(req.Header, p, req.URL.String())
 	if p.IsVertex() {
 		// a Google token, which goes nowhere but the project's own address (a key,
 		// nowhere but where the provider is asked)
@@ -382,7 +385,12 @@ func (p Provider) Explain(msg string, status int, body []byte) string {
 // Prepare adjusts a request body the way the backend wants it.
 func (p Provider) Prepare(body []byte) []byte {
 	if p.Account != nil && p.Account.body != nil {
-		return p.Account.body(body)
+		body = p.Account.body(body)
+		if p.Account.Agent == "codex" && p.Account.plugin == nil {
+			// Daybreak as the user set it, on what this account's list
+			// offers the model (codex_daybreak.go)
+			body = p.Account.withDaybreak(body)
+		}
 	}
 	return body
 }
@@ -1281,14 +1289,27 @@ type refreshRefused string
 
 func (e refreshRefused) Error() string { return string(e) }
 
-// refreshFailed is a refresh that didn't go through: refused when the vendor
-// turned the token down (400 invalid_grant, 401), a hiccup otherwise — a 403
-// is as likely a proxy or bot check in the way as the vendor's answer.
-func refreshFailed(status int, agent, msg string) error {
-	if status == http.StatusBadRequest || status == http.StatusUnauthorized {
-		return refreshRefused(msg)
+// codexRefreshFailed is a ChatGPT refresh answered with no new token:
+// refused only by Codex's own rule (codexRefreshGone: a 400 invalid_grant,
+// refresh_token_expired, _reused or _invalidated, or a 401 with OpenAI's
+// code in it), a hiccup otherwise, which may go through next time. Any 400
+// or 401 used to be a refusal, so a 400 with another code, or a proxy's
+// 401 page, marked the account signed out ("sign-in has expired") while
+// its refresh token was good: the JSON exported from magpie refreshed
+// elsewhere (AAAblwzw on X). A 403 is as likely a proxy or bot check in
+// the way as OpenAI's answer.
+func codexRefreshFailed(status int, b []byte) error {
+	if status != http.StatusOK && codexRefreshGone(status, b) {
+		// refused for good, by Codex's own rule (#4308)
+		return codexRefreshGoneError{refreshRefused("Codex is signed out (token refresh failed); sign in to this account again")}
 	}
-	return fmt.Errorf("%s token refresh failed (HTTP %d)", agent, status)
+	if status == http.StatusOK {
+		return errors.New("Codex token refresh: the answer had no access token")
+	}
+	if code := codexRefreshCode(b); code != "" && len(code) <= 64 {
+		return fmt.Errorf("Codex token refresh failed (HTTP %d, %s)", status, code)
+	}
+	return fmt.Errorf("Codex token refresh failed (HTTP %d)", status)
 }
 
 // Accounts lists the signed-in agents as providers.
@@ -1684,12 +1705,7 @@ func codexRefresh(ctx context.Context, raw map[string]any, reason string) (strin
 		RefreshToken string `json:"refresh_token"`
 	}
 	if res.StatusCode != 200 || json.Unmarshal(b, &fresh) != nil || fresh.AccessToken == "" {
-		err := refreshFailed(res.StatusCode, "Codex", "Codex is signed out (token refresh failed); sign in to this account again")
-		if res.StatusCode != 200 && codexRefreshGone(res.StatusCode, b) {
-			// refused for good, by Codex's own rule (#4308)
-			err = codexRefreshGoneError{err}
-		}
-		return "", err
+		return "", codexRefreshFailed(res.StatusCode, b)
 	}
 	toks["access_token"] = fresh.AccessToken
 	if fresh.IDToken != "" {
@@ -2356,6 +2372,9 @@ func copilotModels(ctx context.Context, app copilotApp) ([]catalog.Model, error)
 			continue // not the account's to enable: it answers 403
 		}
 		mm := catalog.Model{ID: m.ID, Name: m.Name, Efforts: m.Capabilities.Supports.Efforts, APIs: copilotAPIs(m.Endpoints),
+			// kept with the list, so an agent's models know it before
+			// the gateway is asked (copilotSee keeps it for the gateway)
+			Interactions: slices.Contains(m.Endpoints, "/interactions"),
 			// the prompt this account's Copilot takes for the model (936K
 			// for gemini-4-carbon), not models.dev's window for the id
 			// (1048576): over it Copilot answers 400 (codealc on X)

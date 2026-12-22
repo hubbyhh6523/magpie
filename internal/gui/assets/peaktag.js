@@ -31,7 +31,10 @@ function peakWhen(at, now) {
 // days they fall on said by where each starts: 01:00 UTC is 09:00 on the
 // same day in Beijing, 17:00 the day before in California.
 window.peakHoursText = function (m) {
-  const hours = m.peakHours?.hours || [], now = new Date(), day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const hours = m.peakHours?.hours || [], now = new Date();
+  // Weekends have no peaks. Use Monday’s offsets, even across a clock change.
+  while (now.getUTCDay() === 0 || now.getUTCDay() === 6) now.setUTCDate(now.getUTCDate() + 1);
+  const day = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
   const fmt = peakClock(), groups = new Map();
   for (const [a, b] of hours) {
     const from = new Date(day + a * 36e5), to = new Date(day + b * 36e5);
@@ -45,6 +48,10 @@ window.peakHoursText = function (m) {
   return m.list?.peak === "deepseek" ? t("{hours}, except on Chinese public holidays", { hours: text }) : text;
 };
 
+// creditRate formats a credit multiple with up to three decimals so a
+// halved rate like 0.055× (half of 0.11×) stays exact.
+const creditRate = (n) => (n < 0.001 ? "<0.001" : String(+n.toFixed(3))) + "×";
+
 // peakTag fills a tag app.js made for a model (k.model): Peak or
 // Off-peak, and why. Drawn again, by peakTagsAgain, as the time passes.
 window.peakTag = function (k) {
@@ -53,7 +60,20 @@ window.peakTag = function (k) {
   k.classList.toggle("on", on);
   // when it changes: not said of a list kept past its last change
   const time = next && peakWhen(next, now), why = t("Peak hours, in your time: {hours}", { hours: peakHoursText(m) });
-  k.title = !time ? why : (on ? t("Peak hours now: billed at {n}× its list price till {time}", { n: 2, time }) : t("Off-peak now: its list price till {time}", { time })) + "\n" + why;
+  let lead = "";
+  if (time) {
+    if (m.peakHours.credits) {
+      lead = m.rate > 0
+        ? (on ? t("Peak hours now: full credits ({rate}) till {time}", { rate: creditRate(m.rate), time })
+              : t("Off-peak now: half credits ({rate}) till {time}", { rate: creditRate(m.rate / 2), time }))
+        : (on ? t("Peak hours now: full credits till {time}", { time })
+              : t("Off-peak now: half credits till {time}", { time }));
+    } else {
+      lead = on ? t("Peak hours now: billed at {n}× its list price till {time}", { n: 2, time })
+                : t("Off-peak now: its list price till {time}", { time });
+    }
+  }
+  k.title = lead ? lead + "\n" + why : why;
 };
 
 // what Model settings' price says of a price with peak hours

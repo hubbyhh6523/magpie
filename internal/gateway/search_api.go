@@ -241,7 +241,13 @@ func pageKey(raw string) string {
 		return strings.TrimSpace(raw)
 	}
 	u.Scheme, u.Host, u.Fragment, u.RawFragment = "https", strings.ToLower(u.Host), "", ""
-	u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/"), ""
+	// Only a literal slash ends a path segment; %2F is part of its name.
+	path := u.EscapedPath()
+	if strings.HasSuffix(path, "/") {
+		path = strings.TrimSuffix(path, "/")
+		u.Path = strings.TrimSuffix(u.Path, "/")
+	}
+	u.RawPath = strings.ReplaceAll(path, "%2f", "%2F")
 	return u.String()
 }
 
@@ -481,7 +487,16 @@ func (s *Server) askSearchAPI(ctx context.Context, a provider.SearchAPI, query s
 	get := func(path string, q url.Values) { getAt(a.Base()+path, q) }
 	switch a.Vendor {
 	case "tavily":
-		post("/search", map[string]any{"query": query, "max_results": n, "search_depth": "basic"})
+		body := map[string]any{"query": query, "max_results": n}
+		if a.Depth == provider.SearchDepthAuto {
+			// auto_parameters lets Tavily pick search_depth, topic and
+			// time_range per query (#10799); sending search_depth beside
+			// it would override auto_parameters
+			body["auto_parameters"] = true
+		} else {
+			body["search_depth"] = cmp.Or(a.Depth, "basic")
+		}
+		post("/search", body)
 	case "brave":
 		get("/res/v1/web/search", url.Values{"q": {query}, "count": {fmt.Sprint(n)}})
 	case "exa":
@@ -1107,7 +1122,8 @@ func readYouSearch(b []byte) ([]foundPage, error) {
 	return pages, nil
 }
 
-var searchTags = lazyre.New(`<[^>]*>`)
+// Match common search markup, not comparisons or type parameters.
+var searchTags = lazyre.New(`(?i)</?(?:strong|em|b|i|u|mark|span|code|br|p|div|a|sup|sub|small|s|del|ins|pre|h[1-6]|ul|ol|li|img|blockquote|cite|font)(?:\s+(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>`)
 
 // searchPlain is a search API's text without the tags it marks matches with
 // (Brave's <strong>), on one line.

@@ -349,7 +349,12 @@ their shared days and the agents' session-file rows too, and a later clear
 of the same model or of everything takes an earlier one's place. Usage ›
 Sessions is not cleared. Verification: `TestClearedUsageLeavesThePages`,
 `TestClearUsageKeepsOneMarkAModel`, `TestUsageClearRoute`,
-`usage-clear.test.cjs`.
+`usage-clear.test.cjs`. `Filter.keepsRow` (`clearSet.hides`) also leaves
+out this computer's row of a call a synced computer passed on here, which
+that computer's shared day counts; the Overview (`clears`) does not, and
+`clearedKey` carries those computers' names, host names, ids, and first
+kept calls (see [usage sharing](sync-backup.md),
+`TestUsagePassedOnCountedOnce`).
 
 A router model's calls are counted in the Models list by the model the
 router picked (shisheng00 on X: Fireworks Nexus's `auto` was one row
@@ -1775,6 +1780,37 @@ summary and gets the ledger filtered to its own `CallerKey`, with its filter
 lists cut to its own rows (`usageapi.OwnPage`): the ledger's facets are drawn
 from every call in the period, so without the cut they would name other keys.
 `TestUsageOverGateway` covers both, and a red when either cut is removed.
+Both read their query strictly
+([`internal/usageapi/params.go`](../../internal/usageapi/params.go),
+`SummaryQuery`, `ReadRequestsQuery`): a parameter not in the route's list,
+a period `Period.Known` doesn't take, or a `day`, `route`, `via`, `offset`,
+`limit`, `failed`, `retried` or `stream` it can't read is a 400 with the
+parameter in `param` (`refuseParam`), never the 30-day default. Before,
+`PeriodOf` read `period=1d` and an unknown `last=24h` as 30 days, so a
+dashboard summed 271,080 calls as a day's (#10921, jinpwng on X;
+`TestUsageParamsRefused`). The window's `/api/usage` reads stay lenient
+(`PeriodOf`, `FilterOf`): the GUI writes them. `magpie usage` names a
+period or flag it doesn't take too, and points a `1d` at `--last 1d`.
+The summary takes the ledger's `agent`, `callerKey`, `model`, `provider`,
+`account`, `purpose` and `computer`, all kept together
+(`usage.SummarizeWhere`, `usageapi.StateWhere`): a narrowed summary is
+worked out again on each read from the log snapshot, as a picked range is
+(`whereSummary`, `summarizeKept` filters after the rename and the user's
+clears, so a call is named in its group as with no filter), and never
+enters the summary cache; an empty filter is the cached `Summarize`.
+`magpie usage --agent/--key/--model/--provider/--account` read the same
+filter through `SummariesWhere`, which filters the agents' own calls too.
+An agent pick goes through `usage.ReportedAs` (`usageapi.AgentPicks`), so
+`Infinitary` as the app's User-Agent spells it is the rows' `infinitary`,
+and `agent=a&agent=b` keeps either (`picksParam`). A held key still gets
+no summary, and its `callerKey` is forced on the ledger whatever it names
+(#10921, jinpwng on X; `TestUsageFiltersCombine`,
+`TestUsageFiltersTogether`).
+`cache_hit_rate` on the summary, its groups and a ledger page is
+`usageapi.HitRate`, the same `Totals.HitRate` the Usage page and the CLI's
+`cache hit` read: cache_read over input + cache_read + cache_write less
+cache_unknown, and nil, left out, when nothing is left
+(`TestUsageCacheHitRate`).
 `TestUsageSummaryIsGatewayOnlyAndRequestsIncludeSessions` fixes the two
 scopes over the real gateway handlers and `lanGuard` (#8311, zane668).
 A page of the ledger, the heatmap and a key's own page take a turn before
@@ -1943,7 +1979,12 @@ name, and read once as WorkBuddy's when it is a link to `~/.workbuddy`:
 Code's (#1779; its sessions are on the Sessions page too, from the same
 `projects/<cwd>/<id>.jsonl` files read as WorkBuddy's, resumed with
 `codebuddy --resume <id>` and deletable, #2657: `TestCodeBuddy`,
-`TestCodeBuddySessionsListedUnderTheirName`), MiniMax Code's (#1605), Kimi Code's (#1607,
+`TestCodeBuddySessionsListedUnderTheirName`; `workbuddyLine` counts
+`Prompts` via `wbPrompt`, `Replies` deduplicated by
+`providerData.messageId` via `StateMore.ReplyMsg` across multi-line and
+pure tool-call turns, `function_call` tool calls including subagents,
+and `Skills` from the `Skill` tool and routed `Read` calls via
+`routedSkill`, #10987: `TestWorkBuddyToolsAndSkills`), MiniMax Code's (#1605), Kimi Code's (#1607,
 [`calls_kimi.go`](../../internal/sessions/calls_kimi.go)) and Pi's,
 Raft's Pi agents' and omp's, here and in WSL (#1951,
 [`calls_pi.go`](../../internal/sessions/calls_pi.go)), and Qoder's and
@@ -2416,6 +2457,68 @@ however old, so a client's history can be backfilled.
 `TestUsageIngest*` and `TestIngestReported*` cover these, including
 concurrent posts beside the gateway's own writes, and a backfill of a full
 5000-record batch landing on the right 7d/30d/all days.
+
+### Calls CC Switch recorded
+
+A user who comes from CC Switch keeps its usage history on the Usage page
+(huige545 on X). [`ccswitch.go`](../../internal/usage/ccswitch.go) reads
+CC Switch's database, `~/.cc-switch/cc-switch.db` on every system
+(`provider.CCSwitchDB`), read-only (`sqlitedb.OpenReadOnly`), two minutes
+after the gateway starts and every 30 minutes (`KeepCCSwitchRead`). With
+no database nothing is read or written. It reads two tables, by the
+columns each has (an older CC Switch's have fewer):
+
+- `proxy_request_logs`: a call, per `request_id`, from CC Switch 3.9 on.
+  A call is read once it is an hour old, from where the last reading
+  ended less 6 hours (`cc-switch-usage.json` beside `usage.jsonl`), and
+  written as a reported call with rid `cc-switch:<request_id>`. Only
+  answered calls with tokens are read. Input is made fresh as CC Switch's
+  `fresh_input_sql` makes it (Codex, Gemini, Grok Build and Antigravity
+  count the cache in it).
+- `usage_daily_rollups`: from 3.12, a day's calls per app, provider and
+  model, summed once they are 30 days old. A day is written as its
+  `success_count` calls at its local noon, its tokens and cost split
+  across them; rid `cc-switch-day:<computer>:<key hash>:<n>`. A day that
+  grows later writes only what it grew by. A call of a day already summed
+  is left to the day.
+
+A call is counted once:
+
+- a rid in the log already is never written again, after a restart or
+  with `cc-switch-usage.json` lost;
+- CC Switch's session-file row of a call its proxy logged too is left
+  out, as its own `effective_usage_log_filter` leaves it out (Claude
+  Desktop's proxy rows with Claude Code's, ±600s);
+- a call magpie counts already is left out: a gateway call of this
+  computer's log, a call from an agent's session file magpie reads, or a
+  call of another computer's shared days, within ±10 minutes with the
+  same prompt (cache included) and output, then the same prompt alone,
+  each of magpie's taken once (`ccsUncounted`). Models aren't compared: CC
+  Switch may record the model it mapped to;
+- a summed day is written only while magpie counts no call of that
+  agent on that local day, CC Switch's one-by-one calls included.
+- a session file magpie reads only later (Sessions turned on after the
+  import) would list the call a second time, since a gateway record and a
+  session call pair by request id only and CC Switch's ids are its own.
+  Each reading, and every 5 minutes between (`HoldCCSwitchTwins`), looks
+  through the session calls from the first CC Switch call on and holds
+  back each one that matches a CC Switch call (the same match as above)
+  or falls on a summed day of its agent. The held calls are kept in
+  `cc-switch-usage.json` (`held`) and hidden where cleared calls are
+  (`clearSet.hides`: the requests, ledger, heatmap and merged Overview),
+  and left out of the days shared with other computers (`OwnDays`).
+  Turning the Sessions off again lets them go. Which copy stays depends
+  on the order: at import the session call's, read later CC Switch's.
+
+The calls are the agent the app is (`claude` Claude Code, `grokbuild`
+`grok`, `mcode` `minimax-code`, else the app's id), provider
+`cc-switch-usage` (named "CC Switch", `provider.KnownFace`), account the CC
+Switch provider's name (never its settings, which hold its keys), at CC
+Switch's cost when it had one, else magpie's prices. CC Switch's own sync
+leaves its usage tables out, so each computer writes its own, and the
+other computers count them through usage sync. Not read: a database CC
+Switch was told to keep elsewhere (its `app_config_dir_override`), and
+failed calls. `TestCCSwitch*`.
 
 ### Calls to magpie's own MCP tools
 

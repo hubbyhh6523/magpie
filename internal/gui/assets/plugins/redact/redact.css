@@ -7,7 +7,8 @@
 .msk-card { position: relative; padding: 16px 20px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--card); }
 .msk-card[hidden], .msk-list[hidden], .msk-one[hidden] { display: none; }
 .msk-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
-.msk-acts { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; }
+.msk-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.msk-acts > .text.primary { min-height: 27px; padding: 0 10px; display: inline-flex; align-items: center; justify-content: center; }
 /* its buttons go under the words before they squeeze them */
 .msk-title { flex: 1 1 16em; min-width: 0; }
 .msk-title h2 { margin: 0; font-size: 13px; font-weight: calc(600 + var(--ui-shift, 0)); color: var(--fg); }
@@ -170,6 +171,10 @@
 .msk-vrow .bar i { height: 1px; background: color-mix(in srgb, var(--fg) 24%, transparent); }
 .msk-vrow:hover .bar i { background: var(--accent); }
 .msk-vrow .x { flex: none; min-width: 36px; text-align: right; font-variant-numeric: tabular-nums; }
+.msk-vrow.allowed .sh { text-decoration: line-through; color: var(--muted); }
+.msk-vrow.allowed .k, .msk-vrow.allowed .x { color: var(--muted); }
+.msk-vrow.allowed .bar i { background: color-mix(in srgb, var(--fg) 14%, transparent); }
+.msk-ign { flex: 0 1 auto; min-width: 0; max-width: 140px; overflow: var(--line-clip, hidden); text-overflow: ellipsis; white-space: nowrap; padding: 1px 6px; border-radius: 5px; background: var(--pill); font-size: 10.5px; line-height: 1.5; color: var(--muted); }
 
 /* one request: back, its route and steps, its text, how each value went */
 /* back, when, newer and older stay at the top while a long request
@@ -284,6 +289,7 @@ body.window .msk-onebar::before { inset: -6px calc(var(--bar, 0px) - 16px) -6px 
   .msk-cols span:last-child { display: none; }
   .msk-msgs.both .msk-text + .msk-text { border-left: 0; border-top: 1px solid var(--line); }
   .msk-vrow .by, .msk-vrow .bar { display: none; }
+  .msk-vrow .x { margin-left: auto; }
 }
 @media (prefers-reduced-motion: reduce) { .mo-scan, .msk-live i { animation: none; } }
 
@@ -412,7 +418,13 @@ body.window .msk-onebar::before { inset: -6px calc(var(--bar, 0px) - 16px) -6px 
 .row.pref.word-rows .who { flex: 1 1 0; }
 .row.pref.word-rows .sub { white-space: normal; }
 /* Import…, Export and Show wrap in a narrow window rather than run past it */
-.row.pref.word-rows .val { flex-wrap: wrap; justify-content: flex-end; }
+.row.pref.word-rows .val { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.row.pref.word-rows.folded > .word-list { display: none; }
+.row.pref.word-rows.folded > .val > :not(.word-count):not(.word-fold) { display: none; }
+.word-count { white-space: nowrap; }
+.word-fold { display: inline-flex; align-items: center; gap: 3px; flex: none; }
+.word-fold svg { transition: transform .15s ease; }
+.row.pref.word-rows:not(.folded) .word-fold svg { transform: rotate(180deg); }
 .word-list { flex: 1 1 100%; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .word-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .word-line input.words { flex: 1 1 auto; width: auto; min-width: 0; }
