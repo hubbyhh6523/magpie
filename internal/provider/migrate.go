@@ -339,6 +339,8 @@ var retiredBuiltins = map[string]bool{
 	"zed":             true,
 	"kiro":            true,
 	"cursor":          true,
+	"qoder":           true,
+	QoderCNID:         true,
 	"workbuddy":       true,
 	WorkBuddyAIID:     true,
 	MiMoID:            true,
