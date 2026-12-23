@@ -98,7 +98,10 @@ jobs:
       - name: Build Windows app (amd64)
         run: |
           set -euo pipefail
-          go run ./build/assetpack internal/gui/assets internal/gui/assets.zip
+          # make assets-pack, not assetpack alone: packedassets also
+          # embeds the datapack .json.gz snapshots and the chatpack
+          # chat-demo.packed.zip upstream added in sync #8.
+          make assets-pack
           go run ./build/conpty
           go run github.com/tc-hib/go-winres@v0.3.3 make \
             --in build/windows/winres.json --arch amd64 --out rsrc \
