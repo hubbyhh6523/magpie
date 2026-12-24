@@ -7362,20 +7362,11 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 		}
 		if !last && signInLost {
 			// no rest is told; it is passed over until it is signed in
-			// again (provider/claude_auth.go), and the next one is asked.
-			// Unless this refusal is the one that marked it signed out
-			// (newlySignedOut): that one rests it as any other trouble
-			// did — a ZCode account refused for its key rests whole,
-			// not only its trial entry — and later requests, which plan
-			// it last, pass over it unrested
+			// again (provider/claude_auth.go), and the next one is asked
 			if other == nil {
 				other = &Try{Status: call.Status, Error: call.Error, errType: call.Usage.ErrType}
 			}
 			try.Fail = failAuth
-			if newlySignedOut(c, hw.code(), hw.errBody()) {
-				rest := s.restAfterMarked(c, hw.code(), hw.header, hw.errBody(), hw.sharedPool)
-				try.Rest = &rest
-			}
 			s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
 			skipped = append(skipped, c.label()+": "+call.Error)
 			continue

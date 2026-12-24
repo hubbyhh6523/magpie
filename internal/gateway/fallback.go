@@ -135,12 +135,6 @@ type candidate struct {
 	everyOne bool
 	// retryDeclined is the upstream reply's hint on this try only.
 	retryDeclined bool
-	// signedOut is set on an account already marked signed out when the
-	// request was planned (restLast, signed_out.go): its refusal goes on
-	// to the next at once, unrested. An account this request's own
-	// refusal marks was not signed out when planned, so that refusal
-	// rests it (newlySignedOut), and only later requests ask it last.
-	signedOut bool
 }
 
 // Either the user or the upstream can rule out another try (#10269).
@@ -1844,8 +1838,7 @@ func restLast(out []candidate, pl planned) ([]candidate, planned) {
 			pl.order[0].Rest = &r // tried all the same: there is no other
 		}
 		pl.order[0].CreditsLast = out[0].creditsLast(time.Now())
-		out[0].signedOut = provider.SignedOut()(out[0].p)
-		pl.order[0].SignedOut = out[0].signedOut
+		pl.order[0].SignedOut = provider.SignedOut()(out[0].p)
 		return out, pl
 	}
 	now := time.Now()
@@ -1859,10 +1852,8 @@ func restLast(out []candidate, pl planned) ([]candidate, planned) {
 			pl.order[i].Rest = &r
 		}
 		load, isBusy := busyOf(c, over, now)
-		out[i].signedOut = signedOut(c.p)
-		c = out[i]
 		switch {
-		case c.signedOut:
+		case signedOut(c.p):
 			// its sign-in is gone (signed_out.go): behind everything, kept
 			// for when nothing else is left
 			pl.order[i].SignedOut = true

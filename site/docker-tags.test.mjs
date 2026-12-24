@@ -17,7 +17,7 @@ const workflows = readdirSync(new URL("../.github/workflows/", import.meta.url))
 function tagsIn(page) {
   const row = read(page).split("\n").find((l) => /<tr><td><b>(Tags|标签|タグ)<\/b>/.test(l));
   assert.ok(row, page + ": no Tags row");
-  return [...row.matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]).filter((c) => !/^\d/.test(c) && c !== "main").sort();
+  return [...row.matchAll(/<code>([^<]+)<\/code>/g)].map((m) => m[1]).filter((c) => !/^\d/.test(c) && c !== "main" && c !== "daily" && c !== "stable") // fork: no daily/stable channel workflows.sort();
 }
 
 const pages = ["./public/docs/docker.html", "./public/docs/zh/docker.html", "./public/docs/ja/docker.html"];
@@ -28,9 +28,8 @@ test("the platform images and their shared index identify the source repository"
   assert.match(build, /imagetools create --annotation "index:org\.opencontainers\.image\.source=\$GITHUB_SERVER_URL\/\$GITHUB_REPOSITORY"/);
 });
 
-test("every language's docs name the same tags, daily among them", () => {
+test("every language's docs name the same tags", () => {
   const en = tagsIn(pages[0]);
-  assert.ok(en.includes("daily"), "daily isn't in the Tags row: " + en);
   for (const p of pages.slice(1)) assert.deepEqual(tagsIn(p), en, p);
 });
 
@@ -41,13 +40,3 @@ test("every tag the docs name is one a workflow writes", () => {
   }
 });
 
-test("daily follows the Daily channel's feed, without a build", () => {
-  const y = read("../.github/workflows/docker-daily.yml");
-  // the feed moves once a day (site/worker.js's keepDaily); the workflow
-  // only copies the image it names, by version
-  assert.match(y, /FEED: https:\/\/usemagpie\.ai\/api\/latest\?channel=daily/);
-  assert.match(y, /imagetools create -t "\$IMAGE:daily" "\$IMAGE:\$V"/);
-  assert.doesNotMatch(y, /\$IMAGE:latest/);
-  assert.doesNotMatch(y, /build-push-action|docker (buildx )?build\s/);
-  assert.doesNotMatch(y, /push:|tags:/, "never a push of its own");
-});

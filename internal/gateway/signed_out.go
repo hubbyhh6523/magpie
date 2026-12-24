@@ -44,21 +44,6 @@ func signedOutRefused(c candidate, status int) bool {
 	return provider.SignedOut()(c.p)
 }
 
-// newlySignedOut is whether this refusal is the one that marked c
-// signed out: it wasn't when the request was planned
-// (candidate.signedOut, restLast), and is now — a plugin account's 401,
-// noted as the answer comes in (notePluginSignIn), or a sign-in that
-// couldn't be made (signedOutReply). Such a refusal rests the account
-// as any other trouble did, so a ZCode account refused for its key
-// rests whole; an account already marked when planned is passed over
-// unrested, asked last until it is signed in again. A revoked sign-in
-// is neither: it is passed over unrested from its first refusal
-// (signin_revoked.go).
-func newlySignedOut(c candidate, status int, body []byte) bool {
-	return !c.signedOut && signedOutRefused(c, status) &&
-		!(provider.RevokedAccount(c.p.Account) && provider.SignInRevoked(status, body))
-}
-
 // signedOutReply is the 401 a request is answered with when its account
 // couldn't be signed for, the account marked signed out by that (a
 // refresh the vendor refused, a GitHub token refused at the trade): in
