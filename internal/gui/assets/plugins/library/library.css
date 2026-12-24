@@ -728,7 +728,7 @@ input.lib-setname.lib-subname:disabled { opacity: .65; cursor: not-allowed; }
 /* the skills a Clean up takes out, by name; one changed here says so */
 .lib-gonelist { grid-column: 1 / -1; margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; max-height: 40vh; overflow-y: auto; }
 .lib-gonelist li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-width: 0; font-family: var(--code-font, var(--code)); font-size: 12.5px; color: var(--fg); overflow-wrap: anywhere; }
-.text.danger-fill { background: var(--red); color: #fff; }
+.text.danger-fill { background: var(--confirm-fill); color: var(--confirm-fg); }
 /* one agent's skills or servers on or off at once (#475) */
 .lib-byagent-sheet .lib-byagent-list { grid-column: 1 / -1; max-height: min(52vh, 420px); overflow: auto; }
 .lib-byagent-row { gap: 10px; }
@@ -774,6 +774,8 @@ input.lib-setname.lib-subname:disabled { opacity: .65; cursor: not-allowed; }
 .lib-fm { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 12px; margin: 0 0 12px; padding: 0 0 10px; border-bottom: 1px solid var(--line-2); font-size: 12px; line-height: 1.5; }
 .lib-fm dt { color: var(--faint); }
 .lib-fm dd { margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
+/* its padding is for the press alone: the line stays level with its label */
+.lib-fm dd .link { margin: -3px 0; }
 .lib-text.lib-skilltext { height: min(60vh, 520px); min-height: 200px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .lib-text.lib-skilltext:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
 .lib-skillfile .bar .lib-reaches { min-width: 0; flex: 0 1 auto; font-size: 11.5px; }

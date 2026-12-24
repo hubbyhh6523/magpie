@@ -287,7 +287,7 @@ func (d *doctorLook) fallback(id string) []fellSeat {
 		}
 	}
 	if g, ms, ok := provider.FallbackGroup(id); ok {
-		ms, _ = provider.PausedOut(g, ms, "", "", d.now)
+		ms, _ = provider.PausedOut(g, ms, "", "", d.now, amountUsed)
 		pl := planned{dry: true}
 		put(planFallbackGroup(g, ms, planFrom, &pl))
 	} else if p, model, ok := provider.ResolveRoute(id); ok {
@@ -455,7 +455,7 @@ func (d *doctorLook) routingGroups() []Finding {
 }
 
 func (d *doctorLook) group(g provider.Group, ms []provider.Member) seatState {
-	kept, paused := provider.PausedOut(g, ms, "", "", d.now)
+	kept, paused := provider.PausedOut(g, ms, "", "", d.now, amountUsed)
 	if len(kept) == 0 && len(paused) > 0 {
 		return seatState{can: seatNo, why: "a rule of its own pauses every model in it now"}
 	}
@@ -789,16 +789,10 @@ func (s *Server) Doctor(ctx context.Context, named bool) []Finding {
 	}()
 	out = append(out, reach(ctx, plans)...)
 	if !named {
-		// a vendor's words, a provider's name and a reason can hold a
-		// person's email or a key
-		clean := forReport
-		for i := range out {
-			f := &out[i]
-			f.Name, f.Why = clean(f.Name), clean(f.Why)
-			for j := range f.Accounts {
-				x := &f.Accounts[j]
-				x.Account, x.Why = clean(x.Account), clean(x.Why) // a plugin may have named one by its email
-			}
+		// a vendor's words, a name and an id can hold a person's email or a
+		// key; the setup's fingerprint doesn't look like one, and stays
+		for i, f := range out {
+			out[i] = ForReport(f)
 		}
 	}
 	return out

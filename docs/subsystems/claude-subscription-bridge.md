@@ -511,9 +511,11 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   Claude Code makes holds what the caller sent, and nothing is added to
   it. The first message, a later one and words queued beside tool results
   (`subscriptionRun.queue`) all pass through `callerWords`, for every
-  caller alike, one on this computer or not. A `-p` run has the words as
-  the caller wrote them, but for the name of one of Claude Code's agents
-  (`asks`): a rule in its settings sees to the rest (`textOnlyRule`), from
+  caller alike, one on this computer or not. They are judged as Claude
+  Code reads them, composed (NFC) and without what shows as nothing
+  (`TestCallerWordsAsComposed`). A `-p` run has the words as the caller
+  wrote them, but for the name of one of Claude Code's agents (`asks`): a
+  rule in its settings sees to the rest (`textOnlyRule`), from
   the oldest Claude Code it was measured on (`textRuleFrom`); an older
   one, one in WSL and one of unknown version have all of `callerWords`.
   The interactive mode can't have the rule, which would refuse the images
@@ -548,7 +550,19 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   start, the instructions, and the end, the turn to answer, stay typed.
   `TestParts`, `TestShimTypesLongMessages` (red on the whole paste) and
   `TestShimPastesTheMiddleOfAHugeMessage` hold it. A line that is only an
-  image's path, in words, is no longer read by Claude Code as that file;
+  image's path, in words, is no longer read by Claude Code as that file.
+  As it ends, Claude Code keeps such a middle for its prompt's history, in
+  `<config>/paste-cache/<hash of the text>.txt` with a line of
+  `history.jsonl` naming it, and clears it after 30 days. The helper
+  removes it once Claude Code has ended (`dropPastes`), and only one surely
+  of its run: the folder is the user's own Claude Code's too, and a text the
+  user pasted as well has the same file. It is written since the run began,
+  a piece of what the run pasted, and named by one line of `history.jsonl`,
+  of the run's session, which is read last. When a line can't be parsed, the
+  folder is a link, or the file or `history.jsonl` changed meanwhile, it
+  stays. `history.jsonl` is only read, and only by a run that pasted such a
+  middle (`TestDropPastes`, `TestShimLeavesNoLongPaste`). A helper killed
+  outright and a Claude Code in a WSL distro leave the file;
 - pastes a message's images as files (`userPieces`, `writeImage`): each
   base64 image is written to `image-N.<ext>` (0600) in a
   `claude-images-*` temp folder (`dropLeft` also sweeps legacy
@@ -567,7 +581,14 @@ talks to it as it talks to `-p`: stream-json in and out. The helper:
   show or a `[Pasted text #N` with N past the paste before (`shown`):
   images and pasted text are numbered together, and the prompt drawn
   again shows the earlier ones (`TestShimWaitsForWordsNamingImages`,
-  `TestShimPastesImages`). Both are looked for in what was drawn since
+  `TestShimPastesImages`). Words are looked for as they are seen
+  (`seenForm`): composed (NFC), without what shows as nothing, as Claude
+  Code draws a message and records it (`wholeIn`). Looked for as written,
+  one in Hindi or with accents typed in two waited out ten seconds and
+  could be asked a second time (`TestShimSendsWordsHoweverTheyAreTyped`,
+  `TestWholeInAsRead`). That is for comparing: Claude Code is given the
+  text as written, and two letters that only look alike stay two (never
+  NFKC). Both are looked for in what was drawn since
   the paste and at the end of the prompt as the screen shows it, the rows
   between its last two rules (`prompt`, `imageTaken`, `textTaken`): a
   prompt grown past a row is drawn again only where it changed, so the
@@ -1853,7 +1874,10 @@ are let go before any conversation's (`trimShelf`).
 `TestClaudeFollowUpOfAOneOffFirstTurnGoesOnFromItsSession` (both modes,
 both protocols: the second run resumes the first run's session, whose file
 begins with the bytes the first run wrote, and is told the new turn alone)
-and `TestClaudeOneOffSessionsKeepConversationsOnTheShelf`.
+and `TestClaudeOneOffSessionsKeepConversationsOnTheShelf`. A session whose
+reply's line isn't written yet as the gateway stops isn't kept for the next
+start (`savedSession.answered`): its run ends then, so the line never comes.
+`TestQuitKeepsNoTitleWithoutItsReply` holds it.
 
 A Codex thread's instructions carry its collaboration mode (a
 `<collaboration_mode>` part of a developer message: Default or Plan).
@@ -2082,8 +2106,10 @@ magpie ends a run (`abort`) by asking Claude Code to end with SIGTERM
 removes `~/.claude/.oauth_refresh.lock` as it exits on SIGTERM (2.1.299
 exits within half a second), and the SIGKILL magpie sent before left the
 lock for the next requests to fail on (#2195). The run counts as ended at
-once; the gateway stopping (`abortAll`) waits for every tree. Covered by
-`TestClaudeAbortAllowsLockCleanup` and `TestTreeStop*`.
+once; the gateway stopping (`abortAll`) waits for every tree, those of the
+runs that count as ended included (`subscriptionBridge.leaving`). Covered by
+`TestClaudeAbortAllowsLockCleanup`, `TestTreeStop*` and
+`TestQuitWaitsForAClaudeCodeLetGoBefore`.
 
 ## A side question after a reply (#1638)
 

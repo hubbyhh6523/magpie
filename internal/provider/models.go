@@ -404,42 +404,6 @@ func (p Provider) liveAll() ([]catalog.Model, bool) {
 	return l.ms, l.ok
 }
 
-// Listed is a provider RefreshLists asked, how many models it listed,
-// and how its list differs from the one before (nil on a first fetch).
-type Listed struct {
-	ID     string
-	Models int
-	Change *ListChange
-}
-
-// refreshEach is how long RefreshLists waits for each provider's list.
-var refreshEach = 8 * time.Second
-
-// RefreshLists asks every provider that is ready, and not switched off,
-// for its model list, each for at most refreshEach, and answers those that
-// answered, in order: the Refresh of every list (the GUI's, `magpie
-// sync`). One switched off is asked nothing and keeps the list it had
-// (ChangQiu on Discord: Off means no request goes to it). It is the
-// user's own refresh, so a plugin that keeps its list is told to ask its
-// vendor again (plugin.UserRefresh).
-func RefreshLists(ctx context.Context) []Listed {
-	ctx = plugin.UserRefresh(ctx)
-	var out []Listed
-	for _, p := range All() {
-		if !p.Ready() || p.Off || p.ListsOff() {
-			continue
-		}
-		before, had := p.ListedIDs()
-		c, cancel := context.WithTimeout(ctx, refreshEach)
-		ms, err := p.Fetch(c)
-		cancel()
-		if err == nil {
-			out = append(out, Listed{p.ID, len(ms), p.ListChangeSince(before, had)})
-		}
-	}
-	return out
-}
-
 // Fetch asks the vendor which models it serves and remembers the answer.
 func (p Provider) Fetch(ctx context.Context) ([]catalog.Model, error) {
 	ms, _, err := p.Refetch(ctx)
@@ -566,6 +530,8 @@ func liveIDs(id string) map[string]bool {
 // not forgotten, and those of its Delisted now has go back among the picks
 // (relistPicks): a list that shrank for a while gives back what it took.
 func dropGonePicks(id string, before, now map[string]bool) ([]string, error) {
+	learnMu.Lock()
+	defer learnMu.Unlock()
 	f, err := read()
 	if err != nil {
 		return nil, err
@@ -1829,6 +1795,8 @@ func (p Provider) servesAtBase(ctx context.Context, base string) bool {
 func (p Provider) setV1(base string) string {
 	base = strings.TrimRight(strings.TrimSpace(base), "/")
 	fixed := base + "/v1"
+	learnMu.Lock()
+	defer learnMu.Unlock()
 	f, err := read()
 	if err != nil {
 		return base
@@ -1854,11 +1822,13 @@ func (p Provider) setV1(base string) string {
 	return base
 }
 
-// fetchPerKey asks with each key in turn, at the endpoint it is made for: a
-// relay that hands out a key per group lists each group's models to its key
-// only. The lists are merged, each model marking the keys that see it. A
-// key that can't be asked now keeps the models it saw last time, and so does
-// a base of its own that can't be asked (#904).
+// fetchPerKey asks with each key, at the endpoint it is made for (askKeys):
+// a relay that hands out a key per group lists each group's models to its
+// key only. The lists are merged in the keys' order, each model marking the
+// keys that see it. A key that can't be asked now keeps the models it saw
+// last time, and so does a base of its own that can't be asked (#904); how
+// many those are is told (CountKeysRead), and with no key's list read the
+// fetch failed.
 func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog.Model, error) {
 	old, _, _ := catalog.Live(p.ID)
 	old = append(old, catalog.LiveDrawers(p.ID)...)
@@ -1902,23 +1872,17 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 	var oldOf map[string][]int // a key's models in old, made when one fails
 	keptOld := map[int]bool{}  // the models of old kept for a key that failed
 	var base string
-	var lastErr error
-	for _, k := range keys {
+	read, round := KeysRead{Keys: len(keys)}, keyRound{}
+	fresh := p.freshKeys(ctx, keys) // FetchNewKeys'
+	own := map[string][]string{}    // their own lists
+	answers := p.askKeys(ctx, keys, old, fresh)
+	for n, k := range keys {
 		id := keyID(k.Key)
-		q := p.WithKey(k)
-		var l fetched
-		var err error
-		if ms, ok := q.planOnly(); ok {
-			// a key at a plan with no list to ask (Volcengine's Agent
-			// Plan beside its pay as you go): the plan's models, unasked
-			l = fetched{models: ms, base: cmp.Or(q.Base(Chat), q.Base(Anthropic))}
-		} else {
-			// through the key's own proxy (AccountProxies), not the
-			// first key's that ctx came with
-			l, err = q.fetchOne(q.Via(ctx))
-		}
-		if err != nil {
-			lastErr = err
+		l := <-answers[n]
+		answers[n] = nil // merged below, and let go
+		if l.err != nil {
+			read.missed(l.err)
+			round.missed(id, l.err)
 			if oldOf == nil {
 				oldOf = map[string][]int{}
 				for j, m := range old {
@@ -1946,6 +1910,9 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 		for _, m := range l.models {
 			add(m, id)
 		}
+		if fresh[id] && p.WithKey(k).listsOwn() {
+			own[id] = l.own()
+		}
 		// the bases this key's fetch asked, listed or not
 		for b := range l.sides {
 			asked[b] = true
@@ -1964,8 +1931,12 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 			}
 		}
 	}
-	if len(out) == 0 {
-		return nil, lastErr
+	round.keep(p.ID, len(keys))
+	if n, ok := ctx.Value(keysReadKey{}).(*KeysRead); ok {
+		*n = read
+	}
+	if read.Unread == len(keys) || len(out) == 0 {
+		return nil, read.Err
 	}
 	// the parts saved beside the list say which bases listed a model kept
 	// for a key that could not be asked at all, so it is as its own base's
@@ -2007,7 +1978,11 @@ func (p Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalog
 			}
 		}
 	}
-	return catalog.Chat(out), catalog.SaveLiveSides(p.ID, base, out, sides)
+	err := catalog.SaveLiveSides(p.ID, base, out, sides)
+	if err == nil {
+		p.giveOwnLists(own)
+	}
+	return catalog.Chat(out), err
 }
 
 // basesOf are the saved parts that listed a model: where a model a failed
@@ -2152,13 +2127,38 @@ func (p Provider) keyLists() (*keyLists, bool) {
 func (p Provider) ServesNone() bool { return p.NoModels && !p.picking() }
 
 // waitsForPicks is a provider whose every pick its list stopped listing
-// (Delisted, none left in Models) less than pickWait ago: none are served
-// until one comes back, not the vendor's whole list as for a provider
-// nothing was picked of. Past pickWait, or set aside with no time kept,
-// the picks are taken as gone for good and the list is served as if none
-// were picked; they still come back with a list that has them.
+// (Delisted, none left in Models) less than its picksWait ago: none are
+// served until one comes back, not the vendor's whole list as for a
+// provider nothing was picked of. Past that, or set aside with no time
+// kept, the picks are taken as gone for good and the list is served as if
+// none were picked; they still come back with a list that has them.
 func (p Provider) waitsForPicks() bool {
-	return !p.picking() && len(p.Delisted) > 0 && !p.DelistedAt.IsZero() && time.Since(p.DelistedAt) < pickWait
+	return !p.picking() && len(p.Delisted) > 0 && !p.DelistedAt.IsZero() && time.Since(p.DelistedAt) < p.picksWait()
+}
+
+// PicksAway are the picks a provider that serves none waits for
+// (waitsForPicks): what its row and its editor say isn't listed now. None
+// while any pick is served.
+func (p Provider) PicksAway() []string {
+	if !p.waitsForPicks() {
+		return nil
+	}
+	return slices.Clone(p.Delisted)
+}
+
+// DropAway gives up the picks p's list stopped listing, at the next Save:
+// the vendor's list, Best in family or Free only was asked for in their
+// place, and is served at once. A Save that says nothing of them keeps them
+// (delistedWith).
+func (p *Provider) DropAway() { p.Delisted, p.DelistedAt = []string{}, time.Time{} }
+
+// picksWait is how long p waits for its picks: pickWait, or relayPickWait
+// for a provider of the user's own.
+func (p Provider) picksWait() time.Duration {
+	if p.ownList() && !p.IsRemoteMagpie() {
+		return relayPickWait
+	}
+	return pickWait
 }
 
 // pickWait is how long a provider whose every pick left its list waits for
@@ -2168,6 +2168,15 @@ func (p Provider) waitsForPicks() bool {
 // none of the provider's models served is as long as the user is left
 // without them.
 const pickWait = time.Hour
+
+// relayPickWait is pickWait for a provider of the user's own, a relay or a
+// vendor by its key. A relay changes what it lists from hour to hour: glm-6.3
+// alone, then a lot of others without it, then it again (33333 on Discord).
+// Its list is read every few hours, so one read without the pick outlasted
+// an hour, and everything the relay listed was given to agents until the
+// next. A user who picked one of its models would rather have none than the
+// others, for a week; after it the model is taken as gone for good.
+const relayPickWait = 7 * 24 * time.Hour
 
 // Exposed lists the models magpie offers to agents for this provider: the
 // user's picks; else the preset's; else everything, when that is few, the
@@ -2602,7 +2611,8 @@ func (p Provider) PicksOf(avail []catalog.Model) []string {
 // toggles) was served the list as it was then, and never Haiku 5.5 when
 // models.dev listed it (wakaka on Discord, after 9b51428e). A model that
 // was listed and left unpicked stays left out, and so do new ones beside
-// picks that left any out. A subscription's picks saved before PickedFrom
+// picks that left any out, listed today or not (leftOut). A subscription's
+// picks saved before PickedFrom
 // was kept are taken to have held every model when they hold every one
 // released up to the newest of them, and a model released after it is the
 // new one. A provider of keys has no such rule: its picks without
@@ -2626,6 +2636,10 @@ func (p Provider) withNewlyListed(picks []string, avail []catalog.Model) []strin
 	picked := make(map[string]bool, len(picks))
 	for _, id := range picks {
 		picked[id] = true
+	}
+	partial := p.leftOut(picked)
+	if partial && !remote {
+		return picks
 	}
 	var isNew func(catalog.Model) bool
 	if p.PickedFrom != nil {
@@ -2655,7 +2669,6 @@ func (p Provider) withNewlyListed(picks []string, avail []catalog.Model) []strin
 		isNew = func(m catalog.Model) bool { return m.Released > newest }
 	}
 	var added, groups []string
-	partial := false
 	for _, m := range avail {
 		if picked[m.ID] {
 			continue
@@ -2678,6 +2691,23 @@ func (p Provider) withNewlyListed(picks []string, avail []catalog.Model) []strin
 	return p.newFirst(added, picks)
 }
 
+// leftOut says the picks left out a model the vendor listed when they were
+// saved, whether it lists that one today or not. Judged by today's list
+// alone, a relay that listed glm-6.3 and none of the others it had then
+// read as one whose every model was picked, and all it listed next came
+// beside the one pick (33333 on Discord). A pick its list dropped since
+// (Delisted) wasn't left out. The one model of a relay that listed one
+// counts as left out of: its editor offers no Select all for a list of one,
+// so its tick is that model, not every one.
+func (p Provider) leftOut(picked map[string]bool) bool {
+	if len(p.PickedFrom) == 1 && p.ownList() && !p.IsRemoteMagpie() {
+		return true
+	}
+	return slices.ContainsFunc(p.PickedFrom, func(id string) bool {
+		return !picked[id] && !slices.Contains(p.Delisted, id)
+	})
+}
+
 // RejectsTemperature reports whether the model is known to refuse
 // temperature and top_p. The answer comes from the catalog — models.dev
 // plus the vendor's own list — so a model released after this binary was
@@ -2689,6 +2719,21 @@ func (p Provider) RejectsTemperature(model string) bool {
 		}
 	}
 	return false
+}
+
+// TemperatureRejects are the models RejectsTemperature says refuse it, for
+// a caller that asks of many: the list is built once, not for each.
+func (p Provider) TemperatureRejects() map[string]bool {
+	out, said := map[string]bool{}, map[string]bool{}
+	for _, m := range p.Available() {
+		if m.Temperature != nil && !said[m.ID] {
+			said[m.ID] = true
+			if !*m.Temperature {
+				out[m.ID] = true
+			}
+		}
+	}
+	return out
 }
 
 // Efforts are the reasoning levels the model takes, when known: its own,

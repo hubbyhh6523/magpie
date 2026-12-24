@@ -1423,10 +1423,14 @@ func maskJSONTexts(body []byte) []string {
 // dispatchRestoreCounted is the Writer's counted Restore on the sidecar: the
 // streamed text is put back with the sidecar's values, and the places the
 // answer put back (and those it could not) are added to put and unresolved.
-func dispatchRestoreCounted(s string, escaped bool, put map[string]int, unresolved *int) string {
+// dispatchRestoreCounted is restore through the sidecar where it can
+// answer: with g set, only the placeholders the request was given may be
+// put back from a lookalike (given), which the sidecar's register does
+// not know, so Go answers.
+func dispatchRestoreCounted(g *given, s string, escaped bool, put map[string]int, unresolved *int) string {
 	m := sidecarModeOf()
-	goImpl := func() string { return restore(s, escaped, put, unresolved) }
-	if m == sidecarOff {
+	goImpl := func() string { return restore(g, s, escaped, put, unresolved) }
+	if m == sidecarOff || g != nil {
 		return goImpl()
 	}
 	raw, err := serveCall("RestoreCounted", s, escaped)
@@ -1454,11 +1458,11 @@ func dispatchRestoreCounted(s string, escaped bool, put map[string]int, unresolv
 		}
 		return r.Out
 	}
-	g := goImpl()
-	if g != r.Out {
+	want := goImpl()
+	if want != r.Out {
 		sidecarMismatches.Add(1)
 	}
-	return g
+	return want
 }
 
 // restoreItem is one text of a streamed event to put back: counted
@@ -1475,16 +1479,16 @@ type restoreItem struct {
 // made a call per string. unresolved is added to only in on mode,
 // from the sidecar's own register: in off and shadow the Writer counts
 // unresolved from Go's values itself (noteUnresolved), as it did.
-func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unresolved *int) ([]string, [][]putBack) {
+func dispatchRestoreCountedBatch(g *given, items []restoreItem, put map[string]int, unresolved *int) ([]string, [][]putBack) {
 	m := sidecarModeOf()
 	goLoop := func() ([]string, [][]putBack) {
 		outs := make([]string, len(items))
 		backs := make([][]putBack, len(items))
 		for i, it := range items {
 			if it.counted {
-				outs[i], backs[i] = restoreNoting(it.s, it.escaped, put, nil, true)
+				outs[i], backs[i] = restoreNoting(g, it.s, it.escaped, put, nil, true)
 			} else {
-				outs[i], backs[i] = restoreNoting(it.s, it.escaped, nil, nil, true)
+				outs[i], backs[i] = restoreNoting(g, it.s, it.escaped, nil, nil, true)
 			}
 		}
 		return outs, backs
@@ -1492,7 +1496,7 @@ func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unreso
 	noBacks := func(outs []string) ([]string, [][]putBack) {
 		return outs, make([][]putBack, len(items))
 	}
-	if m == sidecarOff || len(items) == 0 {
+	if m == sidecarOff || g != nil || len(items) == 0 {
 		return goLoop()
 	}
 	// a sidecar too old for the batch call keeps the per-string calls;
@@ -1503,12 +1507,12 @@ func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unreso
 		sidecarErrors.Add(1)
 		outs, backs := goLoop()
 		if m == sidecarOn {
-			countUnresolvedGo(items, unresolved)
+			countUnresolvedGo(g, items, unresolved)
 		}
 		return outs, backs
 	}
 	if !capable {
-		return noBacks(restorePerString(items, put, unresolved, m))
+		return noBacks(restorePerString(g, items, put, unresolved, m))
 	}
 	wire := make([]any, len(items))
 	for i, it := range items {
@@ -1524,7 +1528,7 @@ func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unreso
 		sidecarErrors.Add(1)
 		outs, backs := goLoop()
 		if m == sidecarOn {
-			countUnresolvedGo(items, unresolved)
+			countUnresolvedGo(g, items, unresolved)
 		}
 		return outs, backs
 	}
@@ -1552,7 +1556,7 @@ func dispatchRestoreCountedBatch(items []restoreItem, put map[string]int, unreso
 
 // countUnresolvedGo adds the counted items' unresolved placeholders
 // from Go's register, where the sidecar could not answer for its own.
-func countUnresolvedGo(items []restoreItem, unresolved *int) {
+func countUnresolvedGo(g *given, items []restoreItem, unresolved *int) {
 	if unresolved == nil {
 		return
 	}
@@ -1560,21 +1564,21 @@ func countUnresolvedGo(items []restoreItem, unresolved *int) {
 	defer mu.RUnlock()
 	for _, it := range items {
 		if it.counted {
-			*unresolved += unresolvedIn(it.s)
+			*unresolved += unresolvedIn(g, it.s)
 		}
 	}
 }
 
 // restorePerString is the Writer's old per-string path, for a sidecar
 // too old for the batch call.
-func restorePerString(items []restoreItem, put map[string]int, unresolved *int, m sidecarMode) []string {
+func restorePerString(g *given, items []restoreItem, put map[string]int, unresolved *int, m sidecarMode) []string {
 	outs := make([]string, len(items))
 	for i, it := range items {
 		if it.counted {
 			if m == sidecarOn {
-				outs[i] = dispatchRestoreCounted(it.s, it.escaped, put, unresolved)
+				outs[i] = dispatchRestoreCounted(g, it.s, it.escaped, put, unresolved)
 			} else {
-				outs[i] = dispatchRestoreCounted(it.s, it.escaped, put, nil)
+				outs[i] = dispatchRestoreCounted(g, it.s, it.escaped, put, nil)
 			}
 		} else {
 			outs[i] = dispatchRestore(it.s, it.escaped, restoreGo)
@@ -1584,10 +1588,10 @@ func restorePerString(items []restoreItem, put map[string]int, unresolved *int, 
 }
 
 // dispatchRestoreJSONCounted is dispatchRestoreCounted for a whole JSON body.
-func dispatchRestoreJSONCounted(body []byte, put map[string]int, unresolved *int) []byte {
+func dispatchRestoreJSONCounted(g *given, body []byte, put map[string]int, unresolved *int) []byte {
 	m := sidecarModeOf()
-	goImpl := func() []byte { return restoreJSON(body, put, unresolved) }
-	if m == sidecarOff {
+	goImpl := func() []byte { return restoreJSON(g, body, put, unresolved) }
+	if m == sidecarOff || g != nil {
 		return goImpl()
 	}
 	raw, out, err := serveCallBody("RestoreJSONCounted", "out", body)
@@ -1614,9 +1618,9 @@ func dispatchRestoreJSONCounted(body []byte, put map[string]int, unresolved *int
 		}
 		return out
 	}
-	g := goImpl()
-	if string(g) != string(out) {
+	want := goImpl()
+	if string(want) != string(out) {
 		sidecarMismatches.Add(1)
 	}
-	return g
+	return want
 }

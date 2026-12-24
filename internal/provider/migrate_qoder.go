@@ -13,7 +13,7 @@ func init() {
 	for _, id := range []string{"qoder", QoderCNID} {
 		movers[id] = &mover{
 			pkg:    "@magpie-community/opencode-qoder-auth",
-			min:    "0.2.110", // 0.2.110: a renewal whose lock fails renews nothing instead of spending the refresh token again (plugins#2156)
+			min:    "0.2.114", // 0.2.114: a schema property named $ref is said in the description to a model that refuses it (plugins#2887)
 			agents: []string{id},
 			out: func() ([]Moving, error) {
 				return nil, nil

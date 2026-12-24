@@ -256,10 +256,11 @@ func ompProfiles(home string) []*Agent {
 // distro's variables that move it aren't read. The omp there isn't the one
 // on Windows' PATH: its version is the one the distro's probe asked it
 // (whqtian on Discord: a WSL omp's max became xhigh while its version wasn't
-// known), and without one its models offer xhigh rather than a max an older
-// omp would refuse.
+// known), else the one ompMarkerFile names there, and without either its
+// models offer xhigh rather than a max an older omp would refuse.
 func ompIn(at place) *Agent {
-	return ompAt(at, at.join(".omp", "agent"), func() ompProviderEntry { return ompProviderAt(at.gw(), at.version) })
+	dir := at.join(".omp", "agent")
+	return ompAt(at, dir, func() ompProviderEntry { return ompProviderAt(at.gw(), at.ompVersion(dir)) })
 }
 
 // ompAt is omp with its agent folder at dir, magpie's entry in its
@@ -278,7 +279,7 @@ func ompAt(at place, dir string, entry func() ompProviderEntry) *Agent {
 	// magpie's entry, on the protocol picked, laid over the one in the
 	// models file at path (ompKept), an api the user typed there kept
 	ompProvider := func(path string) any {
-		return ompKept(path, ompRemoteCompactionKept(path, ompAPIKept(path, ompOn(entry(), ompProtocol(protocol)))))
+		return ompKept(path, ompSamplingKept(path, ompRemoteCompactionKept(path, ompAPIKept(path, ompOn(entry(), ompProtocol(protocol))))))
 	}
 	path := pick("config")
 	// the entries of enabledModels a sync took out (scope_gone.go)
@@ -681,6 +682,11 @@ type ompModel struct {
 	// compaction where the provider compacts natively
 	// (ompRemoteCompaction)
 	RemoteCompaction *ompRemoteCompaction `yaml:"remoteCompaction,omitempty"`
+	// Compat is what omp may send the model: magpie writes
+	// supportsSamplingParams: false on one that takes no temperature, and
+	// keeps the user's own keys (omp_sampling.go). omp lays it over the
+	// provider's compat key by key.
+	Compat map[string]any `yaml:"compat,omitempty"`
 }
 
 // ompCost is a model's cost in omp's models.yml (omp 18.9.1,
@@ -765,8 +771,8 @@ func ompOwnUserAgent(v string) bool {
 
 var ompVersionRe = lazyre.New(`^v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]*)?$`)
 
-// ompVersion is the version of the omp on PATH, "" when not known; a var so
-// tests can fake it.
+// ompVersion is the version of the omp magpie writes for (ompInUse), ""
+// when not known; a var so tests can fake it.
 var ompVersion = func() string { return (&Agent{ID: "omp", Bin: "omp"}).InstalledVersion() }
 
 // ompTakesMax says whether omp at version v takes max in models.yml. One
@@ -800,8 +806,13 @@ func ompProviderAt(gw, version string) ompProviderEntry {
 	takesImageCountBudget := version != "" && !Newer(ompImageCountBudgetSince, version)
 	compacts := ompCompactsNatively(version)
 	ms := []ompModel{}
-	for _, m := range sharedModels("omp") {
+	shared := sharedModels("omp")
+	noTemperature := noTemperatureIn(shared)
+	for _, m := range shared {
 		e := ompModel{ID: m.ID, Name: m.Name, Context: m.Context, MaxTokens: maxTokens(m)}
+		if noTemperature[m.ID] {
+			e.Compat = ompNoSampling()
+		}
 		if compacts != nil && compacts(m.ID) {
 			e.RemoteCompaction = ompRemoteCompactionOn()
 		}
@@ -952,6 +963,8 @@ func ompGeminiMode(id string) string {
 // ProviderConfigSchema). Each stays; the address, API, auth, key and model
 // list are magpie's, an auth or key it no longer writes gone with it, so a
 // loopback's auth: none never sits beside the key a WSL omp needs (#2030).
+// What the user typed in one of those models' compat stays too
+// (ompSamplingKept).
 //
 // A User-Agent header is magpie's while it is one magpie writes
 // (ompOwnUserAgent): the one it writes now takes its place, or none, so an

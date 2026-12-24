@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"slices"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/charmbracelet/lipgloss"
@@ -645,6 +644,9 @@ func run(args []string) error {
 	// a Claude Code or Claude Desktop whose user turned its tool search
 	// off is given the router's tools on demand (#7349)
 	gateway.HubSearchOff = agent.HubSearchOff
+	// and an OpenCode 2, whose code mode searches its MCP tools, every
+	// tool whole (#6200)
+	gateway.HubFindsFrom = agent.HubFindsFrom
 	// what magpie writes into an agent's TOML, YAML or dotenv config says
 	// so in a comment, for whoever reads it once magpie is gone
 	agent.MarkWritten()
@@ -755,14 +757,7 @@ func run(args []string) error {
 		}
 		return agentConfigCmd(args[1:])
 	case "sync":
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := catalog.Sync(ctx); err != nil {
-			return err
-		}
-		fmt.Println(green.Render("✓"), "catalog saved to", catalog.CachePath())
-		refreshLive(ctx)
-		return nil
+		return refreshLive(context.Background())
 	case "save", "use", "rm", "rename", "profiles":
 		return profiles(args)
 	case "import":

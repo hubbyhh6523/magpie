@@ -53,7 +53,7 @@ func (p *play) gives(id string) *turn.Still {
 // A model that works in turns is given no video and no sound, but each
 // picture it asks for, and is at work until it says it is done.
 func TestTurns(t *testing.T) {
-	p := inTurns(t, Config{Voice: true})
+	p := inTurns(t, Config{Display: 1, Voice: true})
 	body := p.last("offer").Body
 	for _, want := range []string{`"stills":{"types":["image/jpeg"]}`, `"model":"claude/some-model"`, "ask them and wait"} {
 		if !strings.Contains(body, want) {
@@ -98,6 +98,30 @@ func TestTurns(t *testing.T) {
 	p.Do(Order{Do: "voice", On: true})
 	if n := p.last("state"); n.Voice || p.box.running() != "screen true mic false tap true" {
 		t.Errorf("listens: %+v, %s", n, p.box.running())
+	}
+}
+
+// A key the model holds stays down from one picture to the next, which say
+// so, and is let go when it is done: nothing else would let it go.
+func TestTurnsHoldAKey(t *testing.T) {
+	p := inTurns(t, Config{})
+	p.Do(Order{Do: "text", Text: "Play"})
+	p.state(Working)
+	p.wants("one")
+	if s := p.gives("one"); len(s.Held) != 0 {
+		t.Errorf("holds %q before it did anything", s.Held)
+	}
+	if got := p.result(p.model(`{"type":"computer.hold","key":"1"}`)[0]); got != "succeeded" {
+		t.Fatalf("told %s", got)
+	}
+	p.wants("two")
+	if s := p.gives("two"); strings.Join(s.Held, " ") != "1" || p.box.held() != 1 {
+		t.Errorf("the next picture says it holds %q; %d down", s.Held, p.box.held())
+	}
+	p.wire.on.Message(turn.Finished("e1", "Won"))
+	p.state(Ready)
+	if n := p.box.held(); n != 0 {
+		t.Errorf("%d keys still down after it was done", n)
 	}
 }
 

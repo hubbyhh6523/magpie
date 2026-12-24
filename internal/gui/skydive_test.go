@@ -1,6 +1,7 @@
 package gui
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -251,17 +253,18 @@ func TestSkydiveOnlyInItsWindow(t *testing.T) {
 	} {
 		s.host.take()
 		for _, req := range [][3]string{{"POST", "/api/skydive/do", `{"do":"text","text":"hi"}`}, {"POST", "/api/skydive/on", `{"on":false}`},
-			{"POST", "/api/skydive/prefs", `{"speed":"fast"}`}, {"POST", "/api/skydive/forget", `{}`}, {"GET", "/api/skydive", ""}} {
+			{"POST", "/api/skydive/prefs", `{"speed":"fast"}`}, {"POST", "/api/skydive/forget", `{}`}, {"POST", "/api/skydive/diagnostics", `{}`}, {"GET", "/api/skydive", ""},
+			{"GET", "/api/skydive/models", ""}, {"GET", "/api/skydive/typed", ""}} {
 			r := skyRequest(req[0], req[1], req[2])
 			if c.change != nil {
 				c.change(r)
 			}
 			w := httptest.NewRecorder()
 			c.srv.ServeHTTP(w, r)
-			if req[0] == "POST" && w.Code != http.StatusBadRequest {
+			if req[1] != "/api/skydive" && w.Code != http.StatusBadRequest {
 				t.Errorf("%s: %s answered %d %s", name, req[1], w.Code, w.Body)
 			}
-			if req[0] == "GET" && strings.TrimSpace(w.Body.String()) != `{"available":false,"on":false,"shown":false,"shortcut":""}` {
+			if req[1] == "/api/skydive" && strings.TrimSpace(w.Body.String()) != `{"available":false,"on":false,"shown":false,"shortcut":""}` {
 				t.Errorf("%s: told %s", name, w.Body)
 			}
 		}
@@ -358,6 +361,28 @@ func TestSkydiveSpoken(t *testing.T) {
 
 // The usual shortcut steps aside for the system's own; one another app has is
 // refused with the one before still bound, and never saved.
+// The window lets the pointer through as the engine asks.
+func TestSkydiveThrough(t *testing.T) {
+	told, was := make(chan bool, 2), skydiveThrough
+	t.Cleanup(func() { skydiveThrough = was })
+	skydiveThrough = func(on bool) { told <- on }
+	s := newSky(t)
+	if err := s.desk.session().Do(skydive.Order{Do: "start", Config: &skydive.Config{}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{true, false} {
+		s.eng.note(skydive.Note{Note: "through", On: on})
+		select {
+		case got := <-told:
+			if got != on {
+				t.Errorf("told %v, not %v", got, on)
+			}
+		case <-time.After(20 * time.Second):
+			t.Fatal("the window wasn't told")
+		}
+	}
+}
+
 func TestSkydiveShortcut(t *testing.T) {
 	s := newSky(t)
 	held := skydiveKeyHeld
@@ -600,6 +625,126 @@ func TestSkydiveWaits(t *testing.T) {
 	}
 }
 
+// The window looks as Settings say, also while it is up: its read ends when
+// they change, and only when what it draws does.
+func TestSkydiveLooksAsSettingsSay(t *testing.T) {
+	s := newSky(t)
+	was := theSkydive
+	theSkydive = s.desk
+	t.Cleanup(func() { theSkydive = was })
+	h := Handler(nil, nil)
+	set := func(change func(*settings.Settings)) {
+		t.Helper()
+		in := settings.Load()
+		change(&in)
+		b, _ := json.Marshal(in)
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/api/settings", bytes.NewReader(b)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("settings: %d %s", w.Code, w.Body)
+		}
+	}
+	st := s.ok("/api/skydive", "")
+	if st.Look == nil || st.Look.Key != lookKey(settings.Load()) {
+		t.Fatalf("it is told %+v", st.Look)
+	}
+	waits := func() chan skydiveJSON {
+		seen, got := st.View.Seq, make(chan skydiveJSON, 1)
+		go func() {
+			w := httptest.NewRecorder()
+			s.srv.ServeHTTP(w, skyRequest("GET", fmt.Sprintf("/api/skydive?seen=%d", seen), ""))
+			var out skydiveJSON
+			_ = json.Unmarshal(w.Body.Bytes(), &out)
+			got <- out
+		}()
+		return got
+	}
+	for _, c := range []struct {
+		what   string
+		change func(*settings.Settings)
+		ok     func(skydiveLook) bool
+	}{
+		{"the theme", func(s *settings.Settings) { s.Theme = "dark" }, func(l skydiveLook) bool { return l.Theme == "dark" }},
+		{"the accent", func(s *settings.Settings) { s.Accent = "#0d9488" }, func(l skydiveLook) bool { return strings.Contains(l.Key, "#0d9488") }},
+		{"the contrast", func(s *settings.Settings) { s.Contrast = settings.ContrastMore }, func(l skydiveLook) bool { return strings.HasSuffix(l.Key, settings.ContrastMore) }},
+		{"the motion", func(s *settings.Settings) { s.ReduceMotion = true }, func(l skydiveLook) bool { return l.Still }},
+		{"the language", func(s *settings.Settings) { s.Lang = "ja" }, func(l skydiveLook) bool { return l.Lang == "ja" }},
+	} {
+		got := waits()
+		set(c.change)
+		select {
+		case now := <-got:
+			if now.Look == nil || !c.ok(*now.Look) {
+				t.Errorf("%s: it is told %+v", c.what, now.Look)
+			}
+			if now.View.Seq == st.View.Seq {
+				t.Errorf("%s: nothing new is told", c.what)
+			}
+			st = now
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: still waiting", c.what)
+		}
+	}
+	set(func(s *settings.Settings) { s.TextSize = 110 }) // nothing of the window's
+	if now := s.ok("/api/skydive", ""); now.View.Seq != st.View.Seq {
+		t.Error("woken by what it doesn't draw")
+	}
+}
+
+// Its stylesheet is its own, app.css being too long to load for it: the
+// colours are the ones the quick panel is drawn in, under the names the
+// user's accent and contrast are laid over (lookCSS), and on the element.
+func TestSkydiveWindowHasThePanelsColours(t *testing.T) {
+	read := func(name string) string {
+		b, err := os.ReadFile("assets/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	app, own := read("app.css"), read("plugins/skydive/window.css")
+	vars := func(css, sel string) map[string]string {
+		out := map[string]string{}
+		_, rest, ok := strings.Cut(css, "\n"+sel+" {")
+		if !ok {
+			if _, rest, ok = strings.Cut(css, "\n  "+sel+" {"); !ok {
+				t.Fatalf("no %q", sel)
+			}
+		}
+		body, _, _ := strings.Cut(rest, "}")
+		for _, m := range regexp.MustCompile(`(--[\w-]+):\s*([^;]+);`).FindAllStringSubmatch(body, -1) {
+			out[m[1]] = m[2]
+		}
+		return out
+	}
+	for _, sel := range []string{":root", `:root[data-theme="dark"]`, `:root:not([data-theme="light"])`,
+		`:root[data-theme="light"] body.panel`, `:root[data-theme="dark"] body.panel`,
+		`:root:not([data-theme="light"]) body.panel`, `:root:not([data-theme="dark"]) body.panel`} {
+		theirs, ours := vars(app, sel), vars(own, sel)
+		if len(ours) < 5 {
+			t.Errorf("%s sets only %v", sel, ours)
+		}
+		for k, v := range ours {
+			if theirs[k] != v {
+				t.Errorf("%s: %s is %s, and app.css's %s", sel, k, v, theirs[k])
+			}
+		}
+	}
+	if !strings.Contains(read("plugins/skydive/window.html"), `<body class="panel">`) {
+		t.Error("lookCSS tints the panel's grounds on body.panel")
+	}
+	// a colour that is none of these stays as it is whatever the user picks
+	rules := regexp.MustCompile(`(?m)^\s*(@media[^{]*\{\s*)?:root[^{]*\{[^}]*\}`).ReplaceAllString(own, "")
+	if m := regexp.MustCompile(`#[0-9a-f]{3,8}\b|rgba?\(`).FindString(rules); m != "" {
+		t.Errorf("a rule draws in %s and not in one of the theme's", m)
+	}
+	for _, m := range regexp.MustCompile(`var\((--[\w-]+)\)`).FindAllStringSubmatch(own, -1) {
+		if !strings.Contains(own, m[1]+":") {
+			t.Errorf("%s is set nowhere", m[1])
+		}
+	}
+}
+
 // A session left alone ends, sooner out of sight; one at work, or being
 // reviewed, takes as long as it takes.
 func TestSkydiveIdle(t *testing.T) {
@@ -773,5 +918,60 @@ func TestSkydiveNothingAhead(t *testing.T) {
 	time.Sleep(20 * time.Millisecond)
 	if s.eng.runs != 0 {
 		t.Errorf("told %s", s.eng.done())
+	}
+}
+
+// Whether the next session knows what was said in this one is as the user
+// set it when it is asked.
+func TestSkydiveSessionForgets(t *testing.T) {
+	s := newSky(t)
+	c := s.desk.session()
+	for _, off := range []bool{false, true, false} {
+		st := settings.Load()
+		st.SkydivePrefs.NoMemory = off
+		if err := settings.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.Forgets(); got != off {
+			t.Errorf("with nothing kept set to %v it forgets: %v", off, got)
+		}
+	}
+}
+
+// What was typed is brought back, the newest first, but not once it is
+// forgotten or while nothing is remembered.
+func TestSkydiveTypedBefore(t *testing.T) {
+	s := newSky(t)
+	typed := func() string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.srv.ServeHTTP(w, skyRequest("GET", "/api/skydive/typed", ""))
+		return strings.TrimSpace(w.Body.String())
+	}
+	say := func(text string) {
+		t.Helper()
+		s.ok("/api/skydive/do", `{"do":"text","text":"`+text+`"}`)
+	}
+	s.ok("/api/skydive/on", `{"on":true}`)
+	if got := typed(); got != `{"typed":[]}` {
+		t.Errorf("before anything was: %s", got)
+	}
+	say(" Open Notes ")
+	say("write a line")
+	if got := typed(); got != `{"typed":["write a line","Open Notes"]}` {
+		t.Errorf("got %s", got)
+	}
+	s.ok("/api/skydive/prefs", `{"noMemory":true}`)
+	say("a secret")
+	if got := typed(); got != `{"typed":[]}` {
+		t.Errorf("with nothing remembered: %s", got)
+	}
+	s.ok("/api/skydive/prefs", `{"noMemory":false}`)
+	if got := typed(); got != `{"typed":["write a line","Open Notes"]}` {
+		t.Errorf("on again: %s", got)
+	}
+	s.ok("/api/skydive/forget", "{}")
+	if got := typed(); got != `{"typed":[]}` {
+		t.Errorf("forgotten: %s", got)
 	}
 }

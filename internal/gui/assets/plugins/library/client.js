@@ -130,6 +130,10 @@ magpie.plugin("library", (ctx) => {
     trash: "M3.5 4.5h9 M6.5 4.5V3h3v1.5 M4.5 4.5l.6 8.5h5.8l.6-8.5",
     search: "M7 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z M10 10l3 3",
     out: "M9.5 3.5h3v3 M12.5 3.5 7.5 8.5 M11 9.5v3H3.5V5h3",
+    // a skill going over the skill router, not through it; kept out, the
+    // router's ring has its dot. Never out's box and arrow: that opens a page
+    past: "M2.5 7.9a5.6 5.6 0 0 1 10.6-1.6 M13.5 3v3.6H9.9 M8 9.1a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z",
+    pasts: "M2.5 7.9a5.6 5.6 0 0 1 10.6-1.6 M13.5 3v3.6H9.9 M8 9.1a2.2 2.2 0 1 0 0 4.4 2.2 2.2 0 0 0 0-4.4z M8 10.58a.72.72 0 1 0 0 1.44.72.72 0 0 0 0-1.44z",
     key: "M10 2.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 0 0 0-6.4z M7.8 8.2 3 13 M4.5 11.5 6 13",
     person: "M8 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z M3.5 13.5c.6-2.4 2.3-3.6 4.5-3.6s3.9 1.2 4.5 3.6",
     back: "m9.5 4.5-3 3.5 3 3.5",
@@ -4882,7 +4886,7 @@ magpie.plugin("library", (ctx) => {
   // filled]; a drawn part (.dr) is 1 long, as the sidebar's.
   const PART_IC = {
     router: ["0 0 20 20", 1.8, [["", "M3 10h5l4-5h5"], ["", "M8 10l4 5h5"], ["r-hd", "M14.5 3l2.5 2-2.5 2"], ["r-hd r-h2", "M14.5 13l2.5 2-2.5 2"], ["r-dot", "M1.3 10a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0z", 0, "f"], ["r-dot r-d2", "M1.3 10a1.7 1.7 0 1 0 3.4 0 1.7 1.7 0 1 0-3.4 0z", 0, "f"]]],
-    library: ["0 0 20 20", 1.8, [["", "M5 3.5h9v13H5a1.5 1.5 0 0 1 0-3h9"], ["l-pg", "M5 3.5h9v10H5", 0], ["l-pg l-pg2", "M5 3.5h9v10H5", 0]]],
+    library: ["0 0 20 20", 1.8, [["", "M15.5 13.2H6.3a1.8 1.8 0 0 0 0 3.6h9.2V3.2H6.3A1.8 1.8 0 0 0 4.5 5v10"], ["l-pg", "M4.5 5a1.8 1.8 0 0 1 1.8-1.8h9.2v10H6.3A1.8 1.8 0 0 0 4.5 15", 0], ["l-pg l-pg2", "M4.5 5a1.8 1.8 0 0 1 1.8-1.8h9.2v10H6.3A1.8 1.8 0 0 0 4.5 15", 0]]],
     found: ["0 0 16 16", 1.4, [["ag-lid", "M4 4h8v5.5H4z"], ["ag-kb", "M2.5 11.75h11"], ["ag-ln dr", "M6.25 6.75h3.5", 0]]],
     discover: ["0 0 16 16", 1.4, [["", "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11z"], ["ds-n", "M10.2 5.8 9 9 5.8 10.2 7 7z"]]],
   };
@@ -6131,6 +6135,20 @@ magpie.plugin("library", (ctx) => {
     const n = el("div", "sub lib-subnote", note);
     n.title = said ? note + "\n\n" + said : note;
     return n;
+  }
+
+  // The installed skills' descriptions in the app's language (abouts.js,
+  // GoldenLoaf12h on X). askAbouts asks for these skills' behind the page,
+  // came: told when some came; aboutSub is a skill's line showing its
+  // description, or its note (noteSub), with the original, and what
+  // translated it, in the tooltip
+  const askAbouts = (skills, came) => skillAbouts(skills.filter((s) => !s.missing).map((s) => s.description), came);
+  function aboutSub(sub, s) {
+    const about = s.description || "";
+    return skillAboutPut(sub, about, (p, tr) => {
+      if (!s.note) p.textContent = tr || about;
+      p.title = [s.note, tr, about, tr && translateSaid()].filter(Boolean).join("\n\n");
+    });
   }
 
   function serverRow(s, all) {
@@ -10233,7 +10251,11 @@ magpie.plugin("library", (ctx) => {
       const scanHint = el("div", "lib-scanlisthint-wrap");
       scanHint.hidden = true;
       const checkNames = lib.skills.filter((s) => !s.missing).map((s) => s.name);
-      body.append(rh, ...bundleBar("skills"), scanHint);
+      // their descriptions in the app's language, asked about over the
+      // list once; a filter finds a skill by either. The check's reminder
+      // stays next to the list, whose place it keeps
+      body.append(rh, ...bundleBar("skills"), skillAskLine(), scanHint);
+      askAbouts(skillGroups().flatMap((g) => g.skills), () => { if (skillQuery.trim() && box.isConnected) drawSkills(box, all); });
       if (checkNames.length) withCheck((c) => c.listHint(lib, scanHint, checkNames));
       drawSkills(box, all);
       body.append(box);
@@ -10658,7 +10680,7 @@ magpie.plugin("library", (ctx) => {
     const b = bundleOnly.skills, a = skillAgent, r = skillRoute;
     return q || b || a || r ? g.skills.filter((s) => {
       const full = a || r ? skillNamed(s.name) || s : s;
-      return (!b || s.bundle === b) && (!a || hasSkill(full, a)) && (!r || skillRouteMatch(full)) && (!q || g.text.get(s).includes(q));
+      return (!b || s.bundle === b) && (!a || hasSkill(full, a)) && (!r || skillRouteMatch(full)) && (!q || g.text.get(s).includes(q) || skillAboutOf(s.description).toLowerCase().includes(q));
     }) : g.skills;
   };
   const groupFolded = (g, q) => (q ? unfiltered.has(g.key) : folds[g.key] ?? lib.skills.length > MANY);
@@ -11639,6 +11661,7 @@ magpie.plugin("library", (ctx) => {
         : t("Give a project's agents some of these skills as the project's own: magpie links them into its .claude/skills and .agents/skills and keeps them out of git.")));
       return;
     }
+    if (kind === "skills") askAbouts(lib.skills);
     for (const p of lib.projects) body.append(projectCard(p, kind));
   }
 
@@ -11946,9 +11969,9 @@ magpie.plugin("library", (ctx) => {
     if (problem) n.append(tag(t("Not placed"), "warn", problem));
     else if (skillProblem(s)) n.append(frontmatterTag(s));
     w.append(n);
-    const sub = el("div", "sub", problem || skillProblem(s) || s.description || "");
-    sub.title = problem || skillProblem(s) || s.description || "";
-    w.append(sub);
+    const sub = el("div", "sub", problem || skillProblem(s));
+    sub.title = sub.textContent;
+    w.append(sub.textContent ? sub : aboutSub(sub, s));
     return w;
   }
 
@@ -13903,9 +13926,9 @@ magpie.plugin("library", (ctx) => {
     if (hereLine) who.append(hereLine);
     const callsLine = skillCallsLine(s);
     if (callsLine) who.append(callsLine);
-    const sub = el("div", "sub", s.missing ? t("Its folder is gone from the library") : s.description || "");
+    const sub = el("div", "sub", s.missing ? t("Its folder is gone from the library") : "");
     sub.title = s.description || "";
-    who.append(s.missing ? sub : noteSub(s.note, sub, s.description || ""));
+    who.append(s.missing ? sub : aboutSub(noteSub(s.note, sub), s));
     // where it came from is in its sheet, and in the row's tooltip: a
     // third line on every row, a path or a link mostly naming the group
     // or part it sits under, made the list hard to read (YujunT46308 on X)
@@ -13943,7 +13966,7 @@ magpie.plugin("library", (ctx) => {
       const direct = s.router === "direct";
       const r = button("", "lib-icon lib-routedirect" + (direct ? " on" : ""), () => change("skills/router-direct", { name: s.name, on: !direct },
         direct ? t("{name} is listed in the skill router", { name: s.name }) : t("{name} is given to each agent as its own skill", { name: s.name })));
-      r.append(svg(GLYPH.out, 13, 1.5));
+      r.append(svg(direct ? GLYPH.pasts : GLYPH.past, 13, 1.5));
       r.title = direct ? t("List it in the skill router") : t("Keep it out of the skill router: each agent is given it as its own skill, to type it as /{name}", { name: s.name });
       r.setAttribute("aria-pressed", direct ? "true" : "false");
       acts.append(r);
@@ -14315,7 +14338,9 @@ magpie.plugin("library", (ctx) => {
       ta = null;
       pick.hidden = !(cur.files?.length > 1);
       pick.replaceChildren(el("span", "", cur.file), svg(CHEV, 10, 1.7));
-      body.replaceChildren(rendered(cur));
+      const view = rendered(cur);
+      body.replaceChildren(view);
+      if (cur.about) aboutBeside(view, cur.about);
       drawCalls();
       const where = el("span", "note");
       where.append(pathLink(cur.path));
@@ -14351,6 +14376,25 @@ magpie.plugin("library", (ctx) => {
     read(file);
     withCheck((c) => c.viewSection(s.name, check, { open: (f) => swap(f), remove: () => confirmRemoveSkill(s) }));
   }
+  // SKILL.md's description translated as the list has it (abouts.js),
+  // with the file's own words a click away. The file stays as it is: Edit
+  // shows it as written
+  function aboutBeside(view, about) {
+    const dd = [...view.querySelectorAll(".lib-fm dt")].find((x) => x.textContent === "description")?.nextElementSibling;
+    if (!dd) return;
+    const own = dd.textContent;
+    let asWritten = false;
+    const draw = (p, tr) => {
+      p.title = tr && !asWritten ? translateSaid() : "";
+      if (!tr) return p.replaceChildren(own);
+      const b = el("button", "link", asWritten ? t("Show translation") : t("Show original"));
+      b.type = "button";
+      b.onclick = () => { asWritten = !asWritten; draw(p, tr); p.querySelector("button").focus({ preventScroll: true }); };
+      p.replaceChildren(asWritten ? own : tr, " ", b);
+    };
+    skillAboutPut(dd, about, draw);
+  }
+
   // a skill's file as it reads: Markdown drawn, front matter as rows
   // (name, description), anything else as its text
   function rendered(f) {

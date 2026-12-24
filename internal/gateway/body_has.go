@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/binary"
 	"math/bits"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"unsafe"
@@ -27,6 +26,9 @@ func bodyIndex(b []byte, sep string) int {
 	}
 	if len(b) < 1024 {
 		return indexSmall(b, sep)
+	}
+	if s, whole := seenOf(b); s != nil {
+		return s.index(b, sep, whole)
 	}
 	n := needleIn(b, sep)
 	return n.index(b)
@@ -214,46 +216,25 @@ func (n *needle) indexPair(b []byte) int {
 	return -1
 }
 
-// heldIndex is bodyIndex, looked for once in a body being served
-// (holdBody), which is not written while held: a request's "tools" was
-// looked for nine times by the steps that read them, each time through
-// the whole conversation, which comes before them.
-func heldIndex(b []byte, sep string) int {
-	l := heldBodies.list.Load()
-	if l == nil || len(b) < validMemoMin {
-		return bodyIndex(b, sep)
-	}
-	key := unsafe.SliceData(b)
-	held := func(h []byte) bool { return unsafe.SliceData(h) == key && len(h) == len(b) }
-	if !slices.ContainsFunc(*l, held) {
-		return bodyIndex(b, sep)
-	}
-	heldBodies.Lock()
-	at, ok := heldBodies.at[key][sep]
-	heldBodies.Unlock()
-	if ok {
-		return at
-	}
-	at = bodyIndex(b, sep)
-	heldBodies.Lock()
-	defer heldBodies.Unlock()
-	// only while b is held: one released may be freed, and its memory
-	// given to another body that would read as this one (factsOf)
-	if l := heldBodies.list.Load(); l != nil && slices.ContainsFunc(*l, held) {
-		if heldBodies.at == nil {
-			heldBodies.at = map[*byte]map[string]int{}
-		}
-		if heldBodies.at[key] == nil {
-			heldBodies.at[key] = map[string]int{}
-		}
-		heldBodies.at[key][sep] = at
-	}
-	return at
-}
-
 // bodyCount is bytes.Count(b, sep), counted no further than most.
 func bodyCount(b []byte, sep string, most int) int {
 	n := needleIn(b, sep)
+	if s, _ := seenOf(b); s != nil {
+		if s.words.lack(sep) {
+			return 0
+		}
+		if at, past := s.pastIn(b); past != nil && past.index(b[at:at+past.n], n) < 0 {
+			over := len(sep) - 1
+			head, rest := b[:min(len(b), at+over)], b[max(0, at+past.n-over):]
+			c := n.count(head, most)
+			return c + n.count(rest, most-c)
+		}
+	}
+	return n.count(b, most)
+}
+
+// count is how many times b holds the needle, counted no further than most.
+func (n *needle) count(b []byte, most int) int {
 	for i, c := 0, 0; ; c++ {
 		if c == most {
 			return c
@@ -262,7 +243,7 @@ func bodyCount(b []byte, sep string, most int) int {
 		if p < 0 {
 			return c
 		}
-		i += p + len(sep)
+		i += p + len(n.sep)
 	}
 }
 
@@ -407,23 +388,44 @@ func bytesStr(b []byte) string { return unsafe.String(unsafe.SliceData(b), len(b
 // of a body, ~4% of a 2 MB request's CPU (BenchmarkLargeRequest);
 // bodyHasValue finds the key as bodyHas does and looks only after it.
 func bodyHasValue(b []byte, key string, vals ...string) bool {
-	find := needleIn(b, key) // once: it looks again past each key found
-	for i := 0; i < len(b); {
-		n := find.index(b[i:])
-		if n < 0 {
+	if s, _ := seenOf(b); s != nil {
+		if s.words.lack(key) {
 			return false
+		}
+		var room [8]string
+		if vals = s.words.valuesLeft(vals, room[:]); len(vals) == 0 {
+			return false
+		}
+		if at, past := s.pastIn(b); past != nil {
+			end := at + past.n
+			return past.hasValue(b[at:end], key, vals) || valueIn(b, 0, at, key, vals) >= 0 ||
+				valueIn(b, end, len(b), key, vals) >= 0
+		}
+	}
+	return valueIn(b, 0, len(b), key, vals) >= 0
+}
+
+// valueIn is where in b, of the places from from up to to, key is first
+// with one of vals after it (bodyHasValue), or -1.
+func valueIn(b []byte, from, to int, key string, vals []string) int {
+	find := needleIn(b, key) // once: it looks again past each key found
+	most := min(len(b), to+len(key)-1)
+	for i := from; i < most; {
+		n := find.index(b[i:most])
+		if n < 0 {
+			return -1
 		}
 		if j := skipRESpace(b, i+n+len(key)); j < len(b) && b[j] == ':' {
 			j = skipRESpace(b, j+1)
 			for _, v := range vals {
 				if len(b)-j >= len(v) && string(b[j:j+len(v)]) == v {
-					return true
+					return i + n
 				}
 			}
 		}
 		i += n + 1
 	}
-	return false
+	return -1
 }
 
 // skipRESpace is the index of b's first byte from i on that regexp's \s
@@ -450,6 +452,31 @@ func skipRESpace(b []byte, i int) int {
 // make" check walk the whole conversation, several times a request.
 // It errs toward yes: an escaped backslash before u00 counts too.
 func mayEscapeASCII(b []byte) bool {
+	s, whole := seenOf(b)
+	if s == nil {
+		return escapesASCII(b)
+	}
+	s.Lock()
+	known := s.escape
+	s.Unlock()
+	if known < 0 || known > 0 && whole {
+		return known > 0
+	}
+	may := s.escapes(b)
+	if whole {
+		s.Lock()
+		defer s.Unlock()
+		s.escape = -1
+		if may {
+			s.escape = 1
+		}
+	}
+	return may
+}
+
+// escapesASCII is mayEscapeASCII, looked for in b.
+
+func escapesASCII(b []byte) bool {
 	lead := needleIn(b, asciiEscapeLead)
 	for i := 0; ; {
 		j := lead.index(b[i:])

@@ -26,7 +26,7 @@ import (
 // tools. A request with no message tools, or one that doesn't parse, is
 // as it came.
 func liftMessageTools(body []byte) []byte {
-	first := heldIndex(body, `"tools"`)
+	first := bodyIndex(body, `"tools"`)
 	if first < 0 {
 		return body
 	}
@@ -49,7 +49,7 @@ func liftMessageTools(body []byte) []byte {
 		Messages []json.RawMessage `json:"messages"`
 		Tools    []json.RawMessage `json:"tools"`
 	}
-	if json.Unmarshal(body, &v) != nil {
+	if decodeJSONView(body, &v) != nil {
 		return body
 	}
 	have := map[string]bool{}
@@ -79,7 +79,7 @@ func liftMessageTools(body []byte) []byte {
 			continue
 		}
 		var mm map[string]json.RawMessage
-		if json.Unmarshal(raw, &mm) != nil {
+		if decodePart(raw, &mm, shareRaw) != nil {
 			msgs = append(msgs, raw)
 			continue
 		}

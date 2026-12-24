@@ -105,6 +105,10 @@ beside them, then `ended`.
   up to 16 (`atOnce`): the server confirms each event with a failure in it and
   refuses those past about 35 not yet confirmed, which were lost when a stop
   gave up 59 commands at once (`TestManyResults`).
+- The model sends a move and the click there as two commands, before it has
+  heard of either. When the move wasn't done, what was to be done where the
+  pointer is fails with the same code: it would land wherever the pointer
+  happens to be (`Executor.Run`; `TestClickAfterTheMoveThatFailed`).
 - Every picture of the video says when it was taken, in an SEI message inside
   its H.264 that the bridge passes on unread (`timed`, `stime.go`;
   `TestVideoSaysWhen`, `TestPictureTimeIsSent`). The model's commands name the
@@ -125,7 +129,8 @@ beside them, then `ended`.
     `TestCloserPictureSaysSo`).
   - A display with no more pixels than the video shows is skipped as
     `no_more_detail`. One asked for during another waits its turn, as every
-    command does.
+    command does. One the model decided on before it saw the last still is
+    answered by that one (`TestInspectAskedTwice`).
   - The context names both sizes. ChatGPT gives its model the command only
     from a client that says its version
     ([the offer](gateway-routing.md#a-skydive-sessions-offer)). Another model
@@ -187,9 +192,18 @@ computer.command.results → computer.still.request → …`, till the model cal
   and the newest picture alone (`driver.ask`). So a long task costs no more a
   step than a short one, and no vendor's rule about an earlier turn is broken by
   leaving old pictures out. At most 60 lines are kept (`trim`, `TestLongTask`).
-- **Several actions in one answer** are done in order without a picture between
-  them. One that fails ends the rest, and the model is told which was
-  (`TestNotDone`).
+- **One answer has many actions**: the one tool that acts, `act`, takes a list
+  of them (`unfold`, `TestManyInOne`). They are done in order without a picture
+  between them. One that fails ends the rest, and the model is told which was
+  (`TestNotDone`). There was a tool for each action before, and the model was
+  told it could call several in an answer. gpt-6.2-sol never did, though asked
+  twice as plainly: a click and the text for it were two answers, 3 s each.
+- **A key can be held** (`TestHold`): `hold` leaves keys down through what
+  follows, in the same answer and the next ones, until `release`, and `key` with
+  `seconds` keeps one down that long. Each picture says what is held
+  (`Still.Held`, from `Executor.Down`) and the ask tells the model, since a held
+  key can't be seen. The engine lets everything go when the task ends
+  (`finished`, `TestTurnsHoldAKey`): nothing else would until the next one.
 - **Where a model points** is in the picture's pixels, or in thousandths of its
   sides for those that learned that (`GridOf`: Gemini, Qwen 3 and later, GLM-V),
   each by its maker's own documents (`TestGrid`). A model that is in neither
@@ -263,6 +277,10 @@ that every client has it and any model can.
   told each is kept, or it would never be done.
 - A file that can't be read costs the session its memory and nothing else, and
   isn't written over (`TestSkydiveMemoryUnreadable`, `TestTasks`).
+- What the user typed is kept there too, by the window's app and for the window
+  alone: ↑ brings it back, the newest first (`typed.json`, `AddTyped`;
+  `TestTyped`, `TestSkydiveTypedBefore`). The last 100, of at most 64 KB
+  together, for as long as the rest.
 - ChatGPT can ask for a file it was given earlier
   (`memory.attachment.request`). None is kept, and it is told so.
 
@@ -279,11 +297,43 @@ other is asked, and the window says to choose another.
 
 ## The user comes first
 
+- Text is typed a character an event (`keystrokes`, `TestTypedACharacterAnEvent`):
+  an app that reads its keys one by one, such as Calculator, takes the first
+  character of an event and drops the rest. With an input method on, the
+  plain keyboard is switched to for the typing, and the typing waits 50ms for
+  the app to take it up (`typeText`, `TestTypedOnceTheKeyboardIsTaken`): typed
+  at once, the first characters were lost or came twice.
+- A single character is pressed on the key it is on, with the character set on
+  the event (`Executor.character`, `Desktop.Press`; `TestCharacterIsItsKey`): a
+  text field goes by the character and a game by the key, and one typed as text
+  has the code of A whatever it is. One that no key has is typed. A tab and a
+  new line are their keys, with no text on the event
+  (`TestTabAndNewLineAreKeys`): from v0.1.7410 until the fix of 12-24 a
+  tab asked for as a character ended magpie.
+- A key is held by its name or by its character: ChatGPT's model holds 1 or W
+  as `{"type":"computer.hold","character":"1"}` (`TestHeldCharacter`). Until
+  12-24 that was refused as ambiguous, so it could play nothing that wants a key
+  kept down. Pressing a key that is held is refused, with why
+  (`TestPressedWhileHeld`): the press would end by letting it go.
 - The user's own mouse or keyboard ends the command being done and holds the
   model off for 0.8s (moved, scrolled), 1.2s (clicked) or 1.5s (typed), and
   commands decided on before that are given up (`Input`, `allowed`;
   `TestTakeover`). Input in the Skydive window doesn't count
   (`TestComposerIsNoTakeover`).
+- The Skydive window is over the other apps and left out of the model's
+  picture, so the model would press its buttons unawares, the one that says yes
+  to a review among them. Before the pointer gets to a point, presses or scrolls
+  there, `Engine.reach` asks macOS which window a click there goes to
+  (`Host.Under`, `windowNumberAtPoint`). When it is that window, note `through`
+  has the app let the pointer through it (`ignoresMouseEvents`), and nothing is
+  done until macOS answers with another window; after a second of that the
+  command fails. The window takes the pointer again as soon as the session isn't
+  at work: at the user's own input (which counts as such over the window too
+  while it lets the pointer through), a stop, a review, the end, or when the
+  model's pointer goes elsewhere. The app does so by itself when the engine is
+  gone. A window the user chose to have in the model's picture is refused
+  instead (`TestReachesUnderTheComposer`, `TestClientThrough`,
+  `TestSkydiveThrough`).
 - The model is told why a command wasn't done, as it goes on differently after
   each: `interrupted` for one that was there when the user stepped in
   (`user_input`, `review_cancelled`), `skipped` for one that came after it but
@@ -312,14 +362,73 @@ other is asked, and the window says to choose another.
 - One that waits is ended: 1 minute with the window hidden, 5 with it shown,
   10 while it listens or is paused (`skydiveIdle`). The engine's process stays
   1 minute with no session.
+- ChatGPT ends a session itself 60 seconds after the last picture it was sent:
+  an `error` (`service_unavailable_error`), then `session.closed` with
+  `server_closed`. With the voice listening pictures go on, and so does the
+  session. So it happens to one that is paused, and to one that has nothing to
+  do (`Client.ended`):
+  - A paused one stays paused for the user, who may still go on with it.
+    "Keep going", words typed or the voice begin another session, set as the
+    last one was, which is told to go on (`Client.regain`,
+    `TestClientPausedTooLong`). It knows what was done from what the last one
+    left (Memory). Where nothing is kept it is told the task again, and that it
+    was begun. The voice is muted from the start if it was
+    (`TestClientPausedVoice`).
+  - One at rest ends as one that waited does, with no error shown
+    (`TestClientClosedAtRest`). Any other end is said as a failure.
 
 ## Displays
 
-The model sees one display. Choosing another, or a change of the arrangement,
-takes the picture again (`look`); commands are refused meanwhile, for their
-coordinates are of the old picture (`TestOtherDisplay`, `TestDisplaysChange`,
-`TestStopWhileTheDisplayChanges`). The Skydive window is left out of the
-picture unless the user shows it.
+The model sees one display at a time (`shotOf`, `strip.go`). With "All
+displays", which is what it is unless the user chose one, and more than one
+there, it begins with the main one and goes to another by itself:
+
+- A black strip of 128 pixels at the right of the picture has every display
+  small, in one order, with a red line around the one shown (`thumbs`,
+  `TestThumbs`; drawn by `beside` in `native_darwin.m`, `TestStripDrawn`). The
+  picture is no wider for it: the screen gets the other 1152. The one shown is
+  as new there as in the rest of the picture; each other one is taken once a
+  second, and is grey until it was.
+- The offer lists them in that order, with where each is on the desktop and
+  how large 20 points of text are in its picture (`list`, `TestDisplayList`).
+  A model that is given stills is told what the strip is in a sentence.
+- Every picture of the video names the one shown, the one the pointer is on
+  and the pointer's place, in a second SEI message after the time (`sview`,
+  `TestSview`).
+- A click in the strip, or a move there and a click where the pointer is,
+  shows the model that display (`inStrip`, `turnTo`,
+  `TestAnotherDisplayByItsSmallPicture`). The Mac's own pointer stays where it
+  is, and the result has no `timestamp`, as no input was made. Anything else
+  there is refused, and so is a click between them all and the bottom
+  (`TestSmallPictureCommands`). A move there is forgotten once the user uses
+  the mouse (`TestUserAfterAMoveOntoASmallPicture`).
+- What is for the pointer or draws and was decided on before the change is
+  refused as `stale_context`, one without a point too, as the pointer is
+  somewhere else then (`Engine.allowed`); a key isn't, for it goes where it
+  went before.
+- The closer picture has the strip as well (`TestInspectWithTheStrip`).
+
+A display the user chose is all the model sees: no strip, and nothing says that
+there are others (`TestOnlyTheDisplayChosen`).
+
+Choosing another, or a change of the arrangement, takes the picture again
+(`look`), also of one that is only in the strip (`TestAnotherOfThemMoves`);
+commands are refused meanwhile, for their coordinates are of the old picture
+(`TestOtherDisplay`, `TestDisplaysChange`, `TestStopWhileTheDisplayChanges`).
+The Skydive window is left out of the picture, and of the small ones, unless
+the user shows it.
+
+## The window looks as magpie does
+
+It is made once and kept, so it can't go by what it was loaded with. Every
+answer to its read says how magpie looks now (`skydiveJSON.Look`: theme, the
+key of the accent's and contrast's stylesheet, reduced motion, language, font),
+and a change in Settings ends the wait of that read (`skydiveDesk.looked`,
+`TestSkydiveLooksAsSettingsSay`). `dress` in `window.js` puts it on.
+
+- The stylesheet is `lookCSS`, as every window's. It knows the panel's colours
+  by app.css's names, so `window.css` uses those and no others, with the values
+  of the quick panel (`TestSkydiveWindowHasThePanelsColours`).
 
 ## An engine that ends or hangs
 
@@ -332,6 +441,44 @@ picture unless the user shows it.
   new engine gets the one order `letgo`, which lets go of every key and button
   that is down (`TestClientEngineCrashes`). macOS doesn't say who holds a key,
   so one the user holds just then comes up too.
+
+## Diagnostics
+
+The page's Advanced has Diagnostic file, whose Save writes a text file to the
+user's downloads (`internal/gui/skydive_report.go`, readable by them alone)
+for a person to read and send with a report. It has the version and the
+system, how Skydive is set, and what happened when, from two records
+(`internal/skydive/record`):
+
+- the client's (`Client.Record`): what was asked of it (that something was,
+  not what), the session's states and why, each command's kind, how it went
+  and where its time went, and every ten seconds the pictures sent, the
+  packets lost and the events that came, by type. The engine tells its lines
+  as notes `fact`. They don't count as a sign that the engine is well, as its
+  clock sends some;
+- the gateway's (`gateway.SkydiveRecord`): which of how many accounts gave the
+  session and what the others answered, how long it was open, how much went
+  each way and over what, and another model's steps. Where the app uses a
+  gateway in another process, that process has them, and the file lacks them.
+
+A record is in memory, the newest 6000 lines of it, and gone when magpie
+ends. What is never in one:
+
+- a picture, or anything typed, said, heard or written, by the user or by the
+  model, or read on the screen;
+- a point on the screen or a key;
+- the name of an account, a key, a display, an app, a model the user named, a
+  file, this computer or its user;
+- another server's own words. They may name an account or give back what was
+  asked, so of a refusal there is the HTTP code or the event's code
+  (`because`, `skydiveSaid`), and of a code that isn't one, "(not a code)"
+  (`record.Word`).
+
+What broke here is told in this app's words or macOS's, through
+`record.Plain`, which takes out what is quoted, links, addresses, paths, ids,
+secrets and the names of this computer and its user. A new line says what
+happened with a fixed text and numbers. Anything else in it goes through
+`Word` or `Plain`, and `TestRecordGivesNothingAway` is given it.
 
 ## macOS's permissions
 
@@ -352,10 +499,9 @@ either nothing posted or what to let go of (`TestLetGoAsItIsPressed`).
 
 ## Not covered
 
-ChatGPT's task recordings, sound the server sends, and thumbnails
-of the displays (a menu names them). Windows and Linux have no engine. Another
-model has no voice, and works for no client that sends a video alone: nothing
-here decodes one.
+ChatGPT's task recordings, and sound the server sends. Windows and Linux have
+no engine. Another model has no voice, and works for no client that sends a
+video alone: nothing here decodes one.
 
 ## Verify
 
@@ -364,6 +510,7 @@ here decodes one.
   long they took. A step that always takes 1.2s to see means something on the
   screen never keeps still.
 - `skydive-page.test.cjs`, `skydive-window.test.cjs` in `internal/gui/tests`
-- The native half (capture, event tap, key posting) has no test: it needs the
-  grants and a real session. Try it on a Mac that may be typed on, for a model
-  that misses its window types into the one behind.
+- The native half (capture, event tap, key posting) has no test but for how the
+  strip is drawn: it needs the grants and a real session. Try it on a Mac that
+  may be typed on, for a model that misses its window types into the one
+  behind.

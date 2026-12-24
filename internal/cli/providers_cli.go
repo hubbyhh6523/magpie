@@ -617,7 +617,9 @@ func notExposed(p provider.Provider) ([]string, string) {
 		}
 	}
 	why := "not picked"
-	if !p.Picking() && p.BestInFamily {
+	if away := p.PicksAway(); len(away) > 0 {
+		why = "only " + listSome(away, 6) + " picked, not in its list now"
+	} else if !p.Picking() && p.BestInFamily {
 		why = "best in family: an older one of its family"
 		// a family past the first 48 is left out whole (#9871,
 		// provider's bestMany)
@@ -1069,6 +1071,9 @@ func providerCmd(args []string) error {
 			}
 			groupsByModel := routingGroupsByModel(p.ID)
 			p.Models, p.NoModels, p.BestInFamily, p.FreeOnly = picks, none, best, free
+			if len(picks) == 0 {
+				p.DropAway() // all asks for the list, not for the picks it lacks now
+			}
 			p.ByHand = append(p.ByHand, namedPicks(p.ID, picks, rest[1:])...)
 			if err := provider.Save(*p); err != nil {
 				return err
@@ -1082,6 +1087,7 @@ func providerCmd(args []string) error {
 		ctx, cancel := context.WithTimeout(plugin.UserRefresh(context.Background()), 30*time.Second)
 		defer cancel()
 		before, had := p.ListedIDs()
+		ctx, keys := provider.CountKeysRead(ctx)
 		ms, dropped, taken, err := p.RefetchTaking(ctx)
 		if err != nil {
 			// a Remote magpie not connected to: what to check there
@@ -1095,6 +1101,9 @@ func providerCmd(args []string) error {
 			}
 		}
 		fmt.Println(said...)
+		if keys.Unread > 0 {
+			fmt.Println(amber.Render("!"), keysUnread(keys.Unread, keys.Keys, keys.Err))
+		}
 		if len(taken) > 0 {
 			fmt.Println(green.Render("+"), "newly listed, taken by its auto-include rules:", strings.Join(taken, ", "))
 		}
@@ -1640,7 +1649,9 @@ func applyPairs(p *provider.Provider, pairs []string) error {
 		case "catalog":
 			p.Catalog = v
 		case "models":
-			p.Models = splitIDs(v, nil)
+			if p.Models = splitIDs(v, nil); len(p.Models) == 0 {
+				p.DropAway()
+			}
 			p.ByHand = append(p.ByHand, p.Models...) // named here, listed or not
 		case "website":
 			p.Website = v
@@ -2310,12 +2321,30 @@ func ago(t time.Time) string {
 	}
 }
 
-// refreshLive re-fetches the model list of every ready provider not
-// switched off; `magpie sync` calls it after the catalog download. A list
-// that changed says how, as `magpie provider <id> models` does.
-func refreshLive(ctx context.Context) {
+// keysUnread says how many of a provider's keys a fetch of its list didn't
+// read, and why: those keep the models they had (#9997).
+func keysUnread(n, of int, err error) string {
+	return fmt.Sprintf("%d of %d keys not read, which keep the models they had: %s", n, of, termsafe.Text(err.Error()))
+}
+
+// refreshLive is `magpie sync`: models.dev's catalog, then the model list
+// of every ready provider not switched off (provider.RefreshAll). A list
+// that changed says how, as `magpie provider <id> models` does, and one
+// that wasn't read says why; its provider keeps the list it had. A catalog
+// that wasn't read is its error, with the lists asked for all the same.
+func refreshLive(ctx context.Context) error {
+	lists, err := provider.RefreshAll(ctx)
+	if err == nil {
+		fmt.Println(green.Render("✓"), "catalog saved to", catalog.CachePath())
+	}
 	var names []string
-	for _, l := range provider.RefreshLists(ctx) {
+	for _, l := range lists {
+		if l.Unread > 0 {
+			fmt.Fprintf(os.Stderr, "%s %s: %s\n", amber.Render("!"), l.ID, keysUnread(l.Unread, l.Keys, l.Err))
+		} else if l.Err != nil {
+			fmt.Fprintf(os.Stderr, "%s %s: its list wasn't read: %v\n", amber.Render("!"), l.ID, termsafe.Text(l.Err.Error()))
+			continue
+		}
 		n := fmt.Sprint(l.Models)
 		if c := l.Change; c != nil && len(c.Added)+len(c.Removed) > 0 {
 			n += " · " + listChangeNote(c)
@@ -2325,6 +2354,10 @@ func refreshLive(ctx context.Context) {
 	if len(names) > 0 {
 		fmt.Println(green.Render("✓"), "model lists:", strings.Join(names, ", "))
 	}
+	if err != nil {
+		return fmt.Errorf("the models.dev catalog wasn't read: %w", err)
+	}
+	return nil
 }
 
 // keyNote says who the gateway takes any key from: this machine (in a

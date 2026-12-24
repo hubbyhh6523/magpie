@@ -1130,7 +1130,8 @@ func Running() bool {
 	return current != nil && current.alive()
 }
 
-// Warm starts the host if none is up and Bun is here. A plugin's page in
+// Warm starts the host if none is up and Bun is here, or was until a
+// magpie update outgrew it (bunOutgrown). A plugin's page in
 // the window whose plugin has a part for the host too (a local service
 // its page goes to, as Magiczerowxy/magpie-chat's does) is served by the
 // host, which is otherwise started only by a call: at launch, while the
@@ -1140,8 +1141,17 @@ func Running() bool {
 // too, so one started before the gateway moved (hostAddr) is started
 // again with the address the page's service needs.
 func Warm(ctx context.Context) error {
-	if !Running() && !HasBun() {
-		return nil
+	if !Running() {
+		if bunOutgrown() {
+			// all of the download, as long as ctx lets it, not the
+			// bunReadyWait a call gives it: nothing asks again once a
+			// page is open, and its service would stay down
+			if _, err := Bun(ctx); err != nil {
+				return err
+			}
+		} else if !HasBun() {
+			return nil
+		}
 	}
 	_, err := get(ctx)
 	return err

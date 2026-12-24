@@ -1,5 +1,6 @@
 //go:build darwin && cgo && !nogui
 
+#import <Accelerate/Accelerate.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
@@ -206,6 +207,169 @@ static NSData *whole(CVPixelBufferRef px) {
 	return out;
 }
 
+// The strip at the picture's right edge (strip.go) is put there here: the
+// screen itself is taken as wide as the rest.
+
+static CVPixelBufferRef canvas(int w, int h, OSType kind) {
+	NSDictionary *a = @{(__bridge id)kCVPixelBufferIOSurfacePropertiesKey : @{}};
+	CVPixelBufferRef px = NULL;
+	return CVPixelBufferCreate(NULL, w, h, kind, (__bridge CFDictionaryRef)a, &px) == kCVReturnSuccess ? px : NULL;
+}
+
+// A colour in both kinds of picture: BGRA, and Y, Cb, Cr.
+typedef struct {
+	uint8_t bgra[4], y, c[2];
+} sdColour;
+static const sdColour kBlack = {{0, 0, 0, 255}, 16, {128, 128}};
+static const sdColour kGrey = {{56, 56, 56, 255}, 64, {128, 128}};
+static const sdColour kRed = {{48, 59, 255, 255}, 82, {110, 224}};
+
+static BOOL isBGRA(CVPixelBufferRef px) { return CVPixelBufferGetPixelFormatType(px) == kCVPixelFormatType_32BGRA; }
+
+// part is a part of a locked picture, of its plane i. x, y, w and h are even.
+static vImage_Buffer part(CVPixelBufferRef px, int i, int x, int y, int w, int h) {
+	if (isBGRA(px)) {
+		size_t row = CVPixelBufferGetBytesPerRow(px);
+		return (vImage_Buffer){(uint8_t *)CVPixelBufferGetBaseAddress(px) + y * row + x * 4, h, w, row};
+	}
+	size_t row = CVPixelBufferGetBytesPerRowOfPlane(px, i);
+	uint8_t *p = CVPixelBufferGetBaseAddressOfPlane(px, i);
+	if (i == 0) return (vImage_Buffer){p + y * row + x, h, w, row};
+	return (vImage_Buffer){p + y / 2 * row + x, h / 2, w / 2, row};
+}
+
+static void fill(CVPixelBufferRef px, sdColour c, int x, int y, int w, int h) {
+	x = MAX(x, 0); y = MAX(y, 0);
+	w = MIN(w, (int)CVPixelBufferGetWidth(px) - x); h = MIN(h, (int)CVPixelBufferGetHeight(px) - y);
+	if (w <= 0 || h <= 0) return;
+	vImage_Buffer to = part(px, 0, x, y, w, h);
+	if (isBGRA(px)) {
+		vImageBufferFill_ARGB8888(&to, c.bgra, kvImageNoFlags);
+		return;
+	}
+	for (vImagePixelCount r = 0; r < to.height; r++) memset((uint8_t *)to.data + r * to.rowBytes, c.y, to.width);
+	to = part(px, 1, x, y, w, h);
+	for (vImagePixelCount r = 0; r < to.height; r++) {
+		uint8_t *p = (uint8_t *)to.data + r * to.rowBytes;
+		for (vImagePixelCount i = 0; i < to.width; i++) { p[2 * i] = c.c[0]; p[2 * i + 1] = c.c[1]; }
+	}
+}
+
+// put has a part of to be all of from.
+static void put(CVPixelBufferRef from, CVPixelBufferRef to, int x, int y, int w, int h) {
+	int fw = (int)CVPixelBufferGetWidth(from) & ~1, fh = (int)CVPixelBufferGetHeight(from) & ~1;
+	if (CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+	for (int i = 0; i < (isBGRA(to) ? 1 : 2); i++) {
+		vImage_Buffer a = part(from, i, 0, 0, fw, fh), b = part(to, i, x, y, w, h);
+		if (isBGRA(to)) {
+			vImageScale_ARGB8888(&a, &b, NULL, kvImageNoFlags);
+		} else if (i == 0) {
+			vImageScale_Planar8(&a, &b, NULL, kvImageNoFlags);
+		} else {
+			vImageScale_CbCr8(&a, &b, NULL, kvImageNoFlags);
+		}
+	}
+	CVPixelBufferUnlockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+}
+
+// copy has a part of to be from, of the same size.
+static void copy(CVPixelBufferRef from, CVPixelBufferRef to, int w, int h) {
+	if (CVPixelBufferLockBaseAddress(from, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return;
+	for (int i = 0; i < (isBGRA(to) ? 1 : 2); i++) {
+		vImage_Buffer a = part(from, i, 0, 0, w, h), b = part(to, i, 0, 0, w, h);
+		vImageCopyBuffer(&a, &b, isBGRA(to) ? 4 : i + 1, kvImageNoFlags);
+	}
+	CVPixelBufferUnlockBaseAddress(from, kCVPixelBufferLock_ReadOnly);
+}
+
+// beside makes the picture of that shape, NULL when it can't: shown is the
+// screen, and small has the other displays, NULL for one not seen yet.
+static CVPixelBufferRef beside(CVPixelBufferRef shown, sdShape s, CVPixelBufferRef *small) {
+	int w = s.w - s.side;
+	if ((int)CVPixelBufferGetWidth(shown) != w || (int)CVPixelBufferGetHeight(shown) != s.h) return NULL;
+	CVPixelBufferRef out = canvas(s.w, s.h, CVPixelBufferGetPixelFormatType(shown));
+	if (!out) return NULL;
+	CVBufferPropagateAttachments(shown, out);
+	if (CVPixelBufferLockBaseAddress(out, 0) != kCVReturnSuccess) {
+		CVPixelBufferRelease(out);
+		return NULL;
+	}
+	copy(shown, out, w, s.h);
+	fill(out, kBlack, w, 0, s.side, s.h);
+	for (int i = 0; i < s.n; i++) {
+		sdThumb t = s.thumbs[i];
+		if (t.on) fill(out, kRed, t.x - 2, t.y - 2, t.w + 4, t.h + 4);
+		CVPixelBufferRef from = t.on ? shown : small[i];
+		if (from) put(from, out, t.x, t.y, t.w, t.h);
+		else fill(out, kGrey, t.x, t.y, t.w, t.h);
+	}
+	CVPixelBufferUnlockBaseAddress(out, 0);
+	return out;
+}
+
+// readBack is a locked picture in BGRA, pixel by pixel as it is there: the
+// system's own conversion smooths the colour over the thin lines, and on some
+// Macs (a virtual one) more than on others.
+static void readBack(CVPixelBufferRef px, int w, int h, uint8_t *to) {
+	for (int y = 0; y < h; y++) {
+		const uint8_t *l = part(px, 0, 0, y, w, 1).data;
+		if (isBGRA(px)) {
+			memcpy(to, l, 4 * w);
+			to += 4 * w;
+			continue;
+		}
+		const uint8_t *c = part(px, 1, 0, y, w, 2).data;
+		for (int x = 0; x < w; x++, to += 4) {
+			float v = 1.1644f * (l[x] - 16), cb = c[x & ~1] - 128, cr = c[x | 1] - 128; // BT.709
+			float bgr[] = {v + 2.1124f * cb, v - 0.2132f * cb - 0.5329f * cr, v + 1.7927f * cr};
+			for (int i = 0; i < 3; i++) to[i] = (uint8_t)MIN(MAX(bgr[i], 0), 255);
+			to[3] = 255;
+		}
+	}
+}
+
+int sdStripTried(sdShape s, int bgra, uint8_t *to) {
+	static const sdColour green = {{0, 255, 0, 255}, 173, {42, 26}}, blue = {{255, 0, 0, 255}, 32, {240, 118}};
+	OSType kind = bgra ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	CVPixelBufferRef shown = canvas(s.w - s.side, s.h, kind), small[16] = {NULL}, out = NULL;
+	if (shown && CVPixelBufferLockBaseAddress(shown, 0) == kCVReturnSuccess) {
+		fill(shown, green, 0, 0, s.w - s.side, s.h);
+		CVPixelBufferUnlockBaseAddress(shown, 0);
+		CVBufferSetAttachment(shown, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+		for (int i = 0; i < s.n - 1; i++)
+			if ((small[i] = canvas(320, 200, kind)) && CVPixelBufferLockBaseAddress(small[i], 0) == kCVReturnSuccess) {
+				fill(small[i], blue, 0, 0, 320, 200);
+				CVPixelBufferUnlockBaseAddress(small[i], 0);
+			}
+		out = beside(shown, s, small);
+	}
+	// what says how its colours are meant goes along
+	CFTypeRef m = out ? CVBufferCopyAttachment(out, kCVImageBufferYCbCrMatrixKey, NULL) : NULL;
+	int done = m && CFEqual(m, kCVImageBufferYCbCrMatrix_ITU_R_709_2) && CVPixelBufferLockBaseAddress(out, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess;
+	if (m) CFRelease(m);
+	if (done) {
+		readBack(out, s.w, s.h, to);
+		CVPixelBufferUnlockBaseAddress(out, kCVPixelBufferLock_ReadOnly);
+	}
+	for (int i = 0; i < s.n; i++) CVPixelBufferRelease(small[i]);
+	CVPixelBufferRelease(shown);
+	CVPixelBufferRelease(out);
+	return done;
+}
+
+@class SDScreen;
+
+// SDSmall takes another display for the strip, now and then.
+API_AVAILABLE(macos(12.3))
+@interface SDSmall : NSObject <SCStreamOutput, SCStreamDelegate> {
+@public
+	__weak SDScreen *of;
+	int i; // which of the shape's
+	SCDisplay *display;
+	SCStream *stream;
+}
+@end
+
 API_AVAILABLE(macos(12.3))
 @interface SDScreen : NSObject <SCStreamOutput, SCStreamDelegate> {
 @public
@@ -215,10 +379,14 @@ API_AVAILABLE(macos(12.3))
 	SCContentFilter *filter; // what is taken of it now
 	NSSet *hides; // the windows that aren't
 	VTCompressionSessionRef enc;
-	CVPixelBufferRef last;
+	CVPixelBufferRef last; // what is sent
+	sdShape shape;
+	CVPixelBufferRef shown; // of last, what is of the display itself; NULL without a strip
+	CVPixelBufferRef small[16]; // the other displays
+	NSMutableArray<SDSmall *> *smalls;
 	dispatch_source_t still;
 	CMTime sent;
-	int width, height, fps;
+	int fps;
 	_Atomic(int) wantKey;
 	_Atomic(int) fate; // 0 being started, 1 running, 2 given up
 	id<NSObject> awake;
@@ -230,11 +398,13 @@ API_AVAILABLE(macos(12.3))
 
 - (void)dealloc {
 	if (enc) { VTCompressionSessionInvalidate(enc); CFRelease(enc); }
-	if (last) CVPixelBufferRelease(last);
+	CVPixelBufferRelease(last);
+	CVPixelBufferRelease(shown);
+	for (int i = 0; i < 16; i++) CVPixelBufferRelease(small[i]);
 }
 
 - (NSString *)openEncoder:(int)bitrate {
-	OSStatus s = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_H264, NULL, NULL, NULL, encoded, NULL, &enc);
+	OSStatus s = VTCompressionSessionCreate(NULL, shape.w, shape.h, kCMVideoCodecType_H264, NULL, NULL, NULL, encoded, NULL, &enc);
 	if (s != noErr) return [NSString stringWithFormat:@"the video encoder didn't open (%d)", (int)s];
 	VTSessionSetProperty(enc, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
 	VTSessionSetProperty(enc, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
@@ -274,15 +444,39 @@ API_AVAILABLE(macos(12.3))
 	NSArray *att = (__bridge NSArray *)CMSampleBufferGetSampleAttachmentsArray(buf, false);
 	NSNumber *status = [att.firstObject objectForKey:SCStreamFrameInfoStatus];
 	if (status && status.integerValue != SCFrameStatusComplete && status.integerValue != SCFrameStatusStarted) return;
-	CVPixelBufferRetain(px);
-	if (last) CVPixelBufferRelease(last);
-	last = px;
+	if (shape.side) {
+		CVPixelBufferRetain(px);
+		CVPixelBufferRelease(shown);
+		shown = px;
+		if (![self compose]) return;
+	} else {
+		CVPixelBufferRetain(px);
+		CVPixelBufferRelease(last);
+		last = px;
+	}
 	CMTime at = CMSampleBufferGetPresentationTimeStamp(buf);
 	if (!enc && !stopped && CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly) == kCVReturnSuccess) {
 		sdGoFrame(CVPixelBufferGetBaseAddress(px), (int)CVPixelBufferGetBytesPerRow(px), (int)CVPixelBufferGetWidth(px), (int)CVPixelBufferGetHeight(px));
 		CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
 	}
-	[self encode:px at:at];
+	[self encode:last at:at];
+}
+
+- (BOOL)compose {
+	CVPixelBufferRef px = shown ? beside(shown, shape, small) : NULL;
+	if (!px) return NO;
+	CVPixelBufferRelease(last);
+	last = px;
+	return YES;
+}
+
+// seen has another display be as px has it, NULL for not seen any more.
+- (void)seen:(CVPixelBufferRef)px of:(int)i {
+	if (stopped) return;
+	CVPixelBufferRetain(px);
+	CVPixelBufferRelease(small[i]);
+	small[i] = px;
+	[self compose];
 }
 
 - (NSData *)jpeg {
@@ -316,6 +510,17 @@ API_AVAILABLE(macos(12.3))
 
 @end
 
+@implementation SDSmall
+- (void)stream:(SCStream *)s didOutputSampleBuffer:(CMSampleBufferRef)buf ofType:(SCStreamOutputType)type {
+	CVPixelBufferRef px = CMSampleBufferIsValid(buf) ? CMSampleBufferGetImageBuffer(buf) : NULL;
+	if (px && type == SCStreamOutputTypeScreen) [of seen:px of:i];
+}
+- (void)stream:(SCStream *)s didStopWithError:(NSError *)e {
+	SDScreen *o = of;
+	if (o) dispatch_async(o->q, ^{ [o seen:NULL of:self->i]; });
+}
+@end
+
 static id screen; // the SDScreen running, touched under screenLock
 static NSLock *screenLock;
 
@@ -340,14 +545,59 @@ static NSSet *idSet(const uint32_t *ids, int n) {
 	return s;
 }
 
-char *sdCaptureStart(uint32_t display, int w, int h, int fps, int bitrate, const uint32_t *hide, int hidden) {
+API_AVAILABLE(macos(12.3))
+static SCStreamConfiguration *config(int w, int h, int fps, BOOL video) {
+	SCStreamConfiguration *cfg = [SCStreamConfiguration new];
+	cfg.width = w;
+	cfg.height = h;
+	cfg.minimumFrameInterval = CMTimeMake(1, fps);
+	cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+	if (!video) { // small text keeps its colours
+		cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+		cfg.colorSpaceName = kCGColorSpaceSRGB;
+	}
+	cfg.showsCursor = YES;
+	cfg.queueDepth = 5;
+	// the picture fills its size exactly, or every click is off by the bars
+	if (@available(macOS 14.0, *)) cfg.preservesAspectRatio = NO;
+	return cfg;
+}
+
+// takeSmall begins to take the other displays for the strip. One that can't be
+// had stays grey there.
+API_AVAILABLE(macos(12.3))
+static void takeSmall(SDScreen *me, SCShareableContent *c, BOOL video) {
+	for (int i = 0; i < me->shape.n; i++) {
+		sdThumb t = me->shape.thumbs[i];
+		if (t.on) continue;
+		for (SCDisplay *d in c.displays) {
+			if (d.displayID != t.id) continue;
+			SDSmall *s = [SDSmall new];
+			s->of = me;
+			s->i = i;
+			s->display = d;
+			// twice as large, for the picture taken closer
+			s->stream = [[SCStream alloc] initWithFilter:filterFor(c, d, me->hides) configuration:config(2 * t.w, 2 * t.h, 1, video) delegate:s];
+			if (![s->stream addStreamOutput:s type:SCStreamOutputTypeScreen sampleHandlerQueue:me->q error:nil]) continue;
+			[me->smalls addObject:s];
+			[s->stream startCaptureWithCompletionHandler:^(NSError *e) {
+				if (!e) dispatch_async(me->q, ^{
+					if (me->stopped) [s->stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
+				});
+			}];
+		}
+	}
+}
+
+char *sdCaptureStart(uint32_t display, sdShape shape, int fps, int bitrate, const uint32_t *hide, int hidden) {
 	sdCaptureStop();
 	if (@available(macOS 12.3, *)) {
 		NSSet *hides = idSet(hide, hidden);
 		__block NSString *why = nil;
 		dispatch_semaphore_t done = dispatch_semaphore_create(0);
 		SDScreen *me = [SDScreen new];
-		me->width = w; me->height = h; me->fps = fps;
+		me->shape = shape; me->fps = fps;
+		me->smalls = [NSMutableArray array];
 		me->sent = kCMTimeInvalid;
 		atomic_store(&me->wantKey, 1);
 		me->q = dispatch_queue_create("skydive.screen", DISPATCH_QUEUE_SERIAL);
@@ -361,23 +611,11 @@ char *sdCaptureStart(uint32_t display, int w, int h, int fps, int bitrate, const
 				dispatch_semaphore_signal(done);
 				return;
 			}
-			SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-			cfg.width = w;
-			cfg.height = h;
-			cfg.minimumFrameInterval = CMTimeMake(1, fps);
-			cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-			if (bitrate <= 0) { // small text keeps its colours
-				cfg.pixelFormat = kCVPixelFormatType_32BGRA;
-				cfg.colorSpaceName = kCGColorSpaceSRGB;
-			}
-			cfg.showsCursor = YES;
-			cfg.queueDepth = 5;
-			// the picture fills its size exactly, or every click is off by
-			// the bars
-			if (@available(macOS 14.0, *)) cfg.preservesAspectRatio = NO;
 			me->hides = hides;
 			me->filter = filterFor(c, me->display, hides);
-			me->stream = [[SCStream alloc] initWithFilter:me->filter configuration:cfg delegate:me];
+			me->stream = [[SCStream alloc] initWithFilter:me->filter
+			                                 configuration:config(shape.w - shape.side, shape.h, fps, bitrate > 0)
+			                                      delegate:me];
 			NSError *add = nil;
 			if (![me->stream addStreamOutput:me type:SCStreamOutputTypeScreen sampleHandlerQueue:me->q error:&add]) {
 				why = add.localizedDescription ?: @"no screen output";
@@ -391,6 +629,8 @@ char *sdCaptureStart(uint32_t display, int w, int h, int fps, int bitrate, const
 					// given up meanwhile: nobody else would stop it
 					[me->stream stopCaptureWithCompletionHandler:^(NSError *e) {}];
 					return;
+				} else {
+					dispatch_async(me->q, ^{ if (!me->stopped) takeSmall(me, c, bitrate > 0); });
 				}
 				dispatch_semaphore_signal(done);
 			}];
@@ -431,6 +671,7 @@ void sdCaptureStop(void) {
 		dispatch_sync(s->q, ^{
 			s->stopped = YES;
 			if (s->still) dispatch_source_cancel(s->still);
+			for (SDSmall *o in s->smalls) [o->stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)o; }];
 		});
 		if (s->awake) [NSProcessInfo.processInfo endActivity:s->awake];
 		[s->stream stopCaptureWithCompletionHandler:^(NSError *e) { (void)s; }];
@@ -475,7 +716,7 @@ void *sdCaptureStill(int *n, double *at) {
 	return out;
 }
 
-void *sdCaptureInspect(int w, int h, int *n, double *at, char **why) {
+void *sdCaptureInspect(sdShape shape, int *n, double *at, char **why) {
 	NSString *no = @"needs macOS 14 or later";
 	if (@available(macOS 14.0, *)) @autoreleasepool {
 		SDScreen *s = current();
@@ -485,12 +726,7 @@ void *sdCaptureInspect(int w, int h, int *n, double *at, char **why) {
 			*why = say(@"the screen isn't being taken");
 			return NULL;
 		}
-		SCStreamConfiguration *cfg = [SCStreamConfiguration new];
-		cfg.width = w;
-		cfg.height = h;
-		cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-		cfg.showsCursor = YES;
-		cfg.preservesAspectRatio = NO; // as the video's
+		SCStreamConfiguration *cfg = config(shape.w - shape.side, shape.h, 1, YES);
 		cfg.captureResolution = SCCaptureResolutionBest;
 		__block NSData *pic = nil;
 		__block NSString *err = nil;
@@ -503,7 +739,10 @@ void *sdCaptureInspect(int w, int h, int *n, double *at, char **why) {
 				CMTime t = CMSampleBufferGetPresentationTimeStamp(buf);
 				double seen = CMTIME_IS_NUMERIC(t) ? unixAt(t) : 0;
 				when = seen > now - 2 && seen <= now ? seen : now;
-				pic = whole(px);
+				__block CVPixelBufferRef all = NULL;
+				if (shape.side) dispatch_sync(s->q, ^{ all = beside(px, shape, s->small); });
+				if (all || !shape.side) pic = whole(all ?: px);
+				CVPixelBufferRelease(all);
 			}
 			if (!pic.length) err = e.localizedDescription ?: @"the screen gave no picture";
 			dispatch_semaphore_signal(done);
@@ -533,6 +772,7 @@ static void filterAgain(SDScreen *s) {
 		dispatch_async(s->q, ^{
 			SCContentFilter *f = s->filter = filterFor(c, s->display, s->hides);
 			[s->stream updateContentFilter:f completionHandler:^(NSError *e) {}];
+			for (SDSmall *o in s->smalls) [o->stream updateContentFilter:filterFor(c, o->display, s->hides) completionHandler:^(NSError *e) {}];
 		});
 	}];
 }
@@ -803,6 +1043,16 @@ int sdOverWindow(double x, double y, const uint32_t *ids, int n) {
 	return over;
 }
 
+// The window a click at x, y goes to, any app's, or 0. One that lets the
+// mouse through is passed over, and so is what is transparent of one.
+uint32_t sdWindowAt(double x, double y) {
+	@autoreleasepool {
+		CGFloat h = CGDisplayBounds(CGMainDisplayID()).size.height;
+		NSInteger n = [NSWindow windowNumberAtPoint:NSMakePoint(x, h - y) belowWindowWithWindowNumber:0];
+		return n > 0 ? (uint32_t)n : 0;
+	}
+}
+
 #pragma mark pointer and keyboard
 
 static CGEventSourceRef source(void) {
@@ -861,10 +1111,13 @@ void sdScroll(double dx, double dy, uint64_t flags) {
 	post(e);
 }
 
-void sdKey(uint16_t code, int down, uint64_t flags, int modifier) {
+// s, of n, is the character the key gives, whatever the keyboard in use has
+// there; n 0 leaves it to that
+void sdKey(uint16_t code, int down, uint64_t flags, int modifier, const uint16_t *s, int n) {
 	CGEventRef e = CGEventCreateKeyboardEvent(source(), code, down);
 	if (!e) return;
 	if (modifier) CGEventSetType(e, kCGEventFlagsChanged);
+	if (n) CGEventKeyboardSetUnicodeString(e, n, s);
 	CGEventSetFlags(e, flags | (modifier ? 0 : CGEventGetFlags(e) & (kCGEventFlagMaskNumericPad | kCGEventFlagMaskSecondaryFn)));
 	post(e);
 }
@@ -877,7 +1130,7 @@ void sdLetGo(void) {
 	for (int b = 0; b < 3; b++)
 		if (CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, b)) sdMouse(2, x, y, b, 1, 0);
 	for (int k = 0; k < 128; k++)
-		if (k != kVK_CapsLock && CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, k)) sdKey(k, 0, 0, k >= kVK_RightCommand && k <= kVK_Function);
+		if (k != kVK_CapsLock && CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, k)) sdKey(k, 0, 0, k >= kVK_RightCommand && k <= kVK_Function, NULL, 0);
 }
 
 void sdType(const uint16_t *s, int n) {
@@ -942,9 +1195,10 @@ int sdKeyFor(uint32_t ch, int *shift) {
 }
 
 // while text is typed no input method composes with it: the keyboard is
-// the plain one, and the user's own is put back after
-void sdPlainKeyboard(int on) {
+// the plain one, and the user's own is put back after; whether it was switched
+int sdPlainKeyboard(int on) {
 	static TISInputSourceRef was;
+	__block int did = 0;
 	onMain(^{
 		if (on) {
 			if (was) return;
@@ -955,15 +1209,19 @@ void sdPlainKeyboard(int on) {
 				return;
 			}
 			TISInputSourceRef plain = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
-			if (plain && TISSelectInputSource(plain) == noErr) was = now;
-			else CFRelease(now);
+			if (plain && TISSelectInputSource(plain) == noErr) {
+				was = now;
+				did = 1;
+			} else CFRelease(now);
 			if (plain) CFRelease(plain);
 		} else if (was) {
 			TISSelectInputSource(was);
 			CFRelease(was);
 			was = NULL;
+			did = 1;
 		}
 	});
+	return did;
 }
 
 #pragma mark drawings

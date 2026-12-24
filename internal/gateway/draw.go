@@ -911,8 +911,10 @@ func (s *Server) imagesWithDefaultFormat(edit bool, format string) http.HandlerF
 		tries := []provider.Member{{Provider: p, Model: model}}
 		if isGroup {
 			var paused []provider.Paused
-			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock()); len(ms) == 0 && len(paused) > 0 {
-				fail(503, pausedError(d.Model, paused))
+			if ms, paused = provider.PausedOut(g.Live(), ms, ruleAgentOf(r), "", ruleClock(), amountUsed); len(ms) == 0 && len(paused) > 0 {
+				st, msg, back := pausedRefusal(d.Model, paused, withKey(r.Context()), ruleClock())
+				retryAfterOn(w, back)
+				fail(st, msg)
 				return
 			}
 			var keeps map[string]bool
@@ -1490,7 +1492,7 @@ func (s *Server) drawOnAccounts(ctx context.Context, r *http.Request, p provider
 			s.restSuspendedSide(c, code, err.Error())
 		}
 		// another account at the same vendor meets the same moderation
-		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
+		if err == nil || ctx.Err() != nil || i+1 == len(cs) || mediaRefused(code, err) || !accountRefusedDrawing(code) && !keyRefused(code, []byte(err.Error())) && !keyLacksModel(code, err) && !arkAccountOut(c.p, code, []byte(err.Error())) {
 			break
 		}
 	}

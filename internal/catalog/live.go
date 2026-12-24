@@ -1228,7 +1228,7 @@ func fetchPage(ctx context.Context, url, key string, anthropic bool, headers map
 		}
 	}
 	if res.StatusCode != http.StatusOK {
-		return nil, false, "", &ListError{URL: url, Status: res.StatusCode, StatusText: res.Status, Msg: errorMessage(b)}
+		return nil, false, "", listRefused(ctx, url, res, b)
 	}
 	var v struct {
 		Data    []liveModel `json:"data"`
@@ -1924,7 +1924,7 @@ func Decorate(live []Model, known []Model) []Model {
 		}
 		out = append(out, m)
 	}
-	fillNames(out, fallback, false)
+	fillNames(nil, out, fallback, false)
 	return out
 }
 
