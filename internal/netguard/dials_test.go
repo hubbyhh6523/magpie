@@ -37,7 +37,7 @@ var apart = map[string]string{
 	"internal/library/bili_config.go biliAskReload":              "a bili on this computer",
 	"internal/provider/pluginsignin_paste.go openPastedCallback": "127.0.0.1",
 	"internal/skydive/live/live.go loopback":                     "the gateway, on this computer",
-	"internal/redact/sidecar.go startLocked":                      "127.0.0.1, the redact sidecar magpie started",
+	"internal/redact/sidecar.go startLocked":                     "127.0.0.1, the redact sidecar magpie started",
 
 	// packets that go only to who sent one, or to an address asked about
 	"internal/skydive/relay/relay.go listen":   "answers its client",
