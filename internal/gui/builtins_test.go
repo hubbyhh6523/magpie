@@ -124,9 +124,9 @@ func TestBootSaysBuiltinsOff(t *testing.T) {
 	if err := pluginrt.Set("library", true); err != nil {
 		t.Fatal(err)
 	}
-	off := `"featuresOff":["groups","sessions","warmups"]`
+	off := `"featuresOff":["groups","sessions"]`
 	if skydive.Available {
-		off = `"featuresOff":["groups","sessions","skydive","warmups"]`
+		off = `"featuresOff":["groups","sessions","skydive"]`
 	}
 	if b := boot(); !strings.Contains(b, off) {
 		t.Fatalf("Essentials picked: %s", b)
