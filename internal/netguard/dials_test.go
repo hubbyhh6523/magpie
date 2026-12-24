@@ -21,9 +21,7 @@ var apart = map[string]string{
 	// asked by who calls them
 	"internal/netproxy/dial.go dialerDial":                        "only compares the function",
 	"internal/netproxy/bridge.go bridgeConn":                      "its transport dials by DialSOCKS, which asks (TestHeldDials)",
-	"internal/netproxy/lan.go lanDialCap":                         "given a transport Dispatch holds",
-	"internal/netproxy/v4fallback.go v4Fallback":                  "given a transport Dispatch holds",
-	"internal/netproxy/resolve.go resolveTLS":                     "given a transport Dispatch holds",
+	"internal/netproxy/lan.go fallbackDialer":                     "given a transport Dispatch holds",
 	"internal/gateway/image_fetch_guard.go guardDialer":           "dialled by dialPinned, which asks",
 	"internal/gateway/upstream_transport.go plainVendorTransport": "each is given to netproxy.Dispatch",
 
@@ -39,6 +37,7 @@ var apart = map[string]string{
 	"internal/library/bili_config.go biliAskReload":              "a bili on this computer",
 	"internal/provider/pluginsignin_paste.go openPastedCallback": "127.0.0.1",
 	"internal/skydive/live/live.go loopback":                     "the gateway, on this computer",
+	"internal/redact/sidecar.go startLocked":                      "127.0.0.1, the redact sidecar magpie started",
 
 	// packets that go only to who sent one, or to an address asked about
 	"internal/skydive/relay/relay.go listen":   "answers its client",
