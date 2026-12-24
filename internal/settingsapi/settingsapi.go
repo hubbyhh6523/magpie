@@ -39,14 +39,14 @@ var Keys = []string{
 	// network
 	"proxy", "pluginProxy", "updateProxy", "syncProxy", "updateSource",
 	// privacy
-	"redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict",
+	"maskingOff", "redact", "redactPersonal", "redactKinds", "redactWords", "redactWordsAnyCase", "redactWordsWhole", "redactShape", "redactImagesOff", "redactImagesStrict", "redactNewGroups",
 	"hideRequestText", "showRequestText", "noStats", "noUsageStats", "otel", "gatewayKeepDays", "gatewayKeepMB", "skillCheckOff",
 	// warm-ups and check-ins
 	"codexWarmup", "claudeWarmup", "codexWarmAt", "claudeWarmAt", "codexWarmAts", "claudeWarmAts",
 	"workbuddyCheckin", "traeCheckin", "minimaxCheckin", "qoderCheckin", "checkinAt",
 	// models: replies, vision, images, search
 	"replyModel", "conciseOutput", "noLoopGuard", "claudeLeanPrompt", "claudeNoExtraUsage", "claudeRegionHold", "claudeWaysOut", "claudePrintMode", "refusalRetries", "retryAfterCap", "keepHeldAfter", "retryCount", "retryCodes", "passCodes",
-	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft",
+	"vision", "visionEffort", "imageGen", "videoGen", "speechToText", "textToSpeech", "imageTimeout", "imageResolution", "classifyTimeout", "translate", "translateOK", "groupDraft", "groupDraftEffort",
 	// what every routing group does that says nothing of its own, and
 	// where every provider's requests go on to after its own fallbacks
 	"groupSink", "groupFirstToken", "groupPatience", "fallback",
@@ -247,6 +247,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["updateChannel"]; !sent {
 		in.UpdateChannel = cur.UpdateChannel
 	}
+	// nor whether masking is turned off as a whole
+	if _, sent := fields["maskingOff"]; !sent {
+		in.MaskingOff = cur.MaskingOff
+	}
 	// nor whether the masked words match in any case
 	if _, sent := fields["redactWordsAnyCase"]; !sent {
 		in.RedactWordsAnyCase = cur.RedactWordsAnyCase
@@ -274,6 +278,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	if _, sent := fields["redactImagesStrict"]; !sent {
 		in.RedactImagesStrict = cur.RedactImagesStrict
 	}
+	// nor how a routing group made from now on is masked
+	if _, sent := fields["redactNewGroups"]; !sent {
+		in.RedactNewGroups = cur.RedactNewGroups
+	}
 	// nor how long an image is given to be drawn
 	// nor the video model, picked in its own row
 	if _, sent := fields["videoGen"]; !sent {
@@ -299,6 +307,10 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	// row and in Smart create's preview
 	if _, sent := fields["groupDraft"]; !sent {
 		in.GroupDraft = cur.GroupDraft
+	}
+	// nor how hard it thinks, picked beside it
+	if _, sent := fields["groupDraftEffort"]; !sent {
+		in.GroupDraftEffort = cur.GroupDraftEffort
 	}
 	// nor how long a routing group's classifier is given (#2934)
 	if _, sent := fields["classifyTimeout"]; !sent {
@@ -471,6 +483,8 @@ func Merge(body []byte, cur settings.Settings, web bool) (settings.Settings, err
 	in.MTLS = cur.MTLS                           // set on its own (mtls)
 	in.Tunnels = cur.Tunnels                     // set on its own (tunnels)
 	in.LocalKey = cur.LocalKey                   // set on its own (local-key)
+	in.Skydive = cur.Skydive                     // set on its own (skydive)
+	in.SkydivePrefs = cur.SkydivePrefs           // set on its own (skydive/prefs)
 	in.HTTPS = cur.HTTPS                         // set on its own (https)
 	in.FetchPrivate = cur.FetchPrivate           // in settings.json only
 	in.RouterNote = cur.RouterNote               // set on its own (the Library's servers/hub-note)

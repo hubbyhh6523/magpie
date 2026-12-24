@@ -305,7 +305,7 @@ func takeMatching(id string, isNew func(string) bool, stamps stampMode) ([]strin
 	}
 	q := &f.Providers[i]
 	// new ones first, as the vendor's list and withNewlyListed have them
-	q.Models = append(slices.Clone(taken), served...)
+	q.Models = p.newFirst(slices.Clone(taken), served)
 	q.NoModels, q.BestInFamily, q.FreeOnly = false, false, false
 	// picked from the list as it is now: one it lists later and no rule
 	// matches stays out, unless the picks hold every model
@@ -382,6 +382,7 @@ func KeepListsFresh(ctx context.Context) {
 		case <-wait:
 		}
 		refreshDueLists(ctx, time.Now())
+		refreshDueBedrock(ctx, time.Now())
 		wait = beat.Next(listsEvery)
 	}
 }

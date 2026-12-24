@@ -18,8 +18,7 @@ Thanks to [Kimi](https://usemagpie.ai/go/kimi/readme) for supporting magpie and 
 <sub>Sponsors</sub>
 
 <a href="https://usemagpie.ai/go/wandapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-wandapi-dark.svg"><img src="site/public/img/sponsor-wandapi.svg" width="200" height="50" alt="WandAPI"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/aigocode/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-aigocode-readme-dark.png"><img src="site/public/img/sponsor-aigocode-readme.png" width="200" height="50" alt="AIGoCode"></picture></a><br>
-<a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/ccodes/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-ccodes-dark.png"><img src="site/public/img/sponsor-ccodes.png" width="200" height="50" alt="Ccode-AI"></picture></a><br>
-<a href="https://usemagpie.ai/go/packyapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-packyapi-dark.svg"><img src="site/public/img/sponsor-packyapi.svg" width="200" height="50" alt="PackyCode"></picture></a>
+<a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/packyapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-packyapi-dark.svg"><img src="site/public/img/sponsor-packyapi.svg" width="200" height="50" alt="PackyCode"></picture></a>
 
 **[Website](https://usemagpie.ai)** &nbsp;·&nbsp; **[Download](https://usemagpie.ai/#get)** &nbsp;·&nbsp; **[Docs](https://usemagpie.ai/docs/start)** &nbsp;·&nbsp; **[Reference](docs/reference.md)** &nbsp;·&nbsp; **[Plugins](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
 
@@ -180,7 +179,7 @@ A **routing group** is several models an agent picks as one, such as `group/dail
 | :-- | :-- |
 | **`smart`** | Of the subscriptions with quota left, use the one that renews soonest, so less is wasted at the reset |
 | **`order`** | Use the first model until it can't answer, then the next |
-| **`rotate`** | Move to the next member on each turn |
+| **`rotate`** | Move to the next member on each turn; with Stays on Auto, a DeepSeek API conversation stays while DeepSeek still has it cached |
 | **`usage`** | Use the least-used member first |
 | **`pace`** | Use the account with the most of its week left per hour until it resets |
 
@@ -216,6 +215,8 @@ magpie plugin login google-plugin        # its own sign-in flow, in magpie
 ```
 
 Plugins run on [Bun](https://bun.sh), downloaded the first time one needs it. A plugin signs in, lists its models and makes each request; agents use those models like any other provider's. Browse **[magpie-community/plugins](https://github.com/magpie-community/plugins)**, or [write your own](https://usemagpie.ai/docs/plugins).
+
+> **Wrote a plugin? Keep it in your own repository.** You don't need to send it to magpie-community/plugins. Give your GitHub repository the `magpie-plugin` topic, and magpie's Plugins page lists it within minutes, under your name.
 
 A plugin can also be **gateway middleware**: JavaScript that sees what every agent sends and gets back. `onRequest` can rewrite a request or turn it away, `onEvent` sees each streamed event, `onResponse` the whole reply. A hook that throws or runs too long leaves the request as it was.
 

@@ -83,12 +83,17 @@ func fresh(t *testing.T) {
 			t.Error("an image description this test began was still being made 10s after it ended")
 		}
 	})
+	// and before those, a page's session turn, which may begin such reads
+	t.Cleanup(func() { endPageWork(t) })
 	refusedSeals.Lock()
 	refusedSeals.m = map[string]sealsRefused{}
 	refusedSeals.Unlock()
 	poolRefused.Lock()
 	poolRefused.m = map[string]time.Time{}
 	poolRefused.Unlock()
+	refusedConvs.Lock()
+	refusedConvs.m = map[string]convRefusals{}
+	refusedConvs.Unlock()
 	sealedWho.Lock()
 	sealedWho.m = map[[sha256.Size]byte]sealing{}
 	sealedWho.Unlock()

@@ -13,6 +13,7 @@ import (
 	"github.com/yetone/magpie/internal/gateway"
 	"github.com/yetone/magpie/internal/pluginrt"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/skydive"
 	_ "github.com/yetone/magpie/plugins/all"
 )
 
@@ -55,7 +56,11 @@ func TestBuiltinSwitch(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
-		if len(out) != 12 {
+		all := 12
+		if skydive.Available { // a build without its engine doesn't list it
+			all++
+		}
+		if len(out) != all {
 			t.Fatalf("the built-ins: %+v", out)
 		}
 		for _, b := range out {
@@ -119,7 +124,11 @@ func TestBootSaysBuiltinsOff(t *testing.T) {
 	if err := pluginrt.Set("library", true); err != nil {
 		t.Fatal(err)
 	}
-	if b := boot(); !strings.Contains(b, `"featuresOff":["groups","sessions"]`) {
+	off := `"featuresOff":["groups","sessions","warmups"]`
+	if skydive.Available {
+		off = `"featuresOff":["groups","sessions","skydive","warmups"]`
+	}
+	if b := boot(); !strings.Contains(b, off) {
 		t.Fatalf("Essentials picked: %s", b)
 	}
 }
@@ -359,7 +368,7 @@ func TestBuiltinSaysWhereItsSettingsAre(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][3]string{
-		"redact":   {"privacy #redactList", "masking", ""},
+		"redact":   {"privacy #maskMasterList", "masking", ""},
 		"search":   {"models #searchList", "", ""},
 		"gateway":  {"network #portList", "gateway", ""},
 		"library":  {"", "library", ""},

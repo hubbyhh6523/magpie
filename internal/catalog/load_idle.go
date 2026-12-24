@@ -68,6 +68,7 @@ func dropIdleLoad() bool {
 		loadMu.Unlock()
 		return false
 	}
+	loadedSnap.Store(nil)
 	loaded = false
 	// built is kept: each provider's list is a few KB of the ~7 MB a
 	// load holds, and the tray's usage and the window's polls ask for
@@ -76,7 +77,7 @@ func dropIdleLoad() bool {
 	// and freed it again (FreeOSMemory). The next load reads the same
 	// file; a changed one is Reset, which lets built go too.
 	gen++
-	current.Store(nil)
+	mdev, images, windows, outputs, efforts, thinks, names, listed, canonical, labs, normal = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	loadMu.Unlock()
 	// what was indexed of the old load is made again for the next
 	priceIndexes.Lock()

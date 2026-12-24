@@ -18,8 +18,7 @@ Thanks to [Kimi](https://usemagpie.ai/go/kimi-cn/readme) for supporting magpie a
 <sub>赞助商</sub>
 
 <a href="https://usemagpie.ai/go/wandapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-wandapi-cn-dark.svg"><img src="site/public/img/sponsor-wandapi-cn.svg" width="200" height="50" alt="WandAPI"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/aigocode/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-aigocode-readme-dark.png"><img src="site/public/img/sponsor-aigocode-readme.png" width="200" height="50" alt="AIGoCode"></picture></a><br>
-<a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/ccodes/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-ccodes-dark.png"><img src="site/public/img/sponsor-ccodes.png" width="200" height="50" alt="Ccode-AI"></picture></a><br>
-<a href="https://usemagpie.ai/go/packyapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-packyapi-dark.svg"><img src="site/public/img/sponsor-packyapi.svg" width="200" height="50" alt="PackyCode"></picture></a>
+<a href="https://usemagpie.ai/go/modelgo/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-modelgo-dark.svg"><img src="site/public/img/sponsor-modelgo.svg" width="200" height="50" alt="ModelGo"></picture></a>&emsp;&emsp;<a href="https://usemagpie.ai/go/packyapi/readme"><picture><source media="(prefers-color-scheme: dark)" srcset="site/public/img/sponsor-packyapi-dark.svg"><img src="site/public/img/sponsor-packyapi.svg" width="200" height="50" alt="PackyCode"></picture></a>
 
 **[官网](https://usemagpie.ai/zh/)** &nbsp;·&nbsp; **[下载](https://usemagpie.ai/zh/#get)** &nbsp;·&nbsp; **[文档](https://usemagpie.ai/docs/zh/start)** &nbsp;·&nbsp; **[完整参考（英文）](docs/reference.md)** &nbsp;·&nbsp; **[插件](https://github.com/magpie-community/plugins)** &nbsp;·&nbsp; **[Discord](https://discord.gg/vGSnD3ZKQF)** &nbsp;·&nbsp; [English](README.md) · **简体中文**
 
@@ -180,7 +179,7 @@ Agent 会把读到的东西放进提示词：一个 `.env`、一份配置、一�
 | :-- | :-- |
 | **`smart`** | 在还有额度的订阅里，优先用最快重置的那个，重置时浪费得最少 |
 | **`order`** | 先用第一个模型，它答不了再用下一个 |
-| **`rotate`** | 每一轮换下一个成员 |
+| **`rotate`** | 每一轮换下一个成员；会话保持为自动时，DeepSeek API 上的会话在缓存还在时不换 |
 | **`usage`** | 优先用用得最少的成员 |
 | **`pace`** | 优先用距离重置前每小时剩余周额度最多的账号 |
 
@@ -216,6 +215,8 @@ magpie plugin login google-plugin        # 在 magpie 里走它自己的登录�
 ```
 
 插件运行在 [Bun](https://bun.sh) 上，第一次需要时自动下载。插件负责登录、列出模型和发送请求，Agent 像用其他 provider 一样用它的模型。去 **[magpie-community/plugins](https://github.com/magpie-community/plugins)** 逛逛，或者[自己写一个](https://usemagpie.ai/docs/zh/plugins)。
+
+> **写好了插件？放在你自己的仓库就行。** 不用提交到 magpie-community/plugins。给你的 GitHub 仓库打上 `magpie-plugin` 这个 topic，几分钟内 magpie 的插件页就会列出它，署你自己的名字。
 
 插件还可以是**网关中间件**：一段 JavaScript，能看到每个 Agent 发出和收到的内容。`onRequest` 可以改写或拒绝请求，`onEvent` 看到每个流式事件，`onResponse` 看到完整回复。钩子抛错或超时，请求原样放行。
 

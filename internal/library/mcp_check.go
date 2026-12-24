@@ -26,6 +26,7 @@ import (
 	"github.com/yetone/magpie/internal/netproxy"
 	"github.com/yetone/magpie/internal/proc"
 	"github.com/yetone/magpie/internal/provider"
+	"github.com/yetone/magpie/internal/tooldefaults"
 )
 
 // The Library page says of each server whether it works, found the only
@@ -193,7 +194,7 @@ func forgetFailed(name string) {
 
 func healthKey(s *Server, own ownSignIns) string {
 	c := *s
-	c.Name, c.Agents = "", nil
+	c.Name, c.Agents, c.ToolDefaults = "", nil, nil
 	b, _ := json.Marshal(c)
 	st := mcpauth.StatusOf(s.Name, s.URL)
 	// and where a command is started, which its agents decide, and the
@@ -298,6 +299,9 @@ func checkServers(ctx context.Context, names []string, fresh, look bool) (map[st
 					checked.m[s.Name] = checkedServer{key, h, fails}
 				}
 				checked.Unlock()
+				if h.State == "ok" {
+					relayForget(s.Name)
+				}
 			}
 			outMu.Lock()
 			out[s.Name] = h
@@ -551,6 +555,9 @@ var initializedNote = []byte(`{"jsonrpc":"2.0","method":"notifications/initializ
 type Tool struct {
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Takes are its arguments, for the defaults the user gives them
+	// (mcp_tool_defaults.go)
+	Takes tooldefaults.Args `json:"takes,omitzero"`
 }
 
 // What of the tools a check keeps: every tool's name up to maxToolList,
@@ -593,9 +600,10 @@ func toolsOf(m *rpcMsg) (ServerHealth, string) {
 	}
 	var r struct {
 		Tools []struct {
-			Name        string `json:"name"`
-			Title       string `json:"title"`
-			Description string `json:"description"`
+			Name        string          `json:"name"`
+			Title       string          `json:"title"`
+			Description string          `json:"description"`
+			InputSchema json.RawMessage `json:"inputSchema"`
 		} `json:"tools"`
 		NextCursor string `json:"nextCursor"`
 	}
@@ -611,7 +619,7 @@ func toolsOf(m *rpcMsg) (ServerHealth, string) {
 		if d == "" {
 			d = clip(t.Title, maxToolDesc)
 		}
-		h.ToolList = append(h.ToolList, Tool{Name: clip(t.Name, maxToolName), Description: d})
+		h.ToolList = append(h.ToolList, Tool{Name: clip(t.Name, maxToolName), Description: d, Takes: tooldefaults.Parse(t.InputSchema)})
 	}
 	return h, r.NextCursor
 }

@@ -188,6 +188,8 @@ type subscriptionRun struct {
 	model  string
 	cmd    *exec.Cmd
 	tree   *proc.Tree // cmd once started, with all it starts
+	// words writes the caller's messages so they are taken as text
+	words *callerWords
 	// the read ends of Claude Code's output, and their readers
 	outputs []*os.File
 	reading sync.WaitGroup
@@ -435,10 +437,11 @@ type subscriptionRun struct {
 
 	// queued is the user's words sent with tool results, written to Claude
 	// Code's input as a message of their own while it waits on the calls,
-	// by the message's uuid: closed once Claude Code says it queued it
+	// by the message's uuid: told "" once Claude Code says it queued it
 	// (its command_lifecycle), so it is in hand before the results are
-	// (continueWith, #1878)
-	queued map[string]chan struct{}
+	// (continueWith, #1878), or what the interactive mode's helper says
+	// of one it couldn't put in (emit)
+	queued map[string]chan string
 
 	// asked is the client's tools its reply called, and parkedAt when it
 	// began waiting on them
@@ -1380,6 +1383,19 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		turn = release
 	}
 	defer turn()
+	// the caller's message goes as text only, by a rule in -p's settings
+	// and by its words (callerWords), or by its words alone: for every
+	// caller, one on this computer included, as what comes through a tunnel
+	// or a proxy here looks like one
+	known := binary.hasTextRule()
+	words := newCallerWords(work, false, known) // no WSL in this fork
+	words.print = !tui
+	if known && !tui {
+		args, words.ruled = textOnlyArgs(args), true
+	}
+	if known {
+		args = append(args, wordsOnlyFlag)
+	}
 	// a schema is the request's, of any size: -p is given one that fits
 	// a command line there (startValueMax), and a larger one with its
 	// initialize (initSchema), as the Agent SDK hands it over; Linux
@@ -1499,6 +1515,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 	run.appended = req.appendPrompt
 	run.tui = tui
 	run.unpasted = !tui && code == unpastedCode
+	run.words = words
 	run.cachePrefix = prefix
 	if tui {
 		run.safeguards = bytes.Clone(req.Safeguards)
@@ -1609,7 +1626,7 @@ func (b *subscriptionBridge) startRun(ctx context.Context, req *Request, model, 
 		run.inherit(lines, seq)
 		run.mu.Unlock()
 	}
-	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": prompt}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "message": map[string]any{"role": "user", "content": words.content(prompt)}})
 	if err := run.tell(line); err != nil {
 		run.abort()
 		return nil, nil, err
@@ -2282,7 +2299,7 @@ func (b *subscriptionBridge) resume(req *Request, owner string) (*subscriptionRu
 	// the message's id is the turn's, to rewind to if the client gives up
 	// on it
 	turn := newUUID()
-	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": turn, "message": map[string]any{"role": "user", "content": renderClaudeTurn(since, req.Tools)}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": turn, "message": map[string]any{"role": "user", "content": run.words.content(renderClaudeTurn(since, req.Tools))}})
 	run.mu.Lock()
 	if run.closed {
 		run.mu.Unlock()
@@ -5149,6 +5166,17 @@ func (r *subscriptionRun) emit(ev Event) {
 				r.shown[n-1].args += ev.Text
 			}
 		}
+	} else if ev.Kind == KError {
+		// no reply is under way: it is what became of the words sent with
+		// tool results, not yet handed over (queue)
+		said := ev.Text
+		if said == "" {
+			said = "Claude Code failed and didn't say why"
+		}
+		for id, got := range r.queued {
+			got <- said
+			delete(r.queued, id)
+		}
 	}
 	r.mu.Unlock()
 	if ch != nil {
@@ -5465,6 +5493,16 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 	ownSearches := 0
 	begin := func(id, model string, u cliUsage) {
 		own, theirs, stopped, shown = map[int]bool{}, false, false, false
+		// Anthropic answers on the account's sign-in: a refusal it had
+		// that wasn't known to be one is none (provider/claude_auth.go),
+		// and is gone before the client hears of the answer. Cleared only
+		// at the turn's result, an account that served again was refused
+		// to every request made meanwhile: the result comes after the
+		// reply ends, and after a reply that calls the client's tools only
+		// once they are all answered, minutes on (#11012)
+		if user, own := ownerAccount(r.owned()); user != "" {
+			provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
+		}
 		if inside || cut {
 			inside, cut, refused, syntheticRefusal, refusedDetails = false, false, false, false, nil
 			before, this = before.plus(this, false), Usage{}
@@ -5774,8 +5812,8 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		}
 		if envelope.Type == "command_lifecycle" {
 			r.mu.Lock()
-			if ch := r.queued[envelope.CommandUUID]; ch != nil {
-				close(ch)
+			if got := r.queued[envelope.CommandUUID]; got != nil {
+				got <- ""
 				delete(r.queued, envelope.CommandUUID)
 			}
 			r.mu.Unlock()
@@ -5823,14 +5861,6 @@ func (r *subscriptionRun) readOutput(rd io.Reader) {
 		}
 		if envelope.Type == "result" {
 			retell, answerAsked = false, false
-			if !envelope.IsError {
-				// a turn that went through on the account's sign-in: a
-				// refusal it had that wasn't known to be one is none
-				// (provider/claude_auth.go)
-				if user, own := ownerAccount(r.owned()); user != "" {
-					provider.NoteClaudeSignInWorked(user, r.loginVersion, own)
-				}
-			}
 			defer func() { refusedTill = time.Time{} }() // the next turn's is its own
 			silent, said := !begun, aside
 			begun, aside = false, ""
@@ -7854,11 +7884,28 @@ func imagesWithResults(msgs []Message) []Part {
 	return images
 }
 
-// queuedWait is how long continueWith waits for Claude Code to say it
+// queuedWait is how long continueWith waits for claude -p to say it
 // queued the user's words before it hands over the results. One that never
 // says (a version without command_lifecycle) still has them on its input,
 // read before the results it is about to get.
 var queuedWait = 2 * time.Second
+
+// tuiQueuedWait is how long the interactive mode has to take the user's
+// words before its run is let go (tuiQueuedFor). They are pasted into its
+// prompt and sent from there, by magpie's own helper, which always says
+// when they are in. Results handed over before that end the turn without
+// them: they were then a turn of their own that nothing had asked for, and
+// its answer was given to the client as the one to its next message. A
+// message's row was written 0.1 to 0.4s after it was pasted, and 4s on a
+// machine with its cores taken; the helper presses Enter for 45s.
+var tuiQueuedWait = 60 * time.Second
+
+// tuiQueuedFor is tuiQueuedWait for words of n bytes and images: a second
+// more for every 16KB, as they are typed (claudetui's typedWait), and 10
+// for each image, as it is pasted (its pasteWait).
+func tuiQueuedFor(n, images int) time.Duration {
+	return tuiQueuedWait + time.Duration(n/(16<<10))*time.Second + time.Duration(images)*10*time.Second
+}
 
 // continueWith hands the agent its tool results: at once for the calls it
 // is waiting on, the others kept until it makes them. tools, when set, are
@@ -7873,12 +7920,16 @@ var queuedWait = 2 * time.Second
 // tool's output to the model, which went on with the task instead of
 // doing what they asked (#1878). images, the user's images sent with
 // their words (imagesWithResults), go in that message after the words.
-func (r *subscriptionRun) continueWith(results []Part, said string, images []Part, tools []bridgeTool) (<-chan Event, error) {
+//
+// An error is of a run that was handed no result and asked its model
+// nothing more: the results, and the words, can be told to another. ctx is
+// the request's.
+func (r *subscriptionRun) continueWith(ctx context.Context, results []Part, said string, images []Part, tools []bridgeTool) (<-chan Event, error) {
 	if r.timer != nil {
 		r.endIn(runTimeout)
 	}
 	if said != "" || len(images) > 0 {
-		if err := r.queue(said, images); err != nil {
+		if err := r.queue(ctx, said, images); err != nil {
 			return nil, err
 		}
 	}
@@ -7935,14 +7986,15 @@ func (r *subscriptionRun) continueWith(results []Part, said string, images []Par
 }
 
 // queue writes said, and images after it, to Claude Code's input as a
-// user message and waits, at most queuedWait, for Claude Code to say it
-// queued it.
-func (r *subscriptionRun) queue(said string, images []Part) error {
+// user message and waits for Claude Code to say it queued it: claude -p
+// for queuedWait, and it is taken to have it then; the interactive mode
+// for tuiQueuedFor, or until the client goes away, an error when it didn't.
+func (r *subscriptionRun) queue(ctx context.Context, said string, images []Part) error {
 	id := newUUID()
-	got := make(chan struct{})
+	got := make(chan string, 1)
 	r.mu.Lock()
 	if r.queued == nil {
-		r.queued = map[string]chan struct{}{}
+		r.queued = map[string]chan string{}
 	}
 	r.queued[id] = got
 	exited := r.exited
@@ -7954,7 +8006,7 @@ func (r *subscriptionRun) queue(said string, images []Part) error {
 	}()
 	var content []map[string]any
 	if said != "" {
-		content = append(content, map[string]any{"type": "text", "text": said})
+		content = append(content, map[string]any{"type": "text", "text": r.words.queued(said)})
 	}
 	for _, im := range images {
 		switch {
@@ -7965,14 +8017,38 @@ func (r *subscriptionRun) queue(said string, images []Part) error {
 			content = append(content, map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": im.URL}})
 		}
 	}
-	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": id, "message": map[string]any{"role": "user", "content": content}})
+	line, _ := json.Marshal(map[string]any{"type": "user", "uuid": id, "message": map[string]any{"role": "user", "content": r.words.content(content)}})
 	if err := r.tell(line); err != nil {
 		return err
 	}
+	wait, gone := queuedWait, (<-chan struct{})(nil)
+	if r.tui {
+		// one the client gave up on is taken back by claude -p alone (letGo)
+		wait, gone = tuiQueuedFor(len(said), len(images)), ctx.Done()
+	}
+	t := time.NewTimer(wait)
+	defer t.Stop()
 	select {
-	case <-got:
+	case failed := <-got:
+		if failed != "" {
+			return errors.New(failed)
+		}
 	case <-exited: // nil before launch: never
-	case <-time.After(queuedWait):
+		// what it said is read by then (drain)
+		select {
+		case failed := <-got:
+			if failed != "" {
+				return errors.New(failed)
+			}
+		default:
+		}
+		return r.endedBefore("had the words sent with tool results")
+	case <-gone:
+		return ctx.Err()
+	case <-t.C:
+		if r.tui {
+			return fmt.Errorf("the interactive mode didn't have the words sent with tool results in %s", wait)
+		}
 		log.Printf("claude: Claude Code didn't say it queued the user's words sent with tool results in %s; the results go on", queuedWait)
 	}
 	return nil
@@ -9309,13 +9385,33 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 			bindFetch(run)
 			run.mu.Unlock()
 			run.adviseOn(withAdviseFor(r.Context(), r.Header), req, s.adviceRound)
-			events, err = run.continueWith(withTaskNotices(withSkillBodies(results, req.Messages), req.Messages), saidWithResults(req.Messages), imagesWithResults(req.Messages), more)
+			events, err = run.continueWith(r.Context(), withTaskNotices(withSkillBodies(results, req.Messages), req.Messages), saidWithResults(req.Messages), imagesWithResults(req.Messages), more)
+		}
+		if err != nil && run.tui && r.Context().Err() != nil {
+			// it went away before its words were in, and was handed no
+			// result: as below, once a reply is under way
+			log.Printf("%s run on %s stopped: the client went away while the words sent with its tool results were on their way in", name, model)
+			if checkpoint != nil {
+				s.subscription.keepBeforeTurn(run, req, owner, "", checkpoint.key)
+			}
+			run.letGo()
+			return 499, err.Error()
 		}
 		if err != nil {
 			// it ended while it waited, or can't take the results: a new
 			// one is told the whole conversation, and the log, and what a
 			// later request is told of it (whyLost), say why
 			run.abortFor(err.Error())
+			if run.tui && unpastedSaid(name, err.Error()) && !req.unpasted && claudeTUIOn() {
+				// the interactive mode wouldn't take the same words in a
+				// new run either: the conversation is told to claude -p,
+				// as a turn whose message it didn't take is
+				s.noteUnpasted(err.Error())
+				s.subscription.finishCancel(checkpoint)
+				checkpoint = nil
+				log.Printf("claude: the interactive mode didn't take the words sent with tool results on %s, which it wasn't handed: told to claude -p, which the plan counts at about twice the interactive mode's, with none of its cache (%.200s)", req.Model, err)
+				return s.serveSubscriptionAs(w, r, from, name, model, owner, body, usage, start, unpastedCode, magpieSearch)
+			}
 			run, how = nil, runExpired+": "+err.Error()
 		}
 	}
@@ -9448,8 +9544,8 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 	if req.interactive && thirdPartyIn(msg) {
 		s.subscription.refusedTUI(req)
 	}
-	if req.interactive && strings.Contains(msg, claudetui.ImageNotTaken) {
-		s.subscription.unpasted.Store(time.Now().UnixNano())
+	if req.interactive {
+		s.noteUnpasted(msg)
 	}
 	if code == redoAsPrint && unpastedSaid(name, msg) {
 		gone()
@@ -9625,6 +9721,14 @@ func redoable(r *http.Request, name string, req *Request, code int, msg string) 
 // (claudetui.Unpastable).
 func unpastedSaid(name, msg string) bool {
 	return name == "Claude Code" && strings.Contains(msg, claudetui.Unpastable)
+}
+
+// noteUnpasted remembers from an interactive run's failure, msg, that this
+// machine's interactive mode didn't take an image (imagesUnpasted).
+func (s *Server) noteUnpasted(msg string) {
+	if strings.Contains(msg, claudetui.ImageNotTaken) {
+		s.subscription.unpasted.Store(time.Now().UnixNano())
+	}
 }
 
 // asUnpasted makes req's run claude -p for a message the interactive mode

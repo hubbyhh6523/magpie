@@ -33,19 +33,18 @@ func Release(catalogs []string, id string) string {
 	if id == "" {
 		return ""
 	}
-	snap, at := loadSnap()
-	all := snap.mdev
+	all, at := loadGen()
 	k, date := sameModelDated(id)
 	x := releasesOf(all, at)
 	if date != "" {
 		r := k + "-" + date[len(date)-4:]
 		if x.on[r][isoDate(date)] {
-			return spellingOr(r, snap.normal)
+			return spellingOr(r)
 		}
 		return ""
 	}
 	for _, c := range catalogs {
-		if s, ok := x.of(snap, c)[k]; ok {
+		if s, ok := x.of(all, c)[k]; ok {
 			return s
 		}
 	}
@@ -106,8 +105,7 @@ func releasesOf(all map[string]mdProvider, at int) *releases {
 // the entry's canonical_model_id and its name both are that id with a
 // four-digit number after it. An id two entries say different releases
 // of says none.
-func (x *releases) of(snap *snapshot, pid string) map[string]string {
-	all := snap.mdev
+func (x *releases) of(all map[string]mdProvider, pid string) map[string]string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	if v, ok := x.by[pid]; ok {
@@ -123,7 +121,7 @@ func (x *releases) of(snap *snapshot, pid string) map[string]string {
 		if date != "" || b == "" || !numbered(b, c) || SameModel(m.Name) != c {
 			continue
 		}
-		s := spellingOr(c, snap.normal)
+		s := spellingOr(c)
 		if was, ok := v[b]; ok && was != s {
 			torn[b] = true
 		}

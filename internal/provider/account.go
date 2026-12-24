@@ -120,11 +120,13 @@ type Account struct {
 	// unusable is set on a Copilot account: whether a model its list offers
 	// is one the account was refused (copilot_refused.go); and on a ZCode
 	// account on the Start Plan: whether it is one only the Coding Plan has.
+	// A pick of one isn't offered, unless the user typed it in (ByHand).
 	unusable func(model string) bool
-	// listedOnly is set on a ChatGPT account: the backend serves none of
-	// the models its list leaves out ("The 'gpt-5.5' model is not
-	// supported when using Codex with a ChatGPT account", #4772), so a
-	// pick the fetched list doesn't have isn't offered.
+	// listedOnly is set on a ChatGPT account: the backend refused a model
+	// its list had dropped ("The 'gpt-5.5' model is not supported when
+	// using Codex with a ChatGPT account", #4772), so a pick the fetched
+	// list doesn't have isn't offered, unless the user typed it in while
+	// the list lacked it (ByHand) or the list has it hidden (keptPick).
 	listedOnly bool
 	// explain adds what the user can do about a refusal the account's
 	// backend answered, "" when there is nothing to add (factory.go).
@@ -1489,14 +1491,14 @@ func codexProvider(acct *Account) Provider {
 	acct.models = catalog.Codex
 	acct.listedOnly = true
 	acct.fetch = func(ctx context.Context) ([]catalog.Model, error) {
-		ms, ver, err := codexModelsAsked(ctx, acct.sign)
+		l, err := codexModelsAsked(ctx, acct.sign)
 		if err != nil {
 			return nil, err
 		}
-		catalog.SaveLiveAsked(accountModels("codex", acct.User), CodexBase, ver, ms)
+		l.save(acct.User)
 		codexFetchSaved(ctx)
-		ms = codexPoolModels(ms)
-		return ms, catalog.SaveLive("codex", CodexBase, ms)
+		ms := codexPoolModels(l.models)
+		return ms, catalog.SaveLiveHiding("codex", CodexBase, "", ms, codexPoolHidden(ms, l.hidden))
 	}
 	return Provider{ID: "codex", Name: "ChatGPT", Icon: "codex-color", Responses: CodexBase, Website: "https://chatgpt.com/codex", Account: acct}
 }
@@ -1542,6 +1544,16 @@ func CodexSignInAsKept() (tok, accountID string, err error) {
 // refreshed meanwhile by Codex or another request, which is returned
 // instead: its refresh token is the one spent already.
 func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID string, err error) {
+	if stale == "" {
+		// nearly every ask: a token with time left is taken as it is, with
+		// no lock, which another request may hold through a refresh and
+		// which is a file of its own (#11204). The sign-in is only ever
+		// replaced whole (writePrivate)
+		var a codexAuth
+		if b, _, err := readCodexLogin(dir, false); err == nil && json.Unmarshal(b, &a) == nil && codexTokenGood(a.Tokens.AccessToken) {
+			return a.Tokens.AccessToken, codexAccountID(a), nil
+		}
+	}
 	codexMu.Lock()
 	defer codexMu.Unlock()
 	// a refresh asked for: the store's own, not a kept read
@@ -1552,7 +1564,7 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 			if a.Tokens.AccessToken != stale {
 				return a.Tokens.AccessToken, codexAccountID(a), nil
 			}
-		} else if exp, _ := jwtClaims(a.Tokens.AccessToken)["exp"].(float64); exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute {
+		} else if codexTokenGood(a.Tokens.AccessToken) {
 			return a.Tokens.AccessToken, codexAccountID(a), nil
 		} else if st.keychain {
 			// about to be refreshed: the store's own, not a kept read,
@@ -1560,7 +1572,7 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 			b, st, err = readCodexLogin(dir, true)
 			a = codexAuth{}
 			if err == nil && json.Unmarshal(b, &a) == nil && a.Tokens.AccessToken != "" {
-				if exp, _ := jwtClaims(a.Tokens.AccessToken)["exp"].(float64); exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute {
+				if codexTokenGood(a.Tokens.AccessToken) {
 					return a.Tokens.AccessToken, codexAccountID(a), nil
 				}
 			}
@@ -1618,6 +1630,16 @@ func codexTokenRenewing(ctx context.Context, dir, stale string) (tok, accountID 
 		}
 	}
 	return tok, accountID, nil
+}
+
+// codexTokenGood says an access token has more than five minutes left, or
+// doesn't say when it runs out: sent as it is, not refreshed first.
+func codexTokenGood(tok string) bool {
+	if tok == "" {
+		return false
+	}
+	exp, _ := jwtClaims(tok)["exp"].(float64)
+	return exp == 0 || time.Until(time.Unix(int64(exp), 0)) > 5*time.Minute
 }
 
 // codexAccountID is the ChatGPT account a sign-in's requests name.
@@ -2526,13 +2548,14 @@ func (tp copilotTokenPrices) apply(m *catalog.Model) {
 	m.Price = p
 }
 
-// copilotListPrice is what Copilot's own /models listed the model at for
-// this account (billing.token_prices), with its long-context tier.
-func (p Provider) copilotListPrice(model string) (catalog.Price, bool) {
+// copilotListPrice is what Copilot's own /models listed its model of the
+// id own at for this account (billing.token_prices), with its long-context
+// tier.
+func (p Provider) copilotListPrice(own string) (catalog.Price, bool) {
 	if p.ID != "copilot" {
 		return catalog.Price{}, false
 	}
-	for _, m := range p.liveByID(model) {
+	for _, m := range p.liveByOwnID(own) {
 		if m.Price != nil {
 			return *m.Price, true
 		}

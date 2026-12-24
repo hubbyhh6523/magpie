@@ -24,7 +24,7 @@ func TestIdleCatalogLetGoAndReadAgain(t *testing.T) {
 	loadKept.last.Store(time.Now().Add(-2 * loadIdle).UnixNano())
 	loadIdleCheck()
 	loadMu.Lock()
-	held := loaded || current.Load() != nil
+	held := loaded || mdev != nil
 	loadMu.Unlock()
 	if held || loadDrops.Load() != drops+1 {
 		t.Fatalf("idle catalog kept: loaded %v, %d drops", held, loadDrops.Load()-drops)

@@ -896,9 +896,13 @@ func withoutSealedAgentMessage(raw []byte, strip func(string) bool) ([]byte, boo
 // auth_mode) spends no account the key's list governs, and is the one
 // allowance. A key held to some models alone (#882) still compacts as
 // it always did, its holds asked on /responses where its turns go.
+//
+// One held by its agent alone (HeldToAgent) is only where that names
+// Codex's accounts: a relay kept to other agents says nothing of the
+// sign-in.
 func compactSigninHeld(r *http.Request, model string, on *provider.Provider) (access.Identity, bool) {
-	who, held := accountHolds(r)
-	if !held || provider.CodexAPIKeySignedIn() {
+	who := access.Caller(r.Context())
+	if !accountHoldsOn(r, "codex") || provider.CodexAPIKeySignedIn() {
 		return who, false
 	}
 	if on != nil {
@@ -918,7 +922,13 @@ func compactSigninHeld(r *http.Request, model string, on *provider.Provider) (ac
 // native compaction has no other route — the encrypted history in the
 // request is bound to that account — so the message says the two ways
 // out, not the accounts alone.
+//
+// Held by the agent asking alone, no key is named: it is told what its
+// turns are (agentAccountsError).
 func compactHeldError(who access.Identity, model string) string {
+	if who.AgentOnly() {
+		return fmt.Sprintf("Native compaction for %s goes through the account Codex is signed in to, and has no other route. %s", model, agentAccountsError(who, "codex/"+model))
+	}
 	return fmt.Sprintf("Native compaction for %s goes through the account Codex is signed in to, which the gateway key %q may not use; it may use %s. Native compaction has no other route: add the signed-in account to the key in magpie's Gateway page, or use one of magpie's models, whose compaction goes through a compaction_trigger on /responses and the key's accounts.",
 		model, who.KeyName, keyAccountNames(who))
 }
@@ -927,6 +937,9 @@ func compactHeldError(who access.Identity, model string) string {
 // writer, another of Codex's accounts, which only it can read (#2727).
 func sealedCompactHeldError(who access.Identity, model string, writer *provider.Provider) string {
 	shown := writer.AccountShown(writer.Account.User) // as the user named it
+	if who.AgentOnly() {
+		return fmt.Sprintf("This conversation's native compaction for %s was sealed by %s, and only that account can read it. %s Or start a new conversation.", model, shown, agentAccountsError(who, "codex/"+model))
+	}
 	return fmt.Sprintf("This conversation's native compaction for %s was sealed by %s, and only that account can read it; the gateway key %q may not use it; it may use %s. Add %s to the key in magpie's Gateway page, or start a new conversation.",
 		model, shown, who.KeyName, keyAccountNames(who), shown)
 }
@@ -1003,7 +1016,7 @@ func (s *Server) compactCapped(ctx context.Context, on *provider.Provider, model
 		return "", time.Time{}, false
 	}
 	c.capped = h
-	ws := barredOf([]candidate{c}, c.p, false, provider.Responses, nil)
+	ws := toldTo(withKey(ctx), barredOf([]candidate{c}, c.p, false, provider.Responses, nil))
 	if cp, ok := checkpointOf(body); ok && sealed {
 		msg, back := checkpointCappedError(model, cp, ws, now)
 		return msg, back, true
@@ -1281,6 +1294,17 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 		// the thread (#7793); keep only the tiers the backend takes,
 		// matching provider.codexBody on /v1/responses
 		body = codexTierTakenOut(body)
+	}
+	// a turn Codex asked on another model, a routing group's name say, and
+	// magpie put on this one: its metadata names the model that goes, as
+	// on an account's. One on the model Codex asked for goes as it came.
+	moved := ""
+	if base == provider.CodexBase {
+		if strings.HasPrefix(rest, "/images/") {
+			moved = modelOf(body) // for a chat on one of magpie's names
+		} else if asked, sent := codexAskedOf(r.Context()), modelOf(body); asked != "" && asked != sent {
+			moved, body = sent, withTurnModel(body, sent)
+		}
 	}
 	// Codex's own drawing, which asks size "auto" every time, is asked at
 	// the resolution Settings set (codexAskedTier); untiered is the call
@@ -1575,6 +1599,7 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 				return
 			}
 			copyHeaders(req.Header, r.Header)
+			provider.CodexTurnModelHeader(req.Header, rest, moved)
 			// Orca's Codex as the Codex TUI, when the user asked for it
 			orcaAsTUI(req.Header)
 			if on != nil {
@@ -1805,12 +1830,13 @@ func (s *Server) codexUpstreamOn(w http.ResponseWriter, r *http.Request, rest st
 			// (the most the user set a limit rests it: its account's, or
 			// the Codex subscription's for Codex's own sign-in, #1421)
 			var most time.Duration
+			onlySpent := false
 			if on != nil {
-				most = on.LimitRestMost()
+				most, onlySpent = on.LimitRestMost(), on.RestsOnlySpent()
 			} else if p, err := provider.Find("codex"); err == nil {
-				most = p.LimitRestMost()
+				most, onlySpent = p.LimitRestMost(), p.RestsOnlySpent()
 			}
-			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), most)
+			noteCodexHold(holdKey, res.StatusCode, res.Header, msg, relayOnCredits(on), onlySpent, most)
 			if codexBusy(res.StatusCode, msg) {
 				restOver(res.StatusCode, res.Header, msg)
 			}
@@ -2223,13 +2249,20 @@ func handedOnOf(r *http.Request) *keptAlive {
 // them: a request handed on to the fallbacks (codexFallBack) after the
 // account was asked as often as it is asked.
 func fallbacksOnly(cands []candidate, pl planned, id, model string) ([]candidate, planned) {
-	own := func(c candidate) bool { return c.p.ID == id && c.model == model }
+	return candsWithout(cands, pl, func(c candidate) bool { return c.p.ID == id && c.model == model })
+}
+
+// candsWithout is cands and pl without the candidates own reports, each
+// list of the plan kept in step with its weights.
+func candsWithout(cands []candidate, pl planned, own func(candidate) bool) ([]candidate, planned) {
 	var kept []candidate
 	var order []Weighed
 	for i, c := range cands {
 		if !own(c) {
 			kept = append(kept, c)
-			order = append(order, pl.order[i])
+			if i < len(pl.order) {
+				order = append(order, pl.order[i])
+			}
 		}
 	}
 	cands, pl.order = kept, order
@@ -3021,6 +3054,23 @@ func codexMerged(own []any, cached, audio bool) []any {
 			}
 		}
 	}
+	// a model the user typed in that the list hides, as ChatGPT hides
+	// gpt-5.6-sol while it retires it, is shown: Codex offers no hidden
+	// one, and by magpie's id beside it it would lose the entry's own
+	// instructions, tool search and limits (sleepy_bin_cat on X). All else
+	// of the entry stays, the upgrade it names too, which Codex asks about
+	// once and moves nobody by itself. Every other hidden one stays hidden.
+	// Codex's last list has the entry as it was handed it: hidden again
+	// once the user took the model out.
+	see := codexVisibility(cached)
+	for _, m := range own {
+		if o, ok := m.(map[string]any); ok {
+			slug, _ := o["slug"].(string)
+			if v, _ := o["visibility"].(string); v != see(slug, v) {
+				o["visibility"] = see(slug, v)
+			}
+		}
+	}
 	// the windows the user set on the codex provider, as /v1/models says
 	// them (#674); a cached entry, which keeps what magpie handed Codex
 	// last, takes the account's own list's back when none is set
@@ -3155,6 +3205,28 @@ func codexMerged(own []any, cached, audio bool) []any {
 	// among the 100, wherever the user's order put them (maiya on Discord)
 	codexcat.FitOwn(all, usage.CodexUsed(), func(slug string) bool { return mine[slug] })
 	return all
+}
+
+// codexVisibility is the visibility magpie hands Codex a model of its own
+// with, given the one its entry has: a hidden one the user typed in is
+// listed (provider.CodexTyped). cached is for an entry read from Codex's
+// last list, which has it as magpie handed it: listed there, hidden by the
+// backend and not typed now, it is hidden again.
+func codexVisibility(cached bool) func(slug, was string) string {
+	typed := provider.CodexTyped()
+	var hides []string
+	if cached {
+		hides = provider.CodexHides()
+	}
+	return func(slug, was string) string {
+		switch {
+		case was == "hide" && typed[slug]:
+			return "list"
+		case was == "list" && !typed[slug] && slices.Contains(hides, slug):
+			return "hide"
+		}
+		return was
+	}
 }
 
 // modelsEtag is the X-Models-Etag of a backend reply as Codex should read
@@ -3375,7 +3447,26 @@ func codexInputItemChanges(it []byte, magpieModel, native bool) bool {
 
 // turnMetadataHeader is where Codex says what a request is for, as it does
 // in client_metadata's x-codex-turn-metadata too.
-const turnMetadataHeader = "X-Codex-Turn-Metadata"
+const turnMetadataHeader = provider.CodexTurnMetadata
+
+// withTurnModel is body, a Codex request, with the turn's metadata in its
+// client_metadata naming model (provider.CodexTurnModel), every other byte
+// as it was.
+func withTurnModel(body []byte, model string) []byte {
+	meta := topGet(body, "client_metadata").Get("x-codex-turn-metadata")
+	if meta.Type != gjson.String || meta.Index <= 0 {
+		return body
+	}
+	to := provider.CodexTurnModel(meta.Str, model)
+	if to == meta.Str {
+		return body
+	}
+	raw, err := marshalPlain(to)
+	if err != nil {
+		return body
+	}
+	return slices.Concat(body[:meta.Index], raw, body[meta.Index+len(meta.Raw):])
+}
 
 // localCompactionTurn is Codex's turn metadata for a compaction magpie
 // summarises itself, as Codex says it of the summary it asks a provider

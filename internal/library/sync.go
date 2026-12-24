@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ type Result struct {
 	// Gone are, for an update of skills, the ones their sources no longer
 	// have: removed there, not failed (skill_gone.go)
 	Gone []string `json:"gone,omitempty"`
+	// Warned are, for an update of skills, the ones not updated, or not
+	// added, for the warnings that would bring (skill_update_check.go)
+	Warned []HeldUpdate `json:"warned,omitempty"`
 	// Unimported are, for skills, servers or hooks brought in together,
 	// the ones that couldn't be (What is skill:<name>, mcp:<name> or
 	// hook:<key>)
@@ -305,26 +309,55 @@ func syncSteps(all, gone []*Target, b *backups, res *Result) []func(*Library) {
 	return append(steps, func(l *Library) { l.syncProjectsWith(res, all, true) }, func(l *Library) { l.writeSubagentFiles() })
 }
 
-// Sync writes the library into the agents again: after an agent is
-// installed, or a profile brings another library in. magpie does one at
-// every start, and the Library page waits on the lock for each read and
-// change: held for the whole sync, through every agent's skills, the
-// first operations after opening magpie took seconds (#1624, Hipple).
-// It lets go after each agent's part, for whatever waits to go first.
-// resyncs are the syncs resync started that haven't ended: a test waits
-// them out before its folder and environment go, or one still writing
-// into .config/magpie fails its TempDir's removal (#9117)
+// resyncs are the syncs resync started that haven't ended: a command
+// waits them out before it ends (Settled), and a test before its folder
+// and environment go, or one still writing into .config/magpie fails its
+// TempDir's removal (#9117)
 var resyncs sync.WaitGroup
+
+// resyncFailed is what the last sync resync started couldn't do in the
+// agents' own plugin systems, for Settled to say.
+var (
+	resyncMu     sync.Mutex
+	resyncFailed []Problem
+)
 
 // resync syncs in the background, after what why names
 func resync(why string) {
 	resyncs.Add(1)
 	go func() {
 		defer resyncs.Done()
-		if _, err := Sync(); err != nil {
+		res, err := Sync()
+		var failed []Problem
+		if err != nil {
 			log.Printf("library: syncing after %s: %v", why, err)
+			failed = []Problem{{Agent: "library", What: "sync", Error: err.Error()}}
+		} else {
+			for _, p := range Failed(res.Problems) {
+				if p.What == "plugins" || strings.HasPrefix(p.What, "plugin:") {
+					failed = append(failed, p)
+				}
+			}
 		}
+		resyncMu.Lock()
+		resyncFailed = failed
+		resyncMu.Unlock()
 	}()
+}
+
+// Settled waits for the syncs a change left running, and says what they
+// couldn't install in an agent's own plugin system or take out of it. A
+// command that does its work and ends is to wait for it: ended before,
+// `magpie library plugin rm` left the plugin in Claude Code's and Codex's
+// plugins until the next sync, for the commands that take it out ran
+// behind it and went with it (ylorn on Discord).
+func Settled() []Problem {
+	resyncs.Wait()
+	resyncMu.Lock()
+	defer resyncMu.Unlock()
+	failed := resyncFailed
+	resyncFailed = nil
+	return failed
 }
 
 // KeyHereChanged gives what the Library wrote with the gateway's key the
@@ -340,6 +373,12 @@ func KeyHereChanged() error {
 	return err
 }
 
+// Sync writes the library into the agents again: after an agent is
+// installed, or a profile brings another library in. magpie does one at
+// every start, and the Library page waits on the lock for each read and
+// change: held for the whole sync, through every agent's skills, the
+// first operations after opening magpie took seconds (#1624, Hipple).
+// It lets go after each agent's part, for whatever waits to go first.
 func Sync() (*Result, error) {
 	// a plugin's tools, a server of their own (plugin_tools.go)
 	if _, err := adoptPluginTools(); err != nil {
@@ -752,6 +791,9 @@ type ServerView struct {
 	// set them up while a Remote magpie's router is in the Library: the
 	// router gives its copy of them (deadOwn), and its row says so
 	Dead []string `json:"dead,omitempty"`
+	// Past are the agents given it that reach it with no magpie between
+	// them: its tools' defaults aren't filled in for those (reachesItself)
+	Past []string `json:"past,omitempty"`
 }
 
 // SkillView is a library skill as the page shows it.
@@ -803,6 +845,9 @@ type SkillView struct {
 	// Back are the agents it was brought in from: Remove gives it back
 	// to them as they had it (Skill.Home)
 	Back []string `json:"back,omitempty"`
+	// Calls are skills of its repository it calls that the library
+	// doesn't have, or doesn't give the agents it goes to (skill_calls.go)
+	Calls []CallView `json:"calls,omitempty"`
 }
 
 // View is the Library page.
@@ -1169,6 +1214,10 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 		return m
 	}
 	bridged := slices.ContainsFunc(l.MCP, func(s *Server) bool { return s.Bridge != "" })
+	onHub := map[string]bool{}
+	for _, a := range v.Agents {
+		onHub[a.ID] = l.MCPHub && a.Hub == "on"
+	}
 	for _, s := range l.MCP {
 		// one on no agent yet has none, not null, for the page to look in
 		if s.Agents == nil {
@@ -1191,6 +1240,9 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 						sv.Problems = map[string]string{}
 					}
 					sv.Problems[t.Agent.ID] = err.Error()
+				}
+				if reachesItself(s, t, onHub[t.Agent.ID], sv.SignIn != nil && sv.SignIn.SignedIn) {
+					sv.Past = append(sv.Past, t.Agent.ID)
 				}
 			}
 		}
@@ -1256,8 +1308,10 @@ func readView(problems []Problem, kind readKind) (*View, error) {
 			// says it came from (#4645)
 			sv.Origin = o.String()
 		}
-		if m, ok := readMeta(skillDir(s.Name)); ok {
+		if b, err := os.ReadFile(filepath.Join(skillDir(s.Name), "SKILL.md")); err == nil {
+			m := parseMeta(b)
 			sv.Description, sv.Manual, sv.FrontmatterError = m.Description, m.Manual, m.FrontmatterError
+			sv.Calls = l.callViews(s, b)
 		} else {
 			sv.Missing = true
 		}
@@ -1328,6 +1382,9 @@ func SaveServer(old string, s Server) (*Result, error) {
 			// the tools turned off stay, the editor not sending them
 			if s.DisabledTools == nil {
 				s.DisabledTools = l.MCP[i].DisabledTools
+			}
+			if s.ToolDefaults == nil {
+				s.ToolDefaults = l.MCP[i].ToolDefaults
 			}
 			// so do the accounts, which have calls of their own
 			if s.Accounts == nil && s.Account == "" {
